@@ -3,6 +3,7 @@ pub mod everything_ipc;
 pub mod ranking;
 pub mod run_cmd;
 pub mod scanner;
+pub mod web;
 pub mod win_settings;
 
 pub use calc::{eval_expr, format_number, try_calc_result};
@@ -19,6 +20,9 @@ pub use ranking::{
 };
 pub use run_cmd::try_run_cmd_result;
 pub use scanner::{default_app_scan_dirs, scan_dirs_for_apps, scan_installed_apps};
+pub use web::{
+    WebSearchHit, encode_query_component, is_omnibox_url, parse_direct_url, parse_web_search,
+};
 pub use win_settings::{WIN_SETTINGS, WinSettingItem, matching_settings};
 
 use crate::model::{ResultSource, SearchResult, Shortcut, ShortcutKind};
@@ -59,6 +63,11 @@ pub fn search_instant(
         return (Vec::new(), true);
     }
 
+    // Quick online web search (`?` or `？` prefix): return immediately without Everything IPC.
+    if let Some(web_hit) = web::parse_web_search(trimmed) {
+        return (vec![web::to_search_result(web_hit)], true);
+    }
+
     // Command mode (`>` or `$` prefix): return pinned command row immediately without IPC noise.
     if let Some(cmd_row) = try_run_cmd_result(trimmed) {
         return (vec![cmd_row], true);
@@ -76,6 +85,11 @@ pub fn search_instant(
         max_results,
         now,
     );
+
+    if let Some(url_hit) = web::parse_direct_url(trimmed) {
+        results.insert(0, web::to_search_result(url_hit));
+        results.truncate(max_results);
+    }
 
     let is_calc = if let Some(calc_row) = try_calc_result(trimmed) {
         results.insert(0, calc_row);
@@ -99,6 +113,15 @@ pub fn search_all_with_status(
     if max_results == 0 || trimmed.is_empty() {
         return SearchOutcome {
             results: Vec::new(),
+            everything_running: is_everything_running(),
+            everything_timed_out: false,
+        };
+    }
+
+    // Short-circuit quick web search (`?` or `？` prefix) so `?` is never sent to Everything IPC.
+    if let Some(web_hit) = web::parse_web_search(trimmed) {
+        return SearchOutcome {
+            results: vec![web::to_search_result(web_hit)],
             everything_running: is_everything_running(),
             everything_timed_out: false,
         };
@@ -165,7 +188,7 @@ pub fn search_all_with_status(
         })
         .collect();
 
-    let results = rank_results_with_extras_at(
+    let mut results = rank_results_with_extras_at(
         trimmed,
         shortcuts,
         installed_apps,
@@ -174,6 +197,11 @@ pub fn search_all_with_status(
         max_results,
         now,
     );
+
+    if let Some(url_hit) = web::parse_direct_url(trimmed) {
+        results.insert(0, web::to_search_result(url_hit));
+        results.truncate(max_results);
+    }
 
     SearchOutcome {
         results,
@@ -200,5 +228,22 @@ mod tests {
 
         let (_, skip_normal) = search_instant("notepad", &[], &[], 10);
         assert!(!skip_normal);
+    }
+
+    #[test]
+    fn search_instant_routes_question_marks_to_web_search_without_everything() {
+        let (half, skip_half) = search_instant("? rust launcher", &[], &[], 10);
+        assert!(skip_half);
+        assert_eq!(half.len(), 1);
+        assert_eq!(half[0].target, "https://www.google.com/search?udm=50&q=rust%20launcher");
+
+        let (full, skip_full) = search_instant("？你好", &[], &[], 10);
+        assert!(skip_full);
+        assert_eq!(full.len(), 1);
+        assert!(full[0].target.starts_with("https://www.google.com/search?udm=50&q="));
+
+        let (url_rows, skip_url) = search_instant("github.com/rust-lang/rust", &[], &[], 10);
+        assert!(!skip_url);
+        assert_eq!(url_rows[0].target, "https://github.com/rust-lang/rust");
     }
 }

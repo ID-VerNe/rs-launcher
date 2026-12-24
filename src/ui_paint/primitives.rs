@@ -393,7 +393,7 @@ pub(crate) unsafe fn draw_search_bar(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx
             ctx.fonts[F_INPUT],
             ctx.pal.faint,
             rc,
-            "搜索应用、文件，或输入 > 命令 / 算式",
+            "搜索应用、文件，输入网址或 ? 在线搜索",
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         if ctx.state.caret_visible

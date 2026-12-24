@@ -15,8 +15,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::win_shell::{from_wide, to_wide};
 
 /// Default timeout for Everything IPC `SendMessageTimeoutW` calls.
-/// Set to 1500 ms so large indices (~1 GB) do not falsely time out under load.
-pub const DEFAULT_EVERYTHING_TIMEOUT_MS: u32 = 1500;
+/// Set to 3000 ms so large indices (~1 GB) do not falsely time out under load.
+pub const DEFAULT_EVERYTHING_TIMEOUT_MS: u32 = 3000;
 
 /// Maximum number of cached Everything queries.
 const QUERY_CACHE_CAPACITY: usize = 32;
