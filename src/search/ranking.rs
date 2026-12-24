@@ -80,7 +80,7 @@ pub fn recency_bonus(last_used: Option<i64>, now: i64) -> i32 {
     bonus.clamp(0.0, 60.0) as i32
 }
 
-fn current_unix_secs() -> i64 {
+pub(crate) fn current_unix_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs().min(i64::MAX as u64) as i64)
@@ -380,6 +380,20 @@ mod tests {
         assert_eq!(match_score("CODE", "code", r"C:\code.exe"), Some(exact));
         assert_eq!(match_score("missing", "Code", r"C:\Apps\Code.exe"), None);
         assert_eq!(match_score("   ", "Anything", r"C:\a.exe"), Some(0));
+    }
+
+    #[test]
+    fn match_score_averages_multi_term_matches() {
+        // "code" is word-start (600), "visual" is prefix (800) => avg 700
+        let both_name = match_score("code visual", "Visual Studio Code", r"C:\Apps\vsc.exe").unwrap();
+        assert_eq!(both_name, (600 + 800) / 2);
+
+        // "readme" is prefix of "readme.txt" (800), "projects" is word-start in path (250) => avg 525
+        let mixed = match_score("readme projects", "readme.txt", r"D:\projects\readme.txt").unwrap();
+        assert_eq!(mixed, (800 + 250) / 2);
+
+        // Missing any term returns None
+        assert_eq!(match_score("visual missing", "Visual Studio Code", r"C:\Apps\vsc.exe"), None);
     }
 
     #[test]

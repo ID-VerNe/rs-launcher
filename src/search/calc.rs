@@ -1,9 +1,13 @@
 use crate::model::{ResultSource, SearchResult, ShortcutKind};
 
+/// Maximum nesting depth for parenthesized expressions and unary chains.
+const MAX_PARSE_DEPTH: usize = 64;
+
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
     op_count: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -12,7 +16,18 @@ impl<'a> Parser<'a> {
             bytes: input.as_bytes(),
             pos: 0,
             op_count: 0,
+            depth: 0,
         }
+    }
+
+    fn with_depth<T>(&mut self, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let res = f(self);
+        self.depth -= 1;
+        res
     }
 
     fn skip_ws(&mut self) {
@@ -83,11 +98,11 @@ impl<'a> Parser<'a> {
         match self.peek()? {
             b'+' => {
                 self.pos += 1;
-                self.parse_unary()
+                self.with_depth(Self::parse_unary)
             }
             b'-' => {
                 self.pos += 1;
-                let v = self.parse_unary()?;
+                let v = self.with_depth(Self::parse_unary)?;
                 Some(-v)
             }
             _ => self.parse_primary(),
@@ -98,7 +113,7 @@ impl<'a> Parser<'a> {
         match self.peek()? {
             b'(' => {
                 self.pos += 1;
-                let val = self.parse_expr()?;
+                let val = self.with_depth(Self::parse_expr)?;
                 if self.peek() != Some(b')') {
                     return None;
                 }
@@ -221,5 +236,17 @@ mod tests {
         assert_eq!(res.score, 9_500);
         assert_eq!(res.id, None);
         assert!(try_calc_result("42").is_none());
+    }
+
+    #[test]
+    fn rejects_deeply_nested_parens_and_unary_chains() {
+        let deep_parens = format!("{}1+2{}", "(".repeat(200), ")".repeat(200));
+        assert_eq!(eval_expr(&deep_parens), None);
+
+        let deep_unary = format!("{}1+1", "-".repeat(200));
+        assert_eq!(eval_expr(&deep_unary), None);
+
+        let ok_nested = format!("{}1+2{}", "(".repeat(10), ")".repeat(10));
+        assert_eq!(eval_expr(&ok_nested), Some(3.0));
     }
 }

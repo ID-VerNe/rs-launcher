@@ -78,8 +78,18 @@ impl<'a> PaintCtx<'a> {
 /// `dc` must be a valid Win32 device context handle and `ctx.fonts` / icon handles must remain
 /// valid for the duration of the call.
 pub unsafe fn paint_window(dc: HDC, w: i32, h: i32, ctx: &PaintCtx<'_>) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
     let mem = CreateCompatibleDC(dc);
+    if mem.is_null() {
+        return;
+    }
     let bmp = CreateCompatibleBitmap(dc, w, h);
+    if bmp.is_null() {
+        DeleteDC(mem);
+        return;
+    }
     let old = SelectObject(mem, bmp);
 
     draw_scene(mem, w, h, ctx);

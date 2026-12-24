@@ -4,7 +4,7 @@
 mod app;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::mem::zeroed;
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -21,11 +21,9 @@ use launcher::ui_state::{self, AddTab, GridHit, Key, UiCommand, UiState, ViewMod
 use launcher::win_shell;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
-use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetDC, GetDeviceCaps, InvalidateRect, LOGPIXELSX, PAINTSTRUCT, ReleaseDC,
-};
+use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows_sys::Win32::Graphics::GdiPlus::{GdiplusShutdown, GdiplusStartup, GdiplusStartupInput};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -48,6 +46,10 @@ pub(crate) const WM_TOGGLE_SHOW: u32 = WM_APP + 6;
 pub(crate) const WM_EV_STATUS: u32 = WM_APP + 7;
 pub(crate) const WM_SHOW_EXISTING: u32 = WM_APP + 8;
 pub(crate) const WM_UPDATE_STATUS: u32 = WM_APP + 9;
+pub(crate) const WM_LAUNCH_DONE: u32 = WM_APP + 10;
+pub(crate) const WM_DROP_DONE: u32 = WM_APP + 11;
+
+const VK_PROCESSKEY: u16 = 0xE5;
 
 pub(crate) const HOTKEY_ALT_SPACE_ID: i32 = 1;
 
@@ -70,7 +72,9 @@ pub(crate) struct App {
     pub fonts: [isize; F_COUNT],
     pub icons_large: HashMap<String, isize>,
     pub icons_small: HashMap<String, isize>,
-    pub pending_icons: HashSet<(String, bool)>,
+    pub pending_icons: HashMap<(String, bool), u64>,
+    pub icon_gen: u64,
+    pub ime_composing: bool,
     pub pending_surrogate: Option<u16>,
     pub visible: bool,
     pub shown_at: Option<Instant>,
@@ -100,6 +104,26 @@ impl App {
         if let Ok(list) = self.db.list_shortcuts() {
             self.ui.set_shortcuts(list);
         }
+    }
+
+    pub fn reload_shortcuts_preserving_id(&mut self, selected_id: Option<i64>) {
+        if let Ok(list) = self.db.list_shortcuts() {
+            self.ui.reload_shortcuts_preserving_id(list, selected_id);
+        }
+    }
+
+    /// Updates `scale` and rebuilds fonts if the effective DPI scale changed meaningfully.
+    pub fn apply_dpi_scale(&mut self, new_scale: f32) -> bool {
+        let clamped = new_scale.max(1.0);
+        if (self.scale - clamped).abs() < 0.01 {
+            return false;
+        }
+        self.scale = clamped;
+        unsafe {
+            ui_paint::destroy_fonts(&mut self.fonts);
+            self.fonts = ui_paint::create_fonts(clamped);
+        }
+        true
     }
 
     pub fn invalidate(&self) {
@@ -146,21 +170,25 @@ impl App {
                     return;
                 }
             }
-            // Fast-path: cached custom-domain favicon on disk.
+            if self.pending_icons.contains_key(&(key.clone(), large)) {
+                return;
+            }
+            self.icon_gen = self.icon_gen.wrapping_add(1);
+            let icon_gen = self.icon_gen;
+            self.pending_icons.insert((key.clone(), large), icon_gen);
             let cache_dir = icon_cache::default_cache_dir();
-            if let Some(hicon) = icon_cache::load_hicon(&cache_dir, &key, false) {
-                cache.insert(key, hicon);
-                return;
-            }
-            if !self.pending_icons.insert((key.clone(), large)) {
-                return;
-            }
             let target_owned = target.to_string();
             let hwnd = self.hwnd as isize;
             std::thread::spawn(move || {
-                let hicon = launcher::favicon::load_or_fetch_favicon(&cache_dir, &target_owned).unwrap_or(0);
+                let hicon = icon_cache::load_hicon(&cache_dir, &key, false)
+                    .or_else(|| launcher::favicon::load_or_fetch_favicon(&cache_dir, &target_owned))
+                    .unwrap_or(0);
                 let ok = unsafe {
-                    app::win_util::post_boxed(hwnd as HWND, WM_ICON_DONE, (key, large, hicon))
+                    app::win_util::post_boxed(
+                        hwnd as HWND,
+                        WM_ICON_DONE,
+                        (key, large, hicon, icon_gen),
+                    )
                 };
                 if !ok && hicon != 0 {
                     win_shell::destroy_hicon(hicon);
@@ -173,24 +201,29 @@ impl App {
         if cache.contains_key(&key) {
             return;
         }
+        if self.pending_icons.contains_key(&(key.clone(), large)) {
+            return;
+        }
+        self.icon_gen = self.icon_gen.wrapping_add(1);
+        let icon_gen = self.icon_gen;
+        self.pending_icons.insert((key.clone(), large), icon_gen);
         let cache_dir = icon_cache::default_cache_dir();
-        if let Some(hicon) = icon_cache::load_hicon(&cache_dir, target, large) {
-            cache.insert(key, hicon);
-            return;
-        }
-        if !self.pending_icons.insert((key.clone(), large)) {
-            return;
-        }
         let target_owned = target.to_string();
         let hwnd = self.hwnd as isize;
         std::thread::spawn(move || {
-            let hicon = win_shell::extract_icon_hicon(&target_owned, large).unwrap_or(0);
-            if hicon != 0 {
-                icon_cache::save_hicon(&cache_dir, &target_owned, large, hicon);
-            }
+            let hicon = icon_cache::load_hicon(&cache_dir, &target_owned, large).unwrap_or_else(|| {
+                let extracted = win_shell::extract_icon_hicon(&target_owned, large).unwrap_or(0);
+                if extracted != 0 {
+                    icon_cache::save_hicon(&cache_dir, &target_owned, large, extracted);
+                }
+                extracted
+            });
             unsafe {
-                if !app::win_util::post_boxed(hwnd as HWND, WM_ICON_DONE, (key, large, hicon))
-                    && hicon != 0
+                if !app::win_util::post_boxed(
+                    hwnd as HWND,
+                    WM_ICON_DONE,
+                    (key, large, hicon, icon_gen),
+                ) && hicon != 0
                 {
                     win_shell::destroy_hicon(hicon);
                 }
@@ -286,19 +319,20 @@ fn main() {
         let cls_name = win_shell::to_wide("rs_launcher_wnd");
         let wnd_title = win_shell::to_wide("rs-launcher");
         let mutex_name = win_shell::to_wide("Local\\rs-launcher-single-instance");
-        let mutex = CreateMutexW(null(), 1, mutex_name.as_ptr());
+        let mutex = CreateMutexW(null(), 0, mutex_name.as_ptr());
         if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
             let existing = FindWindowW(cls_name.as_ptr(), wnd_title.as_ptr());
             if !existing.is_null() {
                 PostMessageW(existing, WM_SHOW_EXISTING, 0, 0);
             }
+            if !mutex.is_null() {
+                CloseHandle(mutex);
+            }
             return;
         }
 
-        SetProcessDPIAware();
-        let dc = GetDC(null_mut());
-        let scale = (GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0).max(1.0);
-        ReleaseDC(null_mut(), dc);
+        // PerMonitorV2 DPI awareness is declared in app.manifest.
+        let scale = app::win_util::cursor_monitor_scale();
 
         let mut gdiplus_token: usize = 0;
         let mut gdiplus_input: GdiplusStartupInput = zeroed();
@@ -310,7 +344,11 @@ fn main() {
             Ok(d) => d,
             Err(_) => match Database::open_in_memory() {
                 Ok(d) => d,
-                Err(_) => return,
+                Err(_) => {
+                    GdiplusShutdown(gdiplus_token);
+                    CloseHandle(mutex);
+                    return;
+                }
             },
         };
         let mut settings = db.load_settings().unwrap_or_default();
@@ -325,12 +363,7 @@ fn main() {
 
         let hi = GetModuleHandleW(null());
         let cls = cls_name;
-        // MAKEINTRESOURCE(1): LoadIconW reads small pointer values as resource IDs, and
-        // app.rc declares the app icon as resource 1. std::ptr::dangling::<u16>() is 2
-        // (alignment-based, verified), so clippy's suggestion would load resource 2,
-        // miss, and return NULL — silently dropping the custom icon.
-        #[allow(clippy::manual_dangling_ptr)]
-        let app_icon = LoadIconW(hi, 1usize as *const u16);
+        let app_icon = app::win_util::load_app_icon();
         RegisterClassW(&WNDCLASSW {
             style: CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
@@ -347,7 +380,7 @@ fn main() {
         let (lw, lh) = ui.window_size();
         let win_w = (lw as f32 * scale).round() as i32;
         let win_h = (lh as f32 * scale).round() as i32;
-        let (sx, sy) = app::win_util::center_window_pos(win_w, win_h);
+        let (sx, sy, win_w, win_h) = app::win_util::center_window_pos_clamped(win_w, win_h);
 
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -365,6 +398,7 @@ fn main() {
         );
         if hwnd.is_null() {
             GdiplusShutdown(gdiplus_token);
+            CloseHandle(mutex);
             return;
         }
 
@@ -389,7 +423,9 @@ fn main() {
                 fonts,
                 icons_large: HashMap::new(),
                 icons_small: HashMap::new(),
-                pending_icons: HashSet::new(),
+                pending_icons: HashMap::new(),
+                icon_gen: 0,
+                ime_composing: false,
                 pending_surrogate: None,
                 visible: false,
                 shown_at: None,
@@ -414,30 +450,35 @@ fn main() {
         }
 
         App::with(|app| app.cleanup_resources());
+        CloseHandle(mutex);
     }
 }
 
 // ── Window visibility helpers ────────────────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn sync_window_size(hwnd: HWND) {
+    let mon_scale = app::win_util::window_monitor_scale(hwnd);
     let Some((w, h, r)) = App::with(|app| {
+        app.apply_dpi_scale(mon_scale);
         let (lw, lh) = app.ui.window_size();
         (app.px(lw), app.px(lh), app.px(ui_state::WIN_RADIUS))
     }) else {
         return;
     };
+    let (sx, sy, cw, ch) = app::win_util::center_window_pos_clamped(w, h);
     let mut rc: RECT = zeroed();
-    if GetWindowRect(hwnd, &mut rc) != 0 && (rc.right - rc.left) == w && (rc.bottom - rc.top) == h
+    if GetWindowRect(hwnd, &mut rc) != 0 && (rc.right - rc.left) == cw && (rc.bottom - rc.top) == ch
     {
         return;
     }
-    let (sx, sy) = app::win_util::center_window_pos(w, h);
-    SetWindowPos(hwnd, HWND_TOPMOST, sx, sy, w, h, SWP_NOACTIVATE);
-    app::win_util::apply_rounded_window(hwnd, w, h, r);
+    SetWindowPos(hwnd, HWND_TOPMOST, sx, sy, cw, ch, SWP_NOACTIVATE);
+    app::win_util::apply_rounded_window(hwnd, cw, ch, r);
 }
 
 pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
+    let mon_scale = app::win_util::cursor_monitor_scale();
     let (w, h, r) = App::with(|app| {
+        app.apply_dpi_scale(mon_scale);
         app.ui.reset_for_show();
         app.ui.everything_running = search::is_everything_running();
         app.reload_shortcuts();
@@ -448,9 +489,9 @@ pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
         (app.px(lw), app.px(lh), app.px(ui_state::WIN_RADIUS))
     })
     .unwrap_or((ui_state::WIN_W, ui_state::WIN_H, ui_state::WIN_RADIUS));
-    let (sx, sy) = app::win_util::center_window_pos(w, h);
-    SetWindowPos(hwnd, HWND_TOPMOST, sx, sy, w, h, SWP_SHOWWINDOW);
-    app::win_util::apply_rounded_window(hwnd, w, h, r);
+    let (sx, sy, cw, ch) = app::win_util::center_window_pos_clamped(w, h);
+    SetWindowPos(hwnd, HWND_TOPMOST, sx, sy, cw, ch, SWP_SHOWWINDOW);
+    app::win_util::apply_rounded_window(hwnd, cw, ch, r);
     ShowWindow(hwnd, SW_SHOW);
     BringWindowToTop(hwnd);
     SetForegroundWindow(hwnd);
@@ -506,6 +547,8 @@ fn sync_search_after_edit(ui: &mut UiState, is_search: bool) -> UiCommand {
     if q.is_empty() {
         ui.view = ViewMode::Grid;
         ui.results.clear();
+        ui.list_sel = 0;
+        ui.list_scroll = 0;
     } else {
         ui.view = ViewMode::SearchList;
     }
@@ -513,6 +556,11 @@ fn sync_search_after_edit(ui: &mut UiState, is_search: bool) -> UiCommand {
 }
 
 unsafe fn on_key_down(hwnd: HWND, vk: u16) {
+    // Guard against IME mistouch: while composing (or when Windows reports VK_PROCESSKEY),
+    // do not dispatch Enter/Esc/Backspace/arrows or Ctrl shortcuts to UiState.
+    if vk == VK_PROCESSKEY || App::with(|app| app.ime_composing).unwrap_or(false) {
+        return;
+    }
     let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
     let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
 
@@ -631,11 +679,21 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
         }
     }
 
-    // Shift+Left/Right/Home/End and caret navigation inside SearchList / AddView(Url).
+    // Caret / selection navigation inside AddView(Url) and SearchList.
+    // In SearchList:
+    // - VK_LEFT always edits the caret / selection.
+    // - VK_RIGHT edits when Shift is held OR caret is before the end of the query;
+    //   at the end without Shift it falls through to open ActionPanel.
+    // - Shift+Home/End extend selection; bare Home/End fall through to jump list start/end.
     if matches!(vk, VK_LEFT | VK_RIGHT | VK_HOME | VK_END)
         && App::with(|app| match app.ui.view {
             ViewMode::AddView(AddTab::Url) => true,
-            ViewMode::SearchList => shift || vk == VK_HOME || vk == VK_END || vk == VK_LEFT,
+            ViewMode::SearchList => match vk {
+                VK_LEFT => true,
+                VK_RIGHT => shift || app.ui.query_edit.cursor < app.ui.query.chars().count(),
+                VK_HOME | VK_END => shift,
+                _ => false,
+            },
             _ => false,
         })
         .unwrap_or(false)
@@ -653,6 +711,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                 app.invalidate();
             }
         });
+        app::win_util::update_ime_position(hwnd);
         return;
     }
 
@@ -693,12 +752,14 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
     };
     if ctrl && vk == VK_RETURN {
         if let Some(target) = App::with(|app| {
+            if app.ui.view != ViewMode::SearchList {
+                return None;
+            }
             app.ui.results.get(app.ui.list_sel).map(|r| r.target.clone())
         })
         .flatten()
         {
-            win_shell::reveal_in_explorer(&target);
-            hide_window(hwnd);
+            app::commands::spawn_reveal_target(hwnd, target);
             return;
         }
     }
@@ -711,6 +772,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
         app::commands::handle_command(hwnd, cmd);
         sync_window_size(hwnd);
     }
+    app::win_util::update_ime_position(hwnd);
 }
 
 unsafe fn on_char(hwnd: HWND, unit: u16) {
@@ -739,6 +801,7 @@ unsafe fn on_char(hwnd: HWND, unit: u16) {
             app::commands::handle_command(hwnd, cmd);
             sync_window_size(hwnd);
         }
+        app::win_util::update_ime_position(hwnd);
     }
 }
 
@@ -749,13 +812,14 @@ unsafe fn on_lbutton_up(hwnd: HWND) {
         app.ui.drag_src = None;
         (d, drop_cell)
     });
-    let Some((Some((src, _, _, active)), drop_cell)) = drag else {
+    let Some((Some((src, sx, sy, active)), drop_cell)) = drag else {
         return;
     };
     ReleaseCapture();
     if active {
         if let Some((dst_r, dst_c)) = drop_cell {
             App::with(|app| {
+                let selected_id = app.ui.shortcuts.get(src).map(|s| s.id);
                 let positions = app.ui.resolve_grid_positions();
                 let Some(&(_, src_r, src_c)) = positions.iter().find(|&&(i, _, _)| i == src) else {
                     return;
@@ -781,53 +845,59 @@ unsafe fn on_lbutton_up(hwnd: HWND) {
                     })
                     .collect();
                 let _ = app.db.set_shortcut_positions(&updates);
-                app.reload_shortcuts();
+                app.reload_shortcuts_preserving_id(selected_id);
                 app.show_toast(if occupant.is_some() { "已交换位置" } else { "已移动" });
             });
         }
         App::with(|app| app.invalidate());
     } else if let Some(cmd) = App::with(|app| {
-        app.ui.shortcuts.get(src).map(|s| UiCommand::Launch {
-            target: s.target.clone(),
-            kind: s.kind,
-            shortcut_id: Some(s.id),
-        })
-    })
-    .flatten()
-    {
+        let c = app.ui.handle_click(sx, sy);
+        app.ensure_visible_icons();
+        app.invalidate();
+        c
+    }) {
         app::commands::handle_command(hwnd, cmd);
+        sync_window_size(hwnd);
     }
 }
 
-unsafe fn on_drop_files(hdrop: HDROP) {
+unsafe fn on_drop_files(hwnd: HWND, hdrop: HDROP) {
     let count = DragQueryFileW(hdrop, u32::MAX, null_mut(), 0);
+    let mut paths = Vec::with_capacity(count as usize);
     for i in 0..count {
         let len = DragQueryFileW(hdrop, i, null_mut(), 0) as usize;
         let mut buf = vec![0u16; len + 1];
         DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len as u32 + 1);
         let path = win_shell::from_wide(&buf);
         if !path.is_empty() {
-            let is_dir = Path::new(&path).is_dir();
-            let kind = if is_dir {
-                ShortcutKind::Folder
-            } else if path.to_lowercase().ends_with(".exe")
-                || path.to_lowercase().ends_with(".lnk")
-            {
-                ShortcutKind::App
-            } else {
-                ShortcutKind::File
-            };
-            let name = win_shell::display_name_from_path(&path);
-            App::with(|app| {
-                let _ = app.db.add_shortcut(&name, &path, kind, None);
-            });
+            paths.push(path);
         }
     }
     DragFinish(hdrop);
-    App::with(|app| {
-        app.reload_shortcuts();
-        app.ensure_visible_icons();
-        app.show_toast("已添加到主面板");
+    if paths.is_empty() {
+        return;
+    }
+    let hw = hwnd as isize;
+    std::thread::spawn(move || {
+        let items: Vec<(String, String, ShortcutKind)> = paths
+            .into_iter()
+            .map(|path| {
+                let is_dir = Path::new(&path).is_dir();
+                let lower = path.to_ascii_lowercase();
+                let kind = if is_dir {
+                    ShortcutKind::Folder
+                } else if lower.ends_with(".exe") || lower.ends_with(".lnk") {
+                    ShortcutKind::App
+                } else {
+                    ShortcutKind::File
+                };
+                let name = win_shell::display_name_from_path(&path);
+                (name, path, kind)
+            })
+            .collect();
+        unsafe {
+            app::win_util::post_boxed(hw as HWND, WM_DROP_DONE, items);
+        }
     });
 }
 
@@ -878,8 +948,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_UPDATE_STATUS => {
-            let (status, manual) =
-                *Box::from_raw(lparam as *mut (launcher::updater::UpdateStatus, bool));
+            let (seq, status, manual) =
+                *Box::from_raw(lparam as *mut (u64, launcher::updater::UpdateStatus, bool));
+            if seq != app::commands::UPDATE_CHECK_SEQ.load(Ordering::Relaxed) {
+                return 0;
+            }
             App::with(|app| {
                 // Deliberate policy: automatic checks toast only actionable news
                 // (Available/Ready, per 「有更新就给一个显示」); manual checks also confirm
@@ -948,9 +1021,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             on_key_down(hwnd, wparam as u16);
             0
         }
-        WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
+        WM_IME_STARTCOMPOSITION => {
+            App::with(|app| app.ime_composing = true);
             app::win_util::update_ime_position(hwnd);
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_IME_COMPOSITION => {
+            app::win_util::update_ime_position(hwnd);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_IME_ENDCOMPOSITION => {
+            App::with(|app| app.ime_composing = false);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_DPICHANGED => {
+            let dpi_x = (wparam & 0xFFFF) as u32;
+            let new_scale = if dpi_x > 0 {
+                (dpi_x as f32 / 96.0).max(1.0)
+            } else {
+                app::win_util::window_monitor_scale(hwnd)
+            };
+            let dims = App::with(|app| {
+                app.apply_dpi_scale(new_scale);
+                let (lw, lh) = app.ui.window_size();
+                (app.px(lw), app.px(lh), app.px(ui_state::WIN_RADIUS))
+            });
+            if let Some((w, h, r)) = dims {
+                let (sx, sy, cw, ch) = app::win_util::center_window_pos_clamped(w, h);
+                SetWindowPos(hwnd, HWND_TOPMOST, sx, sy, cw, ch, SWP_NOACTIVATE);
+                app::win_util::apply_rounded_window(hwnd, cw, ch, r);
+            }
+            App::with(|app| app.invalidate());
+            0
         }
         WM_CHAR => {
             on_char(hwnd, wparam as u16);
@@ -1029,7 +1131,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 let (lx, ly) = app.to_logical(x, y);
                 match app.ui.hit_test_grid(lx, ly) {
-                    Some(GridHit::Shortcut(idx)) => Some(idx),
+                    Some(GridHit::Shortcut(idx)) => {
+                        app.ui.grid_sel = idx;
+                        app.invalidate();
+                        Some(idx)
+                    }
                     _ => None,
                 }
             })
@@ -1050,20 +1156,60 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_DROPFILES => {
-            on_drop_files(wparam as HDROP);
+            on_drop_files(hwnd, wparam as HDROP);
             0
         }
         WM_SEARCH_DONE => {
-            let (seq, hits, ev_running) =
-                *Box::from_raw(lparam as *mut (u64, Vec<SearchResult>, bool));
+            let (seq, hits, ev_running, ev_timed_out) =
+                *Box::from_raw(lparam as *mut (u64, Vec<SearchResult>, bool, bool));
             if seq == SEARCH_SEQ.load(Ordering::Relaxed) {
                 App::with(|app| {
                     app.ui.everything_running = ev_running;
                     app.ui.set_results(hits);
                     app.ensure_visible_icons();
-                    app.invalidate();
+                    if ev_timed_out {
+                        app.show_toast("Everything 响应超时，仅显示本地结果");
+                    } else {
+                        app.invalidate();
+                    }
                 });
             }
+            0
+        }
+        WM_LAUNCH_DONE => {
+            let (ok, shortcut_id, record_search, is_reveal) =
+                *Box::from_raw(lparam as *mut (bool, Option<i64>, bool, bool));
+            if ok {
+                App::with(|app| {
+                    if let Some(id) = shortcut_id {
+                        let _ = app.db.increment_usage(id);
+                    }
+                    if record_search && !app.ui.query.trim().is_empty() {
+                        let _ = app.db.record_search(&app.ui.query);
+                    }
+                });
+                hide_window(hwnd);
+            } else {
+                App::with(|app| {
+                    app.show_toast(if is_reveal {
+                        "目标路径不存在，无法打开所在位置"
+                    } else {
+                        "无法打开目标，路径可能已失效"
+                    });
+                });
+            }
+            0
+        }
+        WM_DROP_DONE => {
+            let items = *Box::from_raw(lparam as *mut Vec<(String, String, ShortcutKind)>);
+            App::with(|app| {
+                for (name, path, kind) in items {
+                    let _ = app.db.add_shortcut(&name, &path, kind, None);
+                }
+                app.reload_shortcuts();
+                app.ensure_visible_icons();
+                app.show_toast("已添加到主面板");
+            });
             0
         }
         WM_APPS_DONE => {
@@ -1087,17 +1233,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_ICON_DONE => {
-            let (key, large, hicon) = *Box::from_raw(lparam as *mut (String, bool, isize));
+            let (key, large, hicon, icon_gen) =
+                *Box::from_raw(lparam as *mut (String, bool, isize, u64));
             App::with(|app| {
-                app.pending_icons.remove(&(key.clone(), large));
-                if hicon != 0 {
-                    let cache = if large { &mut app.icons_large } else { &mut app.icons_small };
-                    if let Some(old) = cache.insert(key, hicon) {
-                        if old != 0 {
-                            win_shell::destroy_hicon(old);
+                let matches = app.pending_icons.get(&(key.clone(), large)) == Some(&icon_gen);
+                if matches {
+                    app.pending_icons.remove(&(key.clone(), large));
+                    if hicon != 0 {
+                        let cache = if large { &mut app.icons_large } else { &mut app.icons_small };
+                        if let Some(old) = cache.insert(key, hicon) {
+                            if old != 0 {
+                                win_shell::destroy_hicon(old);
+                            }
                         }
+                        app.invalidate();
                     }
-                    app.invalidate();
+                } else if hicon != 0 {
+                    win_shell::destroy_hicon(hicon);
                 }
             });
             0

@@ -27,6 +27,21 @@ pub fn scan_installed_apps() -> Vec<SearchResult> {
     scan_dirs_for_apps(&dirs)
 }
 
+/// Returns `true` for Windows directory symlinks and NTFS junctions (`FILE_ATTRIBUTE_REPARSE_POINT`).
+#[cfg(windows)]
+fn is_reparse_point_dir(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    let attrs = meta.file_attributes();
+    (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point_dir(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
 /// Scans the given directories recursively for launchable files (`.lnk`, `.url`, `.exe`, `.bat`, `.cmd`).
 ///
 /// Deduplicates by lowercase target path and lowercase display name, keeping the first occurrence.
@@ -60,7 +75,13 @@ fn scan_dir_recursive(
     paths.sort();
 
     for path in paths {
-        if path.is_dir() {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_reparse_point_dir(&meta) {
+            continue;
+        }
+        if meta.is_dir() {
             scan_dir_recursive(&path, depth + 1, seen_targets, seen_names, out);
             continue;
         }

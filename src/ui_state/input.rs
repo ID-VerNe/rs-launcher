@@ -386,49 +386,70 @@ impl UiState {
     }
 
     fn handle_key_grid(&mut self, key: Key) -> UiCommand {
-        let total = self.grid_total_items();
+        let items = self.grid_item_positions();
+        let cur_pos_idx = items.iter().position(|&(i, _, _)| i == self.grid_sel);
         match key {
             Key::Escape => UiCommand::HideWindow,
             Key::Left => {
-                if self.grid_sel > 0 {
-                    self.grid_sel -= 1;
-                    self.ensure_grid_visible();
+                if let Some(pos) = cur_pos_idx {
+                    if pos > 0 {
+                        self.grid_sel = items[pos - 1].0;
+                        self.ensure_grid_visible();
+                    }
                 }
                 UiCommand::None
             }
             Key::Right => {
-                if self.grid_sel + 1 < total {
-                    self.grid_sel += 1;
-                    self.ensure_grid_visible();
+                if let Some(pos) = cur_pos_idx {
+                    if pos + 1 < items.len() {
+                        self.grid_sel = items[pos + 1].0;
+                        self.ensure_grid_visible();
+                    }
                 }
                 UiCommand::None
             }
             Key::Up => {
-                let cols = self.grid_cols();
-                if self.grid_sel >= cols {
-                    self.grid_sel -= cols;
-                    self.ensure_grid_visible();
+                if let Some(pos) = cur_pos_idx {
+                    let (_, cur_r, cur_c) = items[pos];
+                    if let Some(&(next_idx, _, _)) = items
+                        .iter()
+                        .filter(|&&(_, r, _)| r < cur_r)
+                        .max_by_key(|&&(_, r, c)| {
+                            (r, std::cmp::Reverse(c.abs_diff(cur_c)), std::cmp::Reverse(c))
+                        })
+                    {
+                        self.grid_sel = next_idx;
+                        self.ensure_grid_visible();
+                    }
                 }
                 UiCommand::None
             }
             Key::Down => {
-                let cols = self.grid_cols();
-                if self.grid_sel + cols < total {
-                    self.grid_sel += cols;
-                } else if self.grid_sel / cols < (total - 1) / cols {
-                    self.grid_sel = total - 1;
+                if let Some(pos) = cur_pos_idx {
+                    let (_, cur_r, cur_c) = items[pos];
+                    if let Some(&(next_idx, _, _)) = items
+                        .iter()
+                        .filter(|&&(_, r, _)| r > cur_r)
+                        .min_by_key(|&&(_, r, c)| (r, c.abs_diff(cur_c), c))
+                    {
+                        self.grid_sel = next_idx;
+                        self.ensure_grid_visible();
+                    }
                 }
-                self.ensure_grid_visible();
                 UiCommand::None
             }
             Key::Home => {
-                self.grid_sel = 0;
-                self.ensure_grid_visible();
+                if let Some(&(first_idx, _, _)) = items.first() {
+                    self.grid_sel = first_idx;
+                    self.ensure_grid_visible();
+                }
                 UiCommand::None
             }
             Key::End => {
-                self.grid_sel = total.saturating_sub(1);
-                self.ensure_grid_visible();
+                if let Some(&(last_idx, _, _)) = items.last() {
+                    self.grid_sel = last_idx;
+                    self.ensure_grid_visible();
+                }
                 UiCommand::None
             }
             Key::Enter => {
@@ -476,6 +497,7 @@ impl UiState {
         match key {
             Key::Escape => {
                 self.query.clear();
+                self.query_edit = super::TextEdit::new();
                 self.results.clear();
                 self.list_sel = 0;
                 self.list_scroll = 0;
@@ -665,7 +687,7 @@ impl UiState {
             Key::Down => {
                 if self.add_sw_sel + cols < total {
                     self.add_sw_sel += cols;
-                } else {
+                } else if self.add_sw_sel / cols < (total - 1) / cols {
                     self.add_sw_sel = total - 1;
                 }
                 self.ensure_add_sw_visible();

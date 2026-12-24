@@ -9,8 +9,8 @@ use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
-    F_NAME, F_SUB, F_TITLE, draw_footer, draw_item_icon, draw_search_bar, draw_text,
-    fill_rect_gdi, fill_round, stroke_round,
+    F_NAME, F_SUB, F_TITLE, centered_square_rect, draw_footer, draw_item_icon, draw_search_bar,
+    draw_text, fill_rect_gdi, fill_round, resolve_icon_src, stroke_round,
 };
 use crate::ui_state::{self, ActionItem, RADIUS_ITEM, RADIUS_PANEL, Rect};
 
@@ -50,14 +50,8 @@ unsafe fn draw_preview_pane(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         return;
     };
 
-    let icon_sz = 64;
-    let icon_r = Rect::new(
-        preview.left + (preview.width() - icon_sz) / 2,
-        preview.top + 28,
-        preview.left + (preview.width() + icon_sz) / 2,
-        preview.top + 28 + icon_sz,
-    );
-    let icon_src = ctx
+    let icon_r = centered_square_rect(preview, 28, 64);
+    let shortcut_icon_path = ctx
         .state
         .shortcuts
         .iter()
@@ -65,9 +59,8 @@ unsafe fn draw_preview_pane(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             crate::model::normalize_target_key(&s.target)
                 == crate::model::normalize_target_key(&target.target)
         })
-        .and_then(|s| s.icon_path.as_deref())
-        .filter(|p| !p.trim().is_empty() && ctx.icon_for(p, true) != 0)
-        .unwrap_or(&target.target);
+        .and_then(|s| s.icon_path.as_deref());
+    let icon_src = resolve_icon_src(ctx, shortcut_icon_path, &target.target);
     draw_item_icon(dc, g, ctx, icon_r, icon_src, target.kind, &target.name, true);
 
     let name_r = Rect::new(
@@ -91,7 +84,7 @@ unsafe fn draw_preview_pane(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         ctx.px(preview.left + 20),
         div_y,
         ctx.px(preview.right - 20),
-        div_y + 1,
+        div_y + ctx.px(1).max(1),
         ctx.pal.divider,
     );
 

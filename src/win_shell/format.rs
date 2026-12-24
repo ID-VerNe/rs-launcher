@@ -1,8 +1,88 @@
-//! Wide-string conversion and pure formatting / classification helpers.
+//! Wide-string conversion, shared platform constants, atomic file IO, and formatting helpers.
 
+use std::fs;
+use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::SYSTEMTIME;
+
+/// Win32 process creation flag to suppress spawning a console window for CLI helpers.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Returns current UNIX timestamp in seconds (0 if clock precedes epoch).
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Replaces `dst` with `src`, overwriting any existing file atomically on Windows via
+/// `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
+pub fn move_file_replace(src: &Path, dst: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+        let src_w = to_wide(&src.to_string_lossy());
+        let dst_w = to_wide(&dst.to_string_lossy());
+        let ok = unsafe {
+            MoveFileExW(
+                src_w.as_ptr(),
+                dst_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok != 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dst)
+    }
+}
+
+/// Writes `data` to a unique temporary file in the same directory as `path`, flushes it,
+/// and atomically replaces `path`.
+pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(dir) = parent {
+        fs::create_dir_all(dir)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("tmp");
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".{file_name}.{}.{}.tmp", std::process::id(), seq);
+    let tmp_path = match parent {
+        Some(dir) => dir.join(tmp_name),
+        None => Path::new(&tmp_name).to_path_buf(),
+    };
+    let write_res = (|| -> io::Result<()> {
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = move_file_replace(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
 
 /// Converts a UTF-8 Rust string into a NUL-terminated UTF-16 vector.
 pub fn to_wide(s: &str) -> Vec<u16> {

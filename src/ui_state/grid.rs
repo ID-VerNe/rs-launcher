@@ -26,19 +26,27 @@ pub(super) fn clamp_scroll_window(
 }
 
 impl UiState {
+    /// Returns true if visible cell `(vr, col)` is the fixed non-scrolling `+ 添加` tile at
+    /// absolute cell `(grid_rows - 1, grid_cols - 1)`.
     pub fn is_add_tile_cell(&self, vr: usize, col: usize) -> bool {
-        vr + 1 == self.grid_rows() && col + 1 == self.grid_cols()
+        let abs_row = self.grid_scroll_row + vr;
+        abs_row + 1 == self.grid_rows() && col + 1 == self.grid_cols()
+    }
+
+    /// Fixed absolute `(row, col)` reserved for the `+ 添加` tile.
+    pub fn add_tile_pos(&self) -> (usize, usize) {
+        (self.grid_rows() - 1, self.grid_cols() - 1)
     }
 
     /// Resolves `(shortcut_idx, abs_row, col)` for every shortcut, honoring persisted explicit
     /// `(grid_col, grid_row)` coordinates and placing unplaced items into the first free slot
-    /// (skipping the pinned bottom-right `+ 添加` tile).
+    /// (skipping the fixed `(grid_rows - 1, grid_cols - 1)` `+ 添加` tile).
     pub fn resolve_grid_positions(&self) -> Vec<(usize, usize, usize)> {
         let cols = self.grid_cols();
-        let vis_rows = self.grid_rows();
         let mut occupied = HashSet::<(usize, usize)>::new();
-        // Reserve the bottom-right visible cell for `+ 添加`.
-        occupied.insert((self.grid_scroll_row + vis_rows - 1, cols - 1));
+        // Reserve the fixed bottom-right base cell for `+ 添加` regardless of scroll offset so
+        // scrolling never displaces placed shortcuts.
+        occupied.insert(self.add_tile_pos());
 
         let mut placed: Vec<Option<(usize, usize)>> = vec![None; self.shortcuts.len()];
         for (idx, s) in self.shortcuts.iter().enumerate() {
@@ -76,8 +84,26 @@ impl UiState {
         out
     }
 
+    /// Returns all navigable grid items (shortcuts + trailing `+ 添加` tile as index
+    /// `self.shortcuts.len()`) sorted in visual `(abs_row, col)` reading order.
+    pub fn grid_item_positions(&self) -> Vec<(usize, usize, usize)> {
+        let mut items = self.resolve_grid_positions();
+        let (add_r, add_c) = self.add_tile_pos();
+        items.push((self.shortcuts.len(), add_r, add_c));
+        items.sort_by_key(|&(_, r, c)| (r, c));
+        items
+    }
+
+    /// Returns the absolute `(abs_row, col)` of `grid_sel` if present.
+    pub fn grid_item_pos(&self, idx: usize) -> Option<(usize, usize)> {
+        self.grid_item_positions()
+            .into_iter()
+            .find(|&(i, _, _)| i == idx)
+            .map(|(_, r, c)| (r, c))
+    }
+
     /// Returns the absolute `(abs_row, col)` cell under `(x, y)` (whether occupied or empty),
-    /// excluding the pinned bottom-right `+ 添加` cell.
+    /// excluding the fixed `+ 添加` cell.
     pub fn grid_cell_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         let cols = self.grid_cols();
         let vis_rows = self.grid_rows();

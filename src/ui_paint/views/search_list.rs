@@ -19,14 +19,24 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
 
     let (win_w, win_h) = ctx.state.window_size();
     if ctx.state.results.is_empty() {
-        let empty_r = Rect::new(0, ui_state::CONTENT_Y + 40, win_w, ui_state::CONTENT_Y + 120);
+        let empty_r = Rect::new(
+            ui_state::OUTER_PAD,
+            ui_state::CONTENT_Y + 40,
+            win_w - ui_state::OUTER_PAD,
+            ui_state::CONTENT_Y + 120,
+        );
+        let msg = if ctx.state.everything_running {
+            "无匹配的本地结果，请换个关键词试试"
+        } else {
+            "无匹配结果（Everything 未运行，仅搜索快捷方式与已安装应用）"
+        };
         draw_text(
             dc,
             ctx.fonts[F_NAME],
             ctx.pal.dim,
             ctx.rect(empty_r),
-            "无匹配的本地结果，请换个关键词试试",
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            msg,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
         draw_footer(dc, g, ctx, "Esc 返回", true);
         return;

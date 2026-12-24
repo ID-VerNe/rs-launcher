@@ -160,9 +160,11 @@ pub fn save_hicon(dir: &Path, target: &str, large: bool, hicon: isize) -> bool {
                         let has_alpha = bgra.chunks_exact(4).any(|px| px[3] != 0);
                         if has_alpha {
                             if let Some(blob) = encode_ic32(w, h, &bgra) {
-                                if fs::create_dir_all(dir).is_ok() {
-                                    saved = fs::write(cache_file(dir, target, large), blob).is_ok();
-                                }
+                                saved = crate::win_shell::format::write_atomic(
+                                    &cache_file(dir, target, large),
+                                    &blob,
+                                )
+                                .is_ok();
                             }
                         }
                     }

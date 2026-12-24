@@ -2,25 +2,114 @@
 
 use std::fs;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
 use super::types::{UpdateInfo, current_version, is_newer_version};
+#[cfg(windows)]
+use crate::win_shell::format::CREATE_NO_WINDOW;
 
 pub const MANIFEST_URL: &str =
     "https://github.com/ID-VerNe/rs-launcher/releases/latest/download/update.json";
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+static MANIFEST_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Minimal JSON string extractor (handles simple escaped quotes/backslashes/newlines).
+/// Finds the value slice starting immediately after `:` for a top-level `key` inside a JSON object.
+fn find_top_level_value<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let bytes = json.as_bytes();
+    let mut i = 0usize;
+    // Skip leading whitespace.
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= bytes.len() || bytes[i] != b'{' {
+        return None;
+    }
+    i += 1;
+    let mut depth = 1usize;
+    let mut in_str = false;
+    let mut escape = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => {
+                if depth == 1 {
+                    // Candidate key at object top level.
+                    let key_start = i + 1;
+                    let mut j = key_start;
+                    let mut esc = false;
+                    while j < bytes.len() {
+                        let c = bytes[j];
+                        if esc {
+                            esc = false;
+                        } else if c == b'\\' {
+                            esc = true;
+                        } else if c == b'"' {
+                            break;
+                        }
+                        j += 1;
+                    }
+                    if j >= bytes.len() {
+                        return None;
+                    }
+                    let raw_key = &json[key_start..j];
+                    let mut k = j + 1;
+                    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if k < bytes.len() && bytes[k] == b':' {
+                        if raw_key == key {
+                            return Some(json[k + 1..].trim_start());
+                        }
+                        i = k + 1;
+                        continue;
+                    }
+                    i = j + 1;
+                    continue;
+                }
+                in_str = true;
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_hex4(chars: &mut std::str::Chars<'_>) -> Option<u16> {
+    let mut val: u16 = 0;
+    for _ in 0..4 {
+        let c = chars.next()?;
+        let d = c.to_digit(16)? as u16;
+        val = (val << 4) | d;
+    }
+    Some(val)
+}
+
+/// Minimal top-level JSON string extractor (handles standard escapes and `\uXXXX` incl. surrogates).
 pub(crate) fn extract_json_str(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let idx = json.find(&needle)?;
-    let rest = &json[idx + needle.len()..];
-    let after_colon = rest.trim_start().strip_prefix(':')?;
-    let after_quote = after_colon.trim_start().strip_prefix('"')?;
+    let after_quote = find_top_level_value(json, key)?.strip_prefix('"')?;
     let mut out = String::new();
     let mut chars = after_quote.chars();
     while let Some(c) = chars.next() {
@@ -28,9 +117,25 @@ pub(crate) fn extract_json_str(json: &str, key: &str) -> Option<String> {
             '\\' => match chars.next()? {
                 '"' => out.push('"'),
                 '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'b' => out.push('\x08'),
+                'f' => out.push('\x0c'),
                 'n' => out.push('\n'),
                 'r' => out.push('\r'),
                 't' => out.push('\t'),
+                'u' => {
+                    let code = parse_hex4(&mut chars)?;
+                    if (0xD800..=0xDBFF).contains(&code) {
+                        if chars.next()? != '\\' || chars.next()? != 'u' {
+                            return None;
+                        }
+                        let low = parse_hex4(&mut chars)?;
+                        let ch = char::decode_utf16([code, low]).next()?.ok()?;
+                        out.push(ch);
+                    } else {
+                        out.push(char::from_u32(code as u32)?);
+                    }
+                }
                 other => out.push(other),
             },
             '"' => return Some(out),
@@ -41,20 +146,16 @@ pub(crate) fn extract_json_str(json: &str, key: &str) -> Option<String> {
 }
 
 pub(crate) fn extract_json_u64(json: &str, key: &str) -> Option<u64> {
-    let needle = format!("\"{key}\"");
-    let idx = json.find(&needle)?;
-    let rest = &json[idx + needle.len()..];
-    let after_colon = rest.trim_start().strip_prefix(':')?.trim_start();
+    let after_colon = find_top_level_value(json, key)?;
     let digits: String = after_colon.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse().ok()
 }
 
 fn extract_object_slice<'a>(json: &'a str, key: &str) -> Option<&'a str> {
-    let needle = format!("\"{key}\"");
-    let idx = json.find(&needle)?;
-    let rest = &json[idx + needle.len()..];
-    let start = rest.find('{')?;
-    let slice = &rest[start..];
+    let slice = find_top_level_value(json, key)?;
+    if !slice.starts_with('{') {
+        return None;
+    }
     let mut depth = 0usize;
     let mut in_str = false;
     let mut escape = false;
@@ -111,31 +212,38 @@ pub fn parse_manifest(json: &str) -> Option<UpdateInfo> {
     }
     let installer_sha256 = extract_json_str(installer_obj, "sha256")
         .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))?;
     Some(UpdateInfo {
         version,
         html_url,
         installer_name,
         installer_url,
-        installer_sha256,
+        installer_sha256: Some(installer_sha256),
         notes,
     })
 }
 
 fn fetch_manifest_json(url: &str) -> Result<String, String> {
+    let seq = MANIFEST_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = std::env::temp_dir().join(format!(
-        "rs_launcher_manifest_{}.json",
-        std::process::id()
+        "rs_launcher_manifest_{}_{}.json",
+        std::process::id(),
+        seq
     ));
     let mut cmd = Command::new("curl.exe");
     cmd.args([
         "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
         "--max-time",
         "12",
         "-A",
         "rs-launcher-updater",
         "-o",
         &tmp.to_string_lossy(),
+        "--",
         url,
     ]);
     #[cfg(windows)]
@@ -200,5 +308,28 @@ mod tests {
             sanitize_asset_name("rs-launcher-setup-1.0.exe").as_deref(),
             Some("rs-launcher-setup-1.0.exe")
         );
+    }
+
+    #[test]
+    fn parse_manifest_requires_valid_sha256() {
+        let missing = SAMPLE.replace(
+            r#""sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","#,
+            "",
+        );
+        assert!(parse_manifest(&missing).is_none());
+
+        let short = SAMPLE.replace(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "deadbeef",
+        );
+        assert!(parse_manifest(&short).is_none());
+    }
+
+    #[test]
+    fn extract_json_str_ignores_nested_and_decodes_unicode() {
+        let json = r#"{"notes":"decoy \"version\": \"99.0.0\" \u4e2d\u0026\uD83D\uDE00","version":"1.2.3"}"#;
+        assert_eq!(extract_json_str(json, "version").as_deref(), Some("1.2.3"));
+        let notes = extract_json_str(json, "notes").unwrap();
+        assert!(notes.contains("中&😀"));
     }
 }

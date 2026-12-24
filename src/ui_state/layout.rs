@@ -304,6 +304,11 @@ pub const fn settings_grid_stepper_rects_w(is_rows: bool, win_w: i32) -> (Rect, 
     (minus, val, plus)
 }
 
+pub const fn settings_status_badge_rect_w(row: usize, win_w: i32) -> Rect {
+    let r = settings_row_rect_w(row, win_w);
+    Rect::new(r.right - 98, r.top + 8, r.right - 16, r.bottom - 8)
+}
+
 pub const fn settings_admin_btn_rect_w(win_w: i32) -> Rect {
     let row = settings_row_rect_w(5, win_w);
     let cy = row.top + (row.height() - 30) / 2;

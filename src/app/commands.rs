@@ -5,6 +5,7 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -20,10 +21,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTi
 use super::hotkey::apply_hotkey_setting;
 use super::win_util::post_boxed;
 use crate::{
-    APP_NAME, App, SEARCH_SEQ, TIMER_SEARCH, WM_APPS_DONE, WM_EV_STATUS, WM_META_DONE,
-    WM_SEARCH_DONE, WM_UPDATE_STATUS, hide_window,
+    APP_NAME, App, SEARCH_SEQ, TIMER_SEARCH, WM_APPS_DONE, WM_EV_STATUS, WM_LAUNCH_DONE,
+    WM_META_DONE, WM_SEARCH_DONE, WM_UPDATE_STATUS, hide_window,
 };
-use std::sync::atomic::Ordering;
+
+pub(crate) static UPDATE_CHECK_SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct SearchJob {
     hwnd: isize,
@@ -54,19 +56,59 @@ fn search_worker() -> &'static Arc<(Mutex<SearchSlot>, Condvar)> {
                 guard.pending.take()
             };
             let Some(job) = job else { continue };
-            let ev_running = search::is_everything_running();
-            let hits = search::search_all(
+            let outcome = search::search_all_with_status(
                 &job.query,
                 &job.shortcuts,
                 &job.installed,
                 job.max_results,
             );
             unsafe {
-                post_boxed(job.hwnd as HWND, WM_SEARCH_DONE, (job.seq, hits, ev_running));
+                post_boxed(
+                    job.hwnd as HWND,
+                    WM_SEARCH_DONE,
+                    (
+                        job.seq,
+                        outcome.results,
+                        outcome.everything_running,
+                        outcome.everything_timed_out,
+                    ),
+                );
             }
         });
         shared
     })
+}
+
+/// Runs `win_shell::open_target` on a worker thread so the UI thread and `WH_KEYBOARD_LL` hook
+/// never block inside `ShellExecuteW`, then reports success/failure via `WM_LAUNCH_DONE`.
+pub unsafe fn spawn_open_target(
+    hwnd: HWND,
+    target: String,
+    shortcut_id: Option<i64>,
+    record_search: bool,
+) {
+    let hw = hwnd as isize;
+    std::thread::spawn(move || {
+        let ok = win_shell::open_target(&target);
+        unsafe {
+            post_boxed(
+                hw as HWND,
+                WM_LAUNCH_DONE,
+                (ok, shortcut_id, record_search, false),
+            );
+        }
+    });
+}
+
+/// Runs `win_shell::reveal_in_explorer` on a worker thread and reports result via `WM_LAUNCH_DONE`.
+pub unsafe fn spawn_reveal_target(hwnd: HWND, target: String) {
+    let hw = hwnd as isize;
+    std::thread::spawn(move || {
+        let ok = win_shell::reveal_in_explorer(&target);
+        unsafe {
+            post_boxed(hw as HWND, WM_LAUNCH_DONE, (ok, None::<i64>, false, true));
+        }
+    });
 }
 
 pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
@@ -116,13 +158,19 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                 return;
             }
             if let Some(raw_cmd) = target.strip_prefix("cmd:") {
+                // Guard: only allow live command-mode items, never persisted shortcuts,
+                // to execute shell commands under requireAdministrator.
+                if shortcut_id.is_some() {
+                    App::with(|app| app.show_toast("已阻止从快捷方式直接执行命令"));
+                    return;
+                }
                 let cmd_str = raw_cmd.trim();
                 if cmd_str.is_empty() {
                     App::with(|app| app.show_toast("请输入要执行的命令"));
                     return;
                 }
                 let params = format!("/c {cmd_str}");
-                win_shell::shell_execute(
+                let res = win_shell::shell_execute(
                     hwnd as isize,
                     "open",
                     "cmd.exe",
@@ -130,19 +178,14 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                     None,
                     windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
                 );
-                hide_window(hwnd);
+                if res > 32 {
+                    hide_window(hwnd);
+                } else {
+                    App::with(|app| app.show_toast("命令启动失败"));
+                }
                 return;
             }
-            win_shell::open_target(&target);
-            App::with(|app| {
-                if let Some(id) = shortcut_id {
-                    let _ = app.db.increment_usage(id);
-                }
-                if !app.ui.query.trim().is_empty() {
-                    let _ = app.db.record_search(&app.ui.query);
-                }
-            });
-            hide_window(hwnd);
+            spawn_open_target(hwnd, target, shortcut_id, true);
         }
         UiCommand::ExecuteAction {
             action,
@@ -171,8 +214,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
             });
         }
         UiCommand::RevealTarget(target) => {
-            win_shell::reveal_in_explorer(&target);
-            hide_window(hwnd);
+            spawn_reveal_target(hwnd, target);
         }
         UiCommand::AddShortcut { name, target, kind } => {
             App::with(|app| match app.db.add_shortcut(&name, &target, kind, None) {
@@ -239,8 +281,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
 unsafe fn execute_action(hwnd: HWND, action: ActionItem, target: String) {
     match action {
         ActionItem::Open => {
-            win_shell::open_target(&target);
-            hide_window(hwnd);
+            spawn_open_target(hwnd, target, None, false);
         }
         ActionItem::OpenWith => {
             win_shell::open_with(&target);
@@ -251,8 +292,7 @@ unsafe fn execute_action(hwnd: HWND, action: ActionItem, target: String) {
             hide_window(hwnd);
         }
         ActionItem::Reveal => {
-            win_shell::reveal_in_explorer(&target);
-            hide_window(hwnd);
+            spawn_reveal_target(hwnd, target);
         }
         ActionItem::CopyPath => {
             win_shell::copy_text_to_clipboard(hwnd as isize, &target);
@@ -396,6 +436,7 @@ pub unsafe fn handle_update_action(hwnd: HWND) {
 }
 
 pub unsafe fn spawn_update_check(hwnd: HWND, manual: bool) {
+    let seq = UPDATE_CHECK_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
     if manual {
         App::with(|app| {
             app.ui.update_status = UpdateStatus::Checking;
@@ -407,11 +448,17 @@ pub unsafe fn spawn_update_check(hwnd: HWND, manual: bool) {
         let state_file = updater::state_path();
         if !manual {
             std::thread::sleep(Duration::from_secs(5));
+            if seq != UPDATE_CHECK_SEQ.load(Ordering::Relaxed) {
+                return;
+            }
             if !updater::should_auto_check(&state_file) {
                 return;
             }
         }
         let result = updater::check_for_updates();
+        if seq != UPDATE_CHECK_SEQ.load(Ordering::Relaxed) {
+            return;
+        }
         updater::record_check_now(&state_file);
         let next = match result {
             Ok(Some(info)) => UpdateStatus::Available(info),
@@ -425,12 +472,13 @@ pub unsafe fn spawn_update_check(hwnd: HWND, manual: bool) {
             }
         };
         unsafe {
-            post_boxed(hw as HWND, WM_UPDATE_STATUS, (next, manual));
+            post_boxed(hw as HWND, WM_UPDATE_STATUS, (seq, next, manual));
         }
     });
 }
 
 pub unsafe fn spawn_update_download(hwnd: HWND, info: UpdateInfo) {
+    let seq = UPDATE_CHECK_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
     App::with(|app| {
         app.ui.update_status = UpdateStatus::Downloading(info.clone());
         app.invalidate();
@@ -445,7 +493,7 @@ pub unsafe fn spawn_update_download(hwnd: HWND, info: UpdateInfo) {
             Err(e) => UpdateStatus::Failed(e),
         };
         unsafe {
-            post_boxed(hw as HWND, WM_UPDATE_STATUS, (next, true));
+            post_boxed(hw as HWND, WM_UPDATE_STATUS, (seq, next, true));
         }
     });
 }

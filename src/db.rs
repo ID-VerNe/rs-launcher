@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -87,7 +86,8 @@ impl Database {
         self.conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;",
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 3000;",
         )?;
         Ok(())
     }
@@ -129,13 +129,27 @@ impl Database {
         }
 
         if version < 2 {
-            // Tolerate columns that may already exist on older v1 databases.
-            let _ = self
-                .conn
-                .execute("ALTER TABLE shortcuts ADD COLUMN grid_col INTEGER", []);
-            let _ = self
-                .conn
-                .execute("ALTER TABLE shortcuts ADD COLUMN grid_row INTEGER", []);
+            let mut has_grid_col = false;
+            let mut has_grid_row = false;
+            {
+                let mut stmt = self.conn.prepare("PRAGMA table_info(shortcuts);")?;
+                let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+                for col in cols {
+                    match col?.as_str() {
+                        "grid_col" => has_grid_col = true,
+                        "grid_row" => has_grid_row = true,
+                        _ => {}
+                    }
+                }
+            }
+            if !has_grid_col {
+                self.conn
+                    .execute("ALTER TABLE shortcuts ADD COLUMN grid_col INTEGER", [])?;
+            }
+            if !has_grid_row {
+                self.conn
+                    .execute("ALTER TABLE shortcuts ADD COLUMN grid_row INTEGER", [])?;
+            }
             self.conn
                 .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
@@ -561,10 +575,7 @@ fn row_to_shortcut(row: &rusqlite::Row<'_>) -> rusqlite::Result<Shortcut> {
 }
 
 fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    crate::win_shell::format::unix_now() as i64
 }
 
 #[cfg(test)]

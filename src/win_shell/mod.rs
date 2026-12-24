@@ -8,8 +8,8 @@ pub mod shell;
 pub use autostart::{is_autostart_enabled, set_autostart};
 pub use clipboard::{copy_files_to_clipboard, copy_text_to_clipboard, read_text_from_clipboard};
 pub use format::{
-    display_name_from_path, file_type_label, format_size, format_systemtime, from_wide,
-    normalize_url, to_wide,
+    CREATE_NO_WINDOW, display_name_from_path, file_type_label, format_size, format_systemtime,
+    from_wide, move_file_replace, normalize_url, to_wide, unix_now, write_atomic,
 };
 pub use shell::{
     destroy_hicon, extract_icon_hicon, get_file_meta, open_target, open_with, pick_file_dialog,

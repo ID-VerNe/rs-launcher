@@ -63,8 +63,9 @@ pub fn shell_execute(
 }
 
 /// Opens a file, folder, or URL with its default handler.
-pub fn open_target(target: &str) {
-    shell_execute(0, "open", target, None, None, SW_SHOWNORMAL);
+/// Returns `true` when `ShellExecuteW` reports success (`> 32`).
+pub fn open_target(target: &str) -> bool {
+    shell_execute(0, "open", target, None, None, SW_SHOWNORMAL) > 32
 }
 
 /// Opens the Windows "Open with" dialog for the target file.
@@ -79,7 +80,8 @@ pub fn run_as_admin(target: &str) {
 }
 
 /// Reveals the target in File Explorer (`/select` for files, direct open for directories).
-pub fn reveal_in_explorer(target: &str) {
+/// Returns `true` when the target or its parent directory exists and Explorer launches successfully.
+pub fn reveal_in_explorer(target: &str) -> bool {
     let p = Path::new(target);
     if p.is_dir() {
         shell_execute(
@@ -89,7 +91,7 @@ pub fn reveal_in_explorer(target: &str) {
             Some(&format!(r#""{target}""#)),
             None,
             SW_SHOWNORMAL,
-        );
+        ) > 32
     } else if p.exists() {
         shell_execute(
             0,
@@ -98,18 +100,21 @@ pub fn reveal_in_explorer(target: &str) {
             Some(&format!(r#"/select,"{target}""#)),
             None,
             SW_SHOWNORMAL,
-        );
+        ) > 32
     } else if let Some(parent) = p.parent().and_then(|d| d.to_str()) {
         if !parent.is_empty() && Path::new(parent).exists() {
-            shell_execute(
+            return shell_execute(
                 0,
                 "open",
                 "explorer.exe",
                 Some(&format!(r#""{parent}""#)),
                 None,
                 SW_SHOWNORMAL,
-            );
+            ) > 32;
         }
+        false
+    } else {
+        false
     }
 }
 

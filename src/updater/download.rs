@@ -12,9 +12,9 @@ use sha2::{Digest, Sha256};
 
 use super::state::{cleanup_old_downloads, updates_dir};
 use super::types::UpdateInfo;
-
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::win_shell::format::CREATE_NO_WINDOW;
+use crate::win_shell::format::move_file_replace;
 
 /// Computes lowercase hex SHA-256 digest of a file.
 pub fn sha256_file(path: &Path) -> Result<String, String> {
@@ -43,12 +43,17 @@ pub fn download_and_verify(info: &UpdateInfo) -> Result<PathBuf, String> {
     let mut cmd = Command::new("curl.exe");
     cmd.args([
         "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
         "--max-time",
         "180",
         "-A",
         "rs-launcher-updater",
         "-o",
         &part_path.to_string_lossy(),
+        "--",
         &info.installer_url,
     ]);
     #[cfg(windows)]
@@ -62,18 +67,23 @@ pub fn download_and_verify(info: &UpdateInfo) -> Result<PathBuf, String> {
         return Err("下载安装包失败".to_string());
     }
 
-    if let Some(expected) = &info.installer_sha256 {
-        let actual = sha256_file(&part_path)?;
-        if actual != *expected {
+    let expected = info
+        .installer_sha256
+        .as_deref()
+        .ok_or_else(|| {
             let _ = fs::remove_file(&part_path);
-            return Err("SHA-256 校验失败，已删除损坏文件".to_string());
-        }
+            "更新清单缺少 SHA-256 校验值，已取消安装".to_string()
+        })?;
+    let actual = sha256_file(&part_path)?;
+    if actual != expected {
+        let _ = fs::remove_file(&part_path);
+        return Err("SHA-256 校验失败，已删除损坏文件".to_string());
     }
 
-    if final_path.exists() {
-        let _ = fs::remove_file(&final_path);
-    }
-    fs::rename(&part_path, &final_path).map_err(|e| format!("保存安装包失败: {e}"))?;
+    move_file_replace(&part_path, &final_path).map_err(|e| {
+        let _ = fs::remove_file(&part_path);
+        format!("保存安装包失败: {e}")
+    })?;
     cleanup_old_downloads(&dir, Some(&info.installer_name));
     Ok(final_path)
 }

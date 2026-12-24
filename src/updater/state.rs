@@ -3,7 +3,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::win_shell::format::{unix_now, write_atomic};
 
 /// Minimum interval between automatic startup update checks (6 hours).
 pub const AUTO_CHECK_INTERVAL_SECS: u64 = 6 * 3600;
@@ -16,13 +17,6 @@ pub fn state_path() -> PathBuf {
     crate::db::default_data_dir().join("update-state.json")
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 pub fn load_last_check_secs(path: &Path) -> u64 {
     let Ok(raw) = fs::read_to_string(path) else {
         return 0;
@@ -31,11 +25,8 @@ pub fn load_last_check_secs(path: &Path) -> u64 {
 }
 
 pub fn save_last_check_secs(path: &Path, secs: u64) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     let body = format!("{{\n  \"last_check_secs\": {secs}\n}}\n");
-    let _ = fs::write(path, body);
+    let _ = write_atomic(path, body.as_bytes());
 }
 
 pub fn should_auto_check(path: &Path) -> bool {

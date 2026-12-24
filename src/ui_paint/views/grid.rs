@@ -11,8 +11,8 @@ use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
-    F_SUB, F_TITLE, draw_footer, draw_item_icon, draw_scrollbar, draw_search_bar, draw_text,
-    fill_round, stroke_round,
+    F_SUB, F_TITLE, centered_square_rect, draw_footer, draw_item_icon, draw_scrollbar,
+    draw_search_bar, draw_text, fill_round, resolve_icon_src, stroke_round,
 };
 use crate::ui_state::{self, GRID_PAD, RADIUS_ITEM, Rect};
 
@@ -130,18 +130,8 @@ unsafe fn draw_shortcut_tile(
         fill_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.hover);
     }
 
-    let icon_sz = 34;
-    let icon_r = Rect::new(
-        cell.left + (cell.width() - icon_sz) / 2,
-        cell.top + 8,
-        cell.left + (cell.width() + icon_sz) / 2,
-        cell.top + 8 + icon_sz,
-    );
-    let icon_src = s
-        .icon_path
-        .as_deref()
-        .filter(|p| !p.trim().is_empty() && ctx.icon_for(p, true) != 0)
-        .unwrap_or(&s.target);
+    let icon_r = centered_square_rect(cell, 8, 34);
+    let icon_src = resolve_icon_src(ctx, s.icon_path.as_deref(), &s.target);
     draw_item_icon(dc, g, ctx, icon_r, icon_src, s.kind, &s.name, true);
 
     let label_r = Rect::new(cell.left + 4, cell.top + 46, cell.right - 4, cell.bottom - 4);

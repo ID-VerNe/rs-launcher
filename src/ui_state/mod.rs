@@ -112,10 +112,17 @@ impl UiState {
             .clamp(crate::model::MIN_GRID_ROWS, crate::model::MAX_GRID_ROWS)
     }
 
-    /// Logical `(width, height)` shared across all views so switching between Grid, SearchList,
-    /// ActionPanel, AddView, and Settings never leaves white borders or jumps window size.
+    /// Logical `(width, height)` for the current view. Grid/SearchList follow `grid_cols × grid_rows`
+    /// exactly; fixed-density subviews (Settings, ActionPanel, AddView) enforce a minimum of
+    /// `(WIN_W, WIN_H)` so controls, tabs, and rows never clip at small grid sizes (e.g. `4×2`).
     pub fn window_size(&self) -> (i32, i32) {
-        (grid_win_w(self.grid_cols()), grid_win_h(self.grid_rows()))
+        let (w, h) = (grid_win_w(self.grid_cols()), grid_win_h(self.grid_rows()));
+        match self.view {
+            ViewMode::Settings | ViewMode::ActionPanel | ViewMode::AddView(_) => {
+                (w.max(WIN_W), h.max(WIN_H))
+            }
+            ViewMode::Grid | ViewMode::SearchList => (w, h),
+        }
     }
 
     /// Dynamic visible row capacity for `SearchList` based on current window height.
@@ -149,6 +156,9 @@ impl UiState {
         self.action_target = None;
         self.action_meta = None;
         self.url_error = None;
+        self.hover_pos = None;
+        self.drag_src = None;
+        self.drag_drop_cell = None;
         self.status_toast = None;
         self.caret_visible = true;
         if self.grid_sel >= self.grid_total_items() {
@@ -166,6 +176,27 @@ impl UiState {
         self.ensure_grid_visible();
     }
 
+    /// Replaces shortcuts and restores `grid_sel` to the item matching `selected_id` when present.
+    pub fn reload_shortcuts_preserving_id(
+        &mut self,
+        shortcuts: Vec<Shortcut>,
+        selected_id: Option<i64>,
+    ) {
+        self.shortcuts = shortcuts;
+        if let Some(id) = selected_id {
+            if let Some(idx) = self.shortcuts.iter().position(|s| s.id == id) {
+                self.grid_sel = idx;
+                self.ensure_grid_visible();
+                return;
+            }
+        }
+        let total = self.grid_total_items();
+        if self.grid_sel >= total {
+            self.grid_sel = total.saturating_sub(1);
+        }
+        self.ensure_grid_visible();
+    }
+
     pub fn set_results(&mut self, results: Vec<SearchResult>) {
         self.results = results;
         self.list_sel = 0;
@@ -173,7 +204,10 @@ impl UiState {
     }
 
     pub fn ensure_grid_visible(&mut self) {
-        let row = self.grid_sel / self.grid_cols();
+        let row = self
+            .grid_item_pos(self.grid_sel)
+            .map(|(r, _)| r)
+            .unwrap_or(0);
         let vis_rows = self.grid_rows();
         let total_rows = self.grid_total_rows();
         clamp_scroll_window(row, &mut self.grid_scroll_row, vis_rows, total_rows);
@@ -198,6 +232,7 @@ impl UiState {
 
     pub fn open_add_view(&mut self, tab: AddTab) -> UiCommand {
         self.view = ViewMode::AddView(tab);
+        self.hover_pos = None;
         self.url_error = None;
         if tab == AddTab::Software {
             self.add_sw_sel = 0;
@@ -209,6 +244,7 @@ impl UiState {
     }
 
     pub fn open_settings(&mut self) {
+        self.hover_pos = None;
         self.view = ViewMode::Settings;
     }
 
@@ -235,6 +271,7 @@ impl UiState {
         } else {
             self.view
         };
+        self.hover_pos = None;
         let req_target = target.target.clone();
         let req_kind = target.kind;
         self.action_target = Some(target);
@@ -393,13 +430,17 @@ mod tests {
         for _ in 0..4 {
             s.handle_key(Key::Down);
         }
-        assert_eq!(s.grid_sel, 28);
+        // Row 3 col 6 is reserved for AddTile, so index 27 sits at row 4 col 0.
+        assert_eq!(s.grid_sel, 27);
         assert_eq!(s.grid_scroll_row, 1);
 
         s.handle_key(Key::End);
-        assert_eq!(s.grid_sel, 35);
+        assert_eq!(s.grid_sel, 34);
         assert_eq!(s.grid_scroll_row, 2);
 
+        // Jumping to the fixed AddTile and pressing Enter opens AddView.
+        s.grid_sel = s.shortcuts.len();
+        s.ensure_grid_visible();
         let cmd = s.handle_key(Key::Enter);
         assert_eq!(s.view, ViewMode::AddView(AddTab::Software));
         assert_eq!(cmd, UiCommand::ScanInstalledApps);
@@ -408,6 +449,60 @@ mod tests {
         assert_eq!(s.view, ViewMode::Grid);
 
         assert_eq!(s.handle_key(Key::Escape), UiCommand::HideWindow);
+    }
+
+    #[test]
+    fn sparse_grid_navigation_follows_coordinates_and_scroll_keeps_add_tile_fixed() {
+        let mut s = UiState::default();
+        let mut a = mk_shortcut(1, "A", r"C:\a.exe");
+        a.grid_row = Some(0);
+        a.grid_col = Some(0);
+        let mut b = mk_shortcut(2, "B", r"C:\b.exe");
+        b.grid_row = Some(0);
+        b.grid_col = Some(5);
+        let mut c = mk_shortcut(3, "C", r"C:\c.exe");
+        c.grid_row = Some(2);
+        c.grid_col = Some(4);
+        let mut d = mk_shortcut(4, "D", r"C:\d.exe");
+        d.grid_row = Some(4);
+        d.grid_col = Some(6);
+        s.set_shortcuts(vec![a, b, c, d]);
+
+        assert_eq!(s.grid_item_pos(0), Some((0, 0)));
+        assert_eq!(s.grid_item_pos(1), Some((0, 5)));
+        assert_eq!(s.grid_item_pos(2), Some((2, 4)));
+        assert_eq!(s.grid_item_pos(3), Some((4, 6)));
+
+        // Right jumps across empty cells in reading order: A -> B -> C -> AddTile -> D.
+        s.handle_key(Key::Right);
+        assert_eq!(s.grid_sel, 1);
+        s.handle_key(Key::Down);
+        assert_eq!(s.grid_sel, 2); // C at (2, 4) is closest col to B at (0, 5)
+        s.handle_key(Key::Up);
+        assert_eq!(s.grid_sel, 1);
+        s.handle_key(Key::End);
+        assert_eq!(s.grid_sel, 3); // D at (4, 6)
+        assert_eq!(s.grid_scroll_row, 1);
+        // Scrolling must not displace D or move the fixed AddTile coordinate.
+        assert_eq!(s.grid_item_pos(3), Some((4, 6)));
+        assert_eq!(s.add_tile_pos(), (3, 6));
+        s.handle_key(Key::Home);
+        assert_eq!(s.grid_sel, 0);
+        assert_eq!(s.grid_scroll_row, 0);
+    }
+
+    #[test]
+    fn small_grid_keeps_full_subview_window_size() {
+        let mut s = UiState::default();
+        s.settings.grid_cols = 4;
+        s.settings.grid_rows = 2;
+        assert_eq!(s.window_size(), (424, 280));
+        s.open_settings();
+        assert_eq!(s.window_size(), (WIN_W, WIN_H));
+        s.view = ViewMode::ActionPanel;
+        assert_eq!(s.window_size(), (WIN_W, WIN_H));
+        s.view = ViewMode::AddView(AddTab::Files);
+        assert_eq!(s.window_size(), (WIN_W, WIN_H));
     }
 
     #[test]

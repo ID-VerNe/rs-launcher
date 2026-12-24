@@ -58,14 +58,18 @@ var
   ResultCode: Integer;
 begin
   Result := '';
-  Exec(
+  // Note: /IM matches any process named {#AppExeName}. Keep this invariant per AGENTS.md #11
+  // so elevated in-place updates can release the running launcher binary before overwrite;
+  // ResultCode 128 simply means no running instance was found.
+  if not Exec(
     ExpandConstant('{sys}\taskkill.exe'),
     '/F /IM {#AppExeName}',
     '',
     SW_HIDE,
     ewWaitUntilTerminated,
     ResultCode
-  );
+  ) then
+    Log('PrepareToInstall: failed to invoke taskkill.exe');
   // Wait briefly for the OS to release the single-instance mutex and executable lock.
   Sleep(300);
 end;

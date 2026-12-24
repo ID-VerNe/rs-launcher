@@ -132,9 +132,12 @@ pub fn is_omnibox_url(input: &str) -> bool {
     // IPv4 literal
     let octets: Vec<&str> = host_port.split('.').collect();
     if octets.len() == 4
-        && octets
-            .iter()
-            .all(|o| !o.is_empty() && o.len() <= 3 && o.bytes().all(|b| b.is_ascii_digit()))
+        && octets.iter().all(|o| {
+            !o.is_empty()
+                && o.len() <= 3
+                && o.bytes().all(|b| b.is_ascii_digit())
+                && o.parse::<u8>().is_ok()
+        })
     {
         return true;
     }
@@ -275,5 +278,7 @@ mod tests {
         assert!(parse_direct_url("main.rs").is_none());
         assert!(parse_direct_url("hello github.com").is_none());
         assert!(parse_direct_url("hku").is_none());
+        assert!(parse_direct_url("999.999.999.999").is_none());
+        assert!(parse_direct_url("256.1.1.1").is_none());
     }
 }

@@ -16,7 +16,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TrackPopupMenu,
 };
 
-use crate::{App, WM_TRAY, hide_window, show_window_at_grid, toggle_window};
+use crate::{App, WM_TRAY, show_window_at_grid, toggle_window};
 
 const TRAY_ID: u32 = 1;
 const MENU_SHOW: usize = 1001;
@@ -35,12 +35,7 @@ pub unsafe fn add_tray_icon(hwnd: HWND) {
     nid.uID = TRAY_ID;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY;
-    let hi = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null());
-    // MAKEINTRESOURCE(1): resource ID as pointer value; app.rc declares the icon as 1.
-    // std::ptr::dangling::<u16>() is 2, which would miss resource 1 and fall through
-    // to the IDI_APPLICATION fallback below.
-    #[allow(clippy::manual_dangling_ptr)]
-    let custom = LoadIconW(hi, 1usize as *const u16);
+    let custom = super::win_util::load_app_icon();
     nid.hIcon = if !custom.is_null() {
         custom
     } else {
@@ -102,15 +97,10 @@ pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
     DestroyMenu(menu);
     match cmd as usize {
         CTX_OPEN => {
-            win_shell::open_target(&shortcut.target);
-            App::with(|app| {
-                let _ = app.db.increment_usage(shortcut.id);
-            });
-            hide_window(hwnd);
+            super::commands::spawn_open_target(hwnd, shortcut.target, Some(shortcut.id), false);
         }
         CTX_REVEAL => {
-            win_shell::reveal_in_explorer(&shortcut.target);
-            hide_window(hwnd);
+            super::commands::spawn_reveal_target(hwnd, shortcut.target);
         }
         CTX_CHANGE_ICON => {
             App::with(|app| app.busy_dialog = true);
@@ -136,6 +126,7 @@ pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
                         app.pending_icons.remove(&(k.clone(), true));
                         app.pending_icons.remove(&(k, false));
                     }
+                    app.icon_gen = app.icon_gen.wrapping_add(1);
                     let _ = app.db.update_shortcut(
                         shortcut.id,
                         &shortcut.name,

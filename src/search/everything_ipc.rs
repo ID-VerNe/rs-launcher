@@ -107,6 +107,7 @@ impl QueryCache {
             .retain(|entry| now.saturating_duration_since(entry.inserted_at) < self.ttl);
     }
 
+    #[cfg(test)]
     fn clear(&mut self) {
         self.entries.clear();
     }
@@ -117,6 +118,7 @@ fn global_cache() -> &'static Mutex<QueryCache> {
 }
 
 /// Clears the in-memory Everything IPC query cache.
+#[cfg(test)]
 pub fn clear_query_cache() {
     if let Ok(mut cache) = global_cache().lock() {
         cache.clear();
@@ -234,10 +236,12 @@ fn create_reply_window() -> Option<HWND> {
     if hwnd.is_null() { None } else { Some(hwnd) }
 }
 
-fn pump_reply_messages(reply_hwnd: HWND, capture: &mut ReplyCapture, timeout_ms: u32) {
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(50) as u64);
+fn pump_reply_messages(reply_hwnd: HWND, capture: *mut ReplyCapture, remaining: Duration) {
+    let deadline = Instant::now() + remaining;
     let mut msg: MSG = unsafe { std::mem::zeroed() };
-    while capture.bytes.is_none() && Instant::now() < deadline {
+    // Read `bytes.is_none()` via raw pointer so no `&mut ReplyCapture` stays live across
+    // `DispatchMessageW` when `reply_wnd_proc` re-enters and constructs `&mut *ptr`.
+    while unsafe { (*capture).bytes.is_none() } && Instant::now() < deadline {
         let mut pumped = false;
         unsafe {
             while PeekMessageW(&mut msg, reply_hwnd, 0, 0, PM_REMOVE) != 0 {
@@ -302,6 +306,8 @@ pub fn query_everything_status(query: &str, max_results: usize, timeout_ms: u32)
         lpData: payload.as_ptr() as *mut _,
     };
 
+    let start = Instant::now();
+    let budget = Duration::from_millis(timeout_ms.max(1) as u64);
     let mut result: usize = 0;
     let send_ok = unsafe {
         SendMessageTimeoutW(
@@ -315,8 +321,9 @@ pub fn query_everything_status(query: &str, max_results: usize, timeout_ms: u32)
         )
     };
 
-    if send_ok != 0 && capture.bytes.is_none() {
-        pump_reply_messages(reply_hwnd, &mut capture, timeout_ms);
+    let remaining = budget.saturating_sub(start.elapsed());
+    if send_ok != 0 && capture.bytes.is_none() && !remaining.is_zero() {
+        pump_reply_messages(reply_hwnd, &mut capture as *mut ReplyCapture, remaining);
     }
 
     unsafe {

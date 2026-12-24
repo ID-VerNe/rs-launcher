@@ -79,6 +79,22 @@ pub unsafe fn destroy_fonts(fonts: &mut [isize; F_COUNT]) {
     }
 }
 
+pub(crate) const fn centered_square_rect(outer: Rect, top_offset: i32, size: i32) -> Rect {
+    let left = outer.left + (outer.width() - size) / 2;
+    let top = outer.top + top_offset;
+    Rect::new(left, top, left + size, top + size)
+}
+
+pub(crate) fn resolve_icon_src<'a>(
+    ctx: &PaintCtx<'_>,
+    icon_path: Option<&'a str>,
+    fallback: &'a str,
+) -> &'a str {
+    icon_path
+        .filter(|p| !p.trim().is_empty() && ctx.icon_for(p, true) != 0)
+        .unwrap_or(fallback)
+}
+
 pub(crate) unsafe fn fill_rect_gdi(dc: HDC, l: i32, t: i32, r: i32, b: i32, c: Rgb) {
     let br = CreateSolidBrush(Palette::to_colorref(c));
     FillRect(dc, &RECT { left: l, top: t, right: r, bottom: b }, br);
@@ -377,7 +393,7 @@ pub(crate) unsafe fn draw_search_bar(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx
             ctx.fonts[F_INPUT],
             ctx.pal.faint,
             rc,
-            "搜索应用、文件，输入网址或 ? 在线搜索",
+            "搜索应用、文件，或输入 > 命令 / 算式",
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         if ctx.state.caret_visible
@@ -463,7 +479,7 @@ pub(crate) unsafe fn draw_footer(
         ctx.px(ui_state::OUTER_PAD),
         div_y,
         ctx.px(win_w - ui_state::OUTER_PAD),
-        div_y + 1,
+        div_y + ctx.px(1).max(1),
         ctx.pal.divider,
     );
     // Persistent 「新版本」 chip on the grid footer while an update awaits action, so the
@@ -475,7 +491,8 @@ pub(crate) unsafe fn draw_footer(
     };
     let hint_right = match chip {
         Some(c) => c.left - 8,
-        None => win_w - 56,
+        None if show_gear => ui_state::gear_btn_rect_for_size(win_w, win_h).left - 12,
+        None => win_w - ui_state::OUTER_PAD,
     };
     let hint_r = Rect::new(ui_state::OUTER_PAD, content_bottom + 2, hint_right, win_h - 2);
     draw_text(
@@ -565,7 +582,7 @@ pub(crate) unsafe fn draw_toast(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>,
         dc,
         ctx.fonts[F_SMALL],
         ctx.pal.bg,
-        ctx.rect(r),
+        ctx.rect(r.inset(12, 0)),
         msg,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );

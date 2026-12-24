@@ -44,6 +44,17 @@ def try_sign(message: bytes) -> str | None:
     return base64.b64encode(sig).decode("ascii")
 
 
+def validate_token(name: str, value: str) -> str:
+    if (
+        not value
+        or any(ch in value for ch in ("/", "\\", "\x00"))
+        or ".." in value
+        or any(ch.isspace() for ch in value)
+    ):
+        raise SystemExit(f"invalid {name}: {value!r}")
+    return value
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", required=True)
@@ -52,9 +63,12 @@ def main() -> int:
     parser.add_argument("--notes-file", required=True)
     args = parser.parse_args()
 
+    version = validate_token("--version", args.version)
+    tag = validate_token("--tag", args.tag)
+
     dist = Path(args.dist_dir)
-    installer_name = f"rs-launcher-setup-{args.version}.exe"
-    portable_name = f"rs-launcher-{args.version}-portable-x64.zip"
+    installer_name = f"rs-launcher-setup-{version}.exe"
+    portable_name = f"rs-launcher-{version}-portable-x64.zip"
     installer = dist / installer_name
     portable = dist / portable_name
     for asset in (installer, portable):
@@ -66,13 +80,13 @@ def main() -> int:
     sums = f"{installer_sha}  {installer_name}\n{portable_sha}  {portable_name}\n"
 
     notes = Path(args.notes_file).read_text(encoding="utf-8").strip()
-    base_url = f"https://github.com/{REPO}/releases/download/{quote(args.tag)}/"
+    base_url = f"https://github.com/{REPO}/releases/download/{quote(tag)}/"
     manifest: dict[str, object] = {
         "schema": 1,
-        "version": args.version,
-        "tag": args.tag,
+        "version": version,
+        "tag": tag,
         "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "html_url": f"https://github.com/{REPO}/releases/tag/{quote(args.tag)}",
+        "html_url": f"https://github.com/{REPO}/releases/tag/{quote(tag)}",
         "notes": notes,
         "installer": {
             "name": installer_name,
@@ -82,7 +96,7 @@ def main() -> int:
         },
     }
 
-    sig_b64 = try_sign(f"{SIGNING_CONTEXT}{args.version}\n{sums}".encode("utf-8"))
+    sig_b64 = try_sign(f"{SIGNING_CONTEXT}{version}\n{sums}".encode("utf-8"))
     if sig_b64 is not None:
         manifest["signed"] = {"sums": sums, "sig": sig_b64}
         (dist / "SHA256SUMS.sig").write_text(sig_b64 + "\n", encoding="utf-8", newline="\n")
@@ -94,7 +108,7 @@ def main() -> int:
         newline="\n",
     )
     print(
-        f"generated update.json for v{args.version}: "
+        f"generated update.json for v{version}: "
         f"{installer_name} ({installer.stat().st_size} bytes, sha256 {installer_sha}, "
         f"signed={sig_b64 is not None})"
     )

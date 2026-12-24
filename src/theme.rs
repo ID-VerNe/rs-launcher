@@ -67,20 +67,20 @@ impl Palette {
         grid_sel_border: (168, 206, 240),
         list_sel: (207, 228, 247),       // #CFE4F7
         hover: (232, 236, 241),
-        accent: (37, 118, 246),          // #2576F6
-        accent_hover: (24, 98, 220),
+        accent: (29, 100, 224),          // #1D64E0 (WCAG AA >= 4.5:1 w/ white)
+        accent_hover: (22, 82, 192),
         accent_text: (255, 255, 255),
-        success: (34, 197, 94),          // #22C55E
-        danger: (220, 38, 38),
+        success: (21, 128, 61),          // #15803D (WCAG AA >= 4.5:1 w/ white)
+        danger: (185, 28, 28),
         text: (28, 31, 36),
-        dim: (98, 106, 118),
-        faint: (148, 156, 168),
+        dim: (82, 90, 102),
+        faint: (96, 104, 116),
         dashed: (176, 184, 196),
         panel_bg: (236, 238, 242),
         field_bg: (255, 255, 255),
         field_border: (206, 212, 220),
         icon_muted: (110, 118, 130),
-        warning: (217, 119, 6),
+        warning: (161, 80, 7),
     };
 
     pub const DARK: Self = Self {
@@ -93,20 +93,20 @@ impl Palette {
         grid_sel_border: (72, 118, 170),
         list_sel: (44, 74, 108),
         hover: (46, 50, 58),
-        accent: (64, 138, 255),
-        accent_hover: (90, 154, 255),
+        accent: (37, 108, 235),
+        accent_hover: (29, 92, 212),
         accent_text: (255, 255, 255),
-        success: (52, 211, 153),
+        success: (22, 128, 68),
         danger: (248, 113, 113),
         text: (238, 240, 244),
-        dim: (162, 169, 180),
-        faint: (108, 115, 128),
+        dim: (182, 190, 202),
+        faint: (142, 150, 164),
         dashed: (84, 90, 102),
         panel_bg: (38, 41, 47),
         field_bg: (24, 26, 30),
         field_border: (68, 74, 84),
         icon_muted: (168, 175, 186),
-        warning: (245, 158, 11),
+        warning: (168, 85, 10),
     };
 
     #[inline]
@@ -184,7 +184,7 @@ mod tests {
         assert!(!light.is_dark);
         assert!(dark.is_dark);
         assert_eq!(light.grid_sel, (207, 228, 247));
-        assert_eq!(light.success, (34, 197, 94));
+        assert_eq!(light.success, (21, 128, 61));
         assert_ne!(light.bg, dark.bg);
         assert_ne!(light.text, dark.text);
     }
@@ -204,12 +204,47 @@ mod tests {
     }
 
     #[test]
-    fn light_and_dark_text_have_strong_luminance_contrast() {
-        fn lum(c: Rgb) -> f32 {
-            0.2126 * c.0 as f32 + 0.7152 * c.1 as f32 + 0.0722 * c.2 as f32
+    fn light_and_dark_meet_wcag_aa_contrast() {
+        fn srgb_linear(c: u8) -> f32 {
+            let v = c as f32 / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
         }
-        assert!(lum(Palette::LIGHT.bg) - lum(Palette::LIGHT.text) > 150.0);
-        assert!(lum(Palette::DARK.text) - lum(Palette::DARK.bg) > 150.0);
-        assert!(lum(Palette::LIGHT.input_bg) < lum(Palette::LIGHT.bg));
+        fn rel_lum(c: Rgb) -> f32 {
+            0.2126 * srgb_linear(c.0) + 0.7152 * srgb_linear(c.1) + 0.0722 * srgb_linear(c.2)
+        }
+        fn contrast(a: Rgb, b: Rgb) -> f32 {
+            let la = rel_lum(a);
+            let lb = rel_lum(b);
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        }
+
+        for p in [Palette::LIGHT, Palette::DARK] {
+            for (name, fg, bg) in [
+                ("text on bg", p.text, p.bg),
+                ("dim on bg", p.dim, p.bg),
+                ("dim on panel_bg", p.dim, p.panel_bg),
+                ("dim on grid_sel", p.dim, p.grid_sel),
+                ("faint on bg", p.faint, p.bg),
+                ("faint on input_bg", p.faint, p.input_bg),
+                ("faint on field_bg", p.faint, p.field_bg),
+                ("accent_text on accent", p.accent_text, p.accent),
+                ("accent_text on accent_hover", p.accent_text, p.accent_hover),
+                ("accent_text on success", p.accent_text, p.success),
+                ("accent_text on warning", p.accent_text, p.warning),
+                ("danger on bg", p.danger, p.bg),
+            ] {
+                let ratio = contrast(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "is_dark={}: {name} contrast {ratio:.2} < 4.5",
+                    p.is_dark
+                );
+            }
+        }
+        assert!(rel_lum(Palette::LIGHT.input_bg) < rel_lum(Palette::LIGHT.bg));
     }
 }

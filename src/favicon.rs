@@ -23,7 +23,7 @@ const FAVICON_FANYI: &[u8] = include_bytes!("../assets/favicons/fanyi.png");
 const FAVICON_GITHUB: &[u8] = include_bytes!("../assets/favicons/github.png");
 
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::win_shell::format::CREATE_NO_WINDOW;
 
 #[link(name = "shlwapi")]
 unsafe extern "system" {
@@ -55,7 +55,19 @@ pub fn extract_host(url: &str) -> Option<String> {
         .or_else(|| lower.strip_prefix("http://"))?;
     let host_port = rest.split(['/', '?', '#']).next()?;
     let host = host_port.split(':').next()?.trim().trim_end_matches('.');
-    if host.is_empty() || host == "localhost" {
+    if host.is_empty()
+        || host == "localhost"
+        || host.starts_with('-')
+        || host.ends_with('-')
+        || host.starts_with('.')
+        || host.contains("..")
+    {
+        return None;
+    }
+    if !host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
         return None;
     }
     let is_ipv4 = host
@@ -128,12 +140,17 @@ fn fetch_url_bytes(url: &str) -> Option<Vec<u8>> {
     let mut cmd = Command::new("curl.exe");
     cmd.args([
         "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
         "--max-time",
         "6",
         "-A",
         "Mozilla/5.0",
         "-o",
         &tmp.to_string_lossy(),
+        "--",
         url,
     ]);
     #[cfg(windows)]
@@ -189,6 +206,8 @@ mod tests {
         );
         assert_eq!(extract_host("http://localhost:3000"), None);
         assert_eq!(extract_host("http://192.168.1.1/admin"), None);
+        assert_eq!(extract_host("https://[::1]/admin"), None);
+        assert_eq!(extract_host("https://-flag.example.com/"), None);
         assert_eq!(extract_host(r"C:\Windows\notepad.exe"), None);
     }
 

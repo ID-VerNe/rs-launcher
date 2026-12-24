@@ -3,7 +3,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use windows_sys::Win32::Graphics::Gdi::{
-    DT_CENTER, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HDC,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HDC,
 };
 use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 
@@ -33,17 +33,33 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     );
 
     let (win_w, _) = ctx.state.window_size();
-    let row_card = |row_idx: usize, title: &str, subtitle: &str| {
+    let row_card = |row_idx: usize, title: &str, subtitle: &str, text_right: i32, sub_color| {
         let r = ui_state::settings_row_rect_w(row_idx, win_w);
         fill_round(g, ctx, r, RADIUS_PANEL, ctx.pal.panel_bg);
         stroke_round(g, ctx, r, RADIUS_PANEL, ctx.pal.border, 1.0, false);
-        let tr = Rect::new(r.left + 16, r.top + 4, r.left + 320, r.top + 23);
-        let sr = Rect::new(r.left + 16, r.top + 22, r.left + 380, r.bottom - 4);
-        draw_text(dc, ctx.fonts[F_NAME], ctx.pal.text, ctx.rect(tr), title, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        draw_text(dc, ctx.fonts[F_SMALL], ctx.pal.dim, ctx.rect(sr), subtitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        let right = text_right.max(r.left + 16);
+        let tr = Rect::new(r.left + 16, r.top + 4, right, r.top + 23);
+        let sr = Rect::new(r.left + 16, r.top + 22, right, r.bottom - 4);
+        draw_text(
+            dc,
+            ctx.fonts[F_NAME],
+            ctx.pal.text,
+            ctx.rect(tr),
+            title,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        draw_text(
+            dc,
+            ctx.fonts[F_SMALL],
+            sub_color,
+            ctx.rect(sr),
+            subtitle,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
     };
 
-    row_card(0, "呼出快捷键", "随时显示或隐藏窗口");
+    let hk_right = ui_state::settings_hotkey_btn_rect_w(HotkeyMode::AltSpace, win_w).left - 12;
+    row_card(0, "呼出快捷键", "随时显示或隐藏窗口", hk_right, ctx.pal.dim);
     for mode in [HotkeyMode::AltSpace, HotkeyMode::DoubleCtrl] {
         draw_button(
             dc,
@@ -56,7 +72,8 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         );
     }
 
-    row_card(1, "界面主题", "浅色、深色或自动匹配系统外观");
+    let theme_right = ui_state::settings_theme_btn_rect_w(ThemeMode::Light, win_w).left - 12;
+    row_card(1, "界面主题", "浅色、深色或自动匹配系统外观", theme_right, ctx.pal.dim);
     for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
         draw_button(
             dc,
@@ -69,14 +86,15 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         );
     }
 
-    row_card(2, "开机自启动", "登录后自动在后台运行");
     let tg = ui_state::settings_autostart_toggle_rect_w(win_w);
+    row_card(2, "开机自启动", "登录后自动在后台运行", tg.left - 12, ctx.pal.dim);
     let on = ctx.state.settings.autostart;
     fill_round(g, ctx, tg, tg.height() / 2, if on { ctx.pal.accent } else { ctx.pal.field_border });
     let knob_x = if on { ctx.pf(tg.right - 25) } else { ctx.pf(tg.left + 3) };
     fill_circle(g, knob_x, ctx.pf(tg.top + 3), ctx.pf(22), ctx.pal.accent_text);
 
-    row_card(3, "网格面板尺寸", "列 × 行，扩充时保留左上角位置");
+    let (cols_minus, _, _) = ui_state::settings_grid_stepper_rects_w(false, win_w);
+    row_card(3, "网格面板尺寸", "列 × 行，扩充时保留左上角位置", cols_minus.left - 30, ctx.pal.dim);
     let draw_stepper = |is_rows: bool, label: &str, value: usize, min_v: usize, max_v: usize| {
         let (minus_r, val_r, plus_r) = ui_state::settings_grid_stepper_rects_w(is_rows, win_w);
         let lbl_r = Rect::new(minus_r.left - 24, minus_r.top, minus_r.left - 4, minus_r.bottom);
@@ -93,9 +111,8 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     } else {
         "未运行，仅搜索快捷方式与已安装应用"
     };
-    row_card(4, "Everything 搜索加速", ev_sub);
-    let sr = ui_state::settings_row_rect_w(4, win_w);
-    let badge_r = Rect::new(sr.right - 98, sr.top + 8, sr.right - 16, sr.bottom - 8);
+    let badge_r = ui_state::settings_status_badge_rect_w(4, win_w);
+    row_card(4, "Everything 搜索加速", ev_sub, badge_r.left - 12, ctx.pal.dim);
     fill_round(
         g,
         ctx,
@@ -117,36 +134,37 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     } else {
         "未提权，部分管理员窗口内热键可能失效"
     };
-    row_card(5, "管理员权限", admin_sub);
+    let admin_ctrl_r = if ctx.state.is_admin {
+        ui_state::settings_status_badge_rect_w(5, win_w)
+    } else {
+        ui_state::settings_admin_btn_rect_w(win_w)
+    };
+    row_card(5, "管理员权限", admin_sub, admin_ctrl_r.left - 12, ctx.pal.dim);
     if ctx.state.is_admin {
-        let ar = ui_state::settings_row_rect_w(5, win_w);
-        let ab = Rect::new(ar.right - 98, ar.top + 8, ar.right - 16, ar.bottom - 8);
-        fill_round(g, ctx, ab, RADIUS_ITEM, ctx.pal.success);
+        fill_round(g, ctx, admin_ctrl_r, RADIUS_ITEM, ctx.pal.success);
         draw_text(
             dc,
             ctx.fonts[F_SMALL],
             ctx.pal.accent_text,
-            ctx.rect(ab),
+            ctx.rect(admin_ctrl_r),
             "管理员",
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
     } else {
-        draw_button(
-            dc,
-            g,
-            ctx,
-            ui_state::settings_admin_btn_rect_w(win_w),
-            "以管理员重启",
-            true,
-            false,
-        );
+        draw_button(dc, g, ctx, admin_ctrl_r, "以管理员重启", true, false);
     }
 
     let upd_sub = ctx
         .state
         .update_status
         .subtitle(crate::updater::current_version());
-    row_card(6, "软件更新", &upd_sub);
+    let upd_btn_r = ui_state::settings_update_btn_rect_w(win_w);
+    let upd_color = if matches!(ctx.state.update_status, crate::updater::UpdateStatus::Failed(_)) {
+        ctx.pal.danger
+    } else {
+        ctx.pal.dim
+    };
+    row_card(6, "软件更新", &upd_sub, upd_btn_r.left - 12, upd_color);
     let is_primary = matches!(
         ctx.state.update_status,
         crate::updater::UpdateStatus::Available(_) | crate::updater::UpdateStatus::Ready { .. }
@@ -155,7 +173,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         dc,
         g,
         ctx,
-        ui_state::settings_update_btn_rect_w(win_w),
+        upd_btn_r,
         ctx.state.update_status.button_label(),
         is_primary,
         false,

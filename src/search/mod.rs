@@ -6,10 +6,12 @@ pub mod scanner;
 pub mod win_settings;
 
 pub use calc::{eval_expr, format_number, try_calc_result};
+#[cfg(test)]
+pub use everything_ipc::clear_query_cache;
 pub use everything_ipc::{
     DEFAULT_EVERYTHING_TIMEOUT_MS, IpcQueryOutcome, build_everything_query_payload,
-    clear_query_cache, is_everything_running, parse_everything_list_w, query_everything,
-    query_everything_status, query_everything_with_timeout,
+    is_everything_running, parse_everything_list_w, query_everything, query_everything_status,
+    query_everything_with_timeout,
 };
 pub use ranking::{
     is_junk_path, is_launchable_ext, match_score, rank_results, rank_results_at, recency_bonus,
@@ -19,10 +21,8 @@ pub use run_cmd::try_run_cmd_result;
 pub use scanner::{default_app_scan_dirs, scan_dirs_for_apps, scan_installed_apps};
 pub use win_settings::{WIN_SETTINGS, WinSettingItem, matching_settings};
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use crate::model::{ResultSource, SearchResult, Shortcut, ShortcutKind};
-use ranking::{file_name_part, rank_results_with_extras_at};
+use ranking::{current_unix_secs, file_name_part, rank_results_with_extras_at};
 
 /// Result of `search_all_with_status`, exposing whether Everything IPC succeeded or timed out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,10 +65,7 @@ pub fn search_instant(
     }
 
     let settings_hits = matching_settings(trimmed);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs().min(i64::MAX as u64) as i64)
-        .unwrap_or(0);
+    let now = current_unix_secs();
 
     let mut results = rank_results_with_extras_at(
         trimmed,
@@ -99,7 +96,7 @@ pub fn search_all_with_status(
     max_results: usize,
 ) -> SearchOutcome {
     let trimmed = query.trim();
-    if max_results == 0 {
+    if max_results == 0 || trimmed.is_empty() {
         return SearchOutcome {
             results: Vec::new(),
             everything_running: is_everything_running(),
@@ -108,28 +105,44 @@ pub fn search_all_with_status(
     }
 
     // Short-circuit explicit command/calc modes so background calls never trigger Everything IPC.
-    let (instant, skip_everything) =
-        search_instant(trimmed, shortcuts, installed_apps, max_results);
-    if skip_everything {
+    if let Some(cmd_row) = try_run_cmd_result(trimmed) {
         return SearchOutcome {
-            results: instant,
+            results: vec![cmd_row],
             everything_running: is_everything_running(),
             everything_timed_out: false,
         };
     }
 
-    let (raw_hits, everything_running, everything_timed_out) = if trimmed.is_empty() {
-        (Vec::new(), is_everything_running(), false)
-    } else {
-        match query_everything_status(
+    let settings_hits = matching_settings(trimmed);
+    let now = current_unix_secs();
+
+    if let Some(calc_row) = try_calc_result(trimmed) {
+        let mut results = rank_results_with_extras_at(
             trimmed,
-            max_results.saturating_mul(2),
-            DEFAULT_EVERYTHING_TIMEOUT_MS,
-        ) {
-            IpcQueryOutcome::Ok(hits) => (hits, true, false),
-            IpcQueryOutcome::NotRunning => (Vec::new(), false, false),
-            IpcQueryOutcome::Timeout => (Vec::new(), true, true),
-        }
+            shortcuts,
+            installed_apps,
+            &settings_hits,
+            &[],
+            max_results,
+            now,
+        );
+        results.insert(0, calc_row);
+        results.truncate(max_results);
+        return SearchOutcome {
+            results,
+            everything_running: is_everything_running(),
+            everything_timed_out: false,
+        };
+    }
+
+    let (raw_hits, everything_running, everything_timed_out) = match query_everything_status(
+        trimmed,
+        max_results.saturating_mul(2),
+        DEFAULT_EVERYTHING_TIMEOUT_MS,
+    ) {
+        IpcQueryOutcome::Ok(hits) => (hits, true, false),
+        IpcQueryOutcome::NotRunning => (Vec::new(), false, false),
+        IpcQueryOutcome::Timeout => (Vec::new(), true, true),
     };
 
     let everything_hits: Vec<SearchResult> = raw_hits
@@ -151,12 +164,6 @@ pub fn search_all_with_status(
             }
         })
         .collect();
-
-    let settings_hits = matching_settings(trimmed);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs().min(i64::MAX as u64) as i64)
-        .unwrap_or(0);
 
     let results = rank_results_with_extras_at(
         trimmed,

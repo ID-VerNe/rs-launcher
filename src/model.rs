@@ -191,20 +191,44 @@ impl Default for AppSettings {
     }
 }
 
-/// Normalizes a shortcut/search target for case-insensitive deduplication and cache keys.
+/// Normalizes a shortcut/search target for deduplication and cache keys.
 ///
-/// - URLs (`http://` / `https://`): trimmed, trailing `/` removed, lowercased.
+/// - URLs (`http://` / `https://`): trimmed, scheme and host lowercased while preserving
+///   path/query/fragment case, trailing `/` removed.
 /// - Paths: trimmed, `/` replaced with `\`, trailing `\` removed, lowercased.
 pub fn normalize_target_key(target: &str) -> String {
     let trimmed = target.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    let lower = trimmed.to_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        lower.trim_end_matches('/').to_string()
+    let scheme_len = if trimmed
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+    {
+        Some(7)
+    } else if trimmed
+        .get(..8)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+    {
+        Some(8)
     } else {
-        lower.replace('/', "\\").trim_end_matches('\\').to_string()
+        None
+    };
+    if let Some(slen) = scheme_len {
+        let scheme = trimmed[..slen].to_ascii_lowercase();
+        let after = &trimmed[slen..];
+        let host_end = after.find(['/', '?', '#']).unwrap_or(after.len());
+        let host = after[..host_end].to_ascii_lowercase();
+        let rest = &after[host_end..];
+        format!("{scheme}{host}{rest}")
+            .trim_end_matches('/')
+            .to_string()
+    } else {
+        trimmed
+            .to_lowercase()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_string()
     }
 }
 
@@ -261,6 +285,14 @@ mod tests {
             "https://github.com/user/repo"
         );
         assert_eq!(
+            normalize_target_key("https://Example.COM/Path/Case?v=AbC#Frag"),
+            "https://example.com/Path/Case?v=AbC#Frag"
+        );
+        assert_ne!(
+            normalize_target_key("https://example.com/?v=AbC"),
+            normalize_target_key("https://example.com/?v=abc")
+        );
+        assert_eq!(
             normalize_target_key("  C:/Program Files/App/  "),
             r"c:\program files\app"
         );
@@ -268,5 +300,6 @@ mod tests {
             normalize_target_key(r"D:\Docs\"),
             r"d:\docs"
         );
+        assert_eq!(normalize_target_key("中文路径"), "中文路径");
     }
 }

@@ -29,19 +29,6 @@ impl Drop for ClipboardGuard {
     }
 }
 
-fn with_clipboard(hwnd: isize, f: impl FnOnce() -> bool) -> bool {
-    unsafe {
-        if OpenClipboard(hwnd as HWND) == 0 {
-            return false;
-        }
-    }
-    let _guard = ClipboardGuard;
-    unsafe {
-        EmptyClipboard();
-    }
-    f()
-}
-
 fn alloc_global_bytes(bytes: &[u8]) -> Option<*mut c_void> {
     if bytes.is_empty() {
         return None;
@@ -62,17 +49,46 @@ fn alloc_global_bytes(bytes: &[u8]) -> Option<*mut c_void> {
     }
 }
 
-fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> bool {
-    let Some(hmem) = alloc_global_bytes(bytes) else {
+fn with_clipboard_entries(hwnd: isize, entries: &[(u32, &[u8])]) -> bool {
+    let mut allocated: Vec<(u32, *mut c_void)> = Vec::with_capacity(entries.len());
+    for &(format, bytes) in entries {
+        let Some(hmem) = alloc_global_bytes(bytes) else {
+            unsafe {
+                for (_, ptr) in allocated {
+                    GlobalFree(ptr);
+                }
+            }
+            return false;
+        };
+        allocated.push((format, hmem));
+    }
+    if allocated.is_empty() {
         return false;
-    };
+    }
+
     unsafe {
-        if SetClipboardData(format, hmem as HANDLE).is_null() {
-            GlobalFree(hmem);
+        if OpenClipboard(hwnd as HWND) == 0 {
+            for (_, ptr) in allocated {
+                GlobalFree(ptr);
+            }
             return false;
         }
     }
-    true
+    let _guard = ClipboardGuard;
+    unsafe {
+        EmptyClipboard();
+    }
+    let mut any_ok = false;
+    for (format, hmem) in allocated {
+        unsafe {
+            if SetClipboardData(format, hmem as HANDLE).is_null() {
+                GlobalFree(hmem);
+            } else {
+                any_ok = true;
+            }
+        }
+    }
+    any_ok
 }
 
 /// Reads Unicode text (`CF_UNICODETEXT`) from the Windows clipboard, if present.
@@ -104,7 +120,7 @@ pub fn copy_text_to_clipboard(hwnd: isize, text: &str) -> bool {
     let byte_slice =
         unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
 
-    with_clipboard(hwnd, || set_clipboard_bytes(CF_UNICODETEXT, byte_slice))
+    with_clipboard_entries(hwnd, &[(CF_UNICODETEXT, byte_slice)])
 }
 
 /// Copies or cuts one or more file paths to the clipboard using `CF_HDROP`
@@ -145,16 +161,12 @@ pub fn copy_files_to_clipboard(hwnd: isize, paths: &[String], cut: bool) -> bool
         );
     }
 
-    with_clipboard(hwnd, || {
-        if !set_clipboard_bytes(CF_HDROP, &buffer) {
-            return false;
-        }
-        let effect_name = to_wide("Preferred DropEffect");
-        let cf_drop_effect = unsafe { RegisterClipboardFormatW(effect_name.as_ptr()) };
-        if cf_drop_effect != 0 {
-            let effect = if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
-            let _ = set_clipboard_bytes(cf_drop_effect, &effect.to_le_bytes());
-        }
-        true
-    })
+    let effect_name = to_wide("Preferred DropEffect");
+    let cf_drop_effect = unsafe { RegisterClipboardFormatW(effect_name.as_ptr()) };
+    let effect_bytes = (if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY }).to_le_bytes();
+    if cf_drop_effect != 0 {
+        with_clipboard_entries(hwnd, &[(CF_HDROP, &buffer), (cf_drop_effect, &effect_bytes)])
+    } else {
+        with_clipboard_entries(hwnd, &[(CF_HDROP, &buffer)])
+    }
 }

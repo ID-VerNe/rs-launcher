@@ -10,9 +10,9 @@ use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 use crate::model::ShortcutKind;
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
-    F_NAME, F_SMALL, F_SUB, draw_back_button, draw_button, draw_caret, draw_editable_text,
-    draw_item_icon, draw_scrollbar, draw_text, fill_circle, fill_rect_gdi, fill_round,
-    stroke_round,
+    F_NAME, F_SMALL, F_SUB, centered_square_rect, draw_back_button, draw_button, draw_caret,
+    draw_editable_text, draw_item_icon, draw_scrollbar, draw_text, fill_circle, fill_rect_gdi,
+    fill_round, stroke_round,
 };
 use crate::ui_state::{
     self, AddTab, GRID_PAD, PICK_FILE_BTN, PICK_FOLDER_BTN, RADIUS_ITEM, Rect, URL_SUBMIT_BTN,
@@ -41,7 +41,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>, activ
         ctx.px(ui_state::OUTER_PAD),
         div_y,
         ctx.px(win_w - ui_state::OUTER_PAD),
-        div_y + 1,
+        div_y + ctx.px(1).max(1),
         ctx.pal.divider,
     );
 
@@ -55,24 +55,24 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>, activ
 unsafe fn draw_software_tab(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     let (win_w, win_h) = ctx.state.window_size();
     if ctx.state.installed_apps_loading && ctx.state.installed_apps.is_empty() {
-        let r = Rect::new(0, 140, win_w, 200);
+        let r = Rect::new(ui_state::OUTER_PAD, ui_state::ADD_SW_ORIGIN_Y, win_w - ui_state::OUTER_PAD, win_h - 62);
         draw_text(
             dc,
             ctx.fonts[F_NAME],
             ctx.pal.dim,
             ctx.rect(r),
             "正在扫描已安装软件...",
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     } else if ctx.state.installed_apps.is_empty() {
-        let r = Rect::new(0, 140, win_w, 200);
+        let r = Rect::new(ui_state::OUTER_PAD, ui_state::ADD_SW_ORIGIN_Y, win_w - ui_state::OUTER_PAD, win_h - 62);
         draw_text(
             dc,
             ctx.fonts[F_NAME],
             ctx.pal.dim,
             ctx.rect(r),
             "未扫描到软件，可手动添加可执行文件",
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     } else {
         draw_software_grid(dc, g, ctx);
@@ -121,13 +121,7 @@ unsafe fn draw_software_grid(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
                 fill_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.hover);
             }
 
-            let icon_sz = 34;
-            let icon_r = Rect::new(
-                cell.left + (cell.width() - icon_sz) / 2,
-                cell.top + 10,
-                cell.left + (cell.width() + icon_sz) / 2,
-                cell.top + 10 + icon_sz,
-            );
+            let icon_r = centered_square_rect(cell, 10, 34);
             draw_item_icon(dc, g, ctx, icon_r, &app.target, ShortcutKind::App, &app.name, true);
 
             if ctx.state.is_target_pinned(&app.target) {
@@ -237,7 +231,7 @@ unsafe fn draw_url_tab(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             ctx.pal.danger,
             ctx.rect(err_r),
             err,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     }
 

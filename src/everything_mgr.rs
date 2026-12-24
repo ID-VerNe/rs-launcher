@@ -11,9 +11,9 @@ use std::process::Command;
 use std::os::windows::process::CommandExt;
 
 use crate::search;
-
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::win_shell::format::CREATE_NO_WINDOW;
+use crate::win_shell::format::write_atomic;
 
 /// Minimal portable `Everything.ini` written when no config file exists next to a bundled
 /// `Everything.exe`. Keeps Everything running silently for IPC without update popups or a
@@ -107,7 +107,7 @@ pub fn ensure_everything_config(dir: &Path) -> io::Result<bool> {
     if ini_path.exists() {
         return Ok(false);
     }
-    fs::write(ini_path, DEFAULT_EVERYTHING_INI)?;
+    write_atomic(&ini_path, DEFAULT_EVERYTHING_INI.as_bytes())?;
     Ok(true)
 }
 
