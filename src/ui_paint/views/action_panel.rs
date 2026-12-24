@@ -57,7 +57,18 @@ unsafe fn draw_preview_pane(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         preview.left + (preview.width() + icon_sz) / 2,
         preview.top + 28 + icon_sz,
     );
-    draw_item_icon(dc, g, ctx, icon_r, &target.target, target.kind, &target.name, true);
+    let icon_src = ctx
+        .state
+        .shortcuts
+        .iter()
+        .find(|s| {
+            crate::model::normalize_target_key(&s.target)
+                == crate::model::normalize_target_key(&target.target)
+        })
+        .and_then(|s| s.icon_path.as_deref())
+        .filter(|p| !p.trim().is_empty() && ctx.icon_for(p, true) != 0)
+        .unwrap_or(&target.target);
+    draw_item_icon(dc, g, ctx, icon_r, icon_src, target.kind, &target.name, true);
 
     let name_r = Rect::new(
         preview.left + 18,

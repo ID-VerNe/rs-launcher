@@ -25,7 +25,8 @@ const MENU_QUIT: usize = 1003;
 
 const CTX_OPEN: usize = 2001;
 const CTX_REVEAL: usize = 2002;
-const CTX_REMOVE: usize = 2003;
+const CTX_CHANGE_ICON: usize = 2003;
+const CTX_REMOVE: usize = 2004;
 
 pub unsafe fn add_tray_icon(hwnd: HWND) {
     let mut nid: NOTIFYICONDATAW = zeroed();
@@ -88,6 +89,7 @@ pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
     let menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, CTX_OPEN, win_shell::to_wide("打开").as_ptr());
     AppendMenuW(menu, MF_STRING, CTX_REVEAL, win_shell::to_wide("打开文件所在位置").as_ptr());
+    AppendMenuW(menu, MF_STRING, CTX_CHANGE_ICON, win_shell::to_wide("更换图标").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, CTX_REMOVE, win_shell::to_wide("从主面板移除").as_ptr());
     let mut pt: POINT = zeroed();
@@ -105,6 +107,43 @@ pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
         CTX_REVEAL => {
             win_shell::reveal_in_explorer(&shortcut.target);
             hide_window(hwnd);
+        }
+        CTX_CHANGE_ICON => {
+            App::with(|app| app.busy_dialog = true);
+            let picked = win_shell::pick_file_dialog(hwnd as isize, false);
+            App::with(|app| app.busy_dialog = false);
+            if let Some(icon_path) = picked {
+                App::with(|app| {
+                    let old_key = launcher::model::normalize_target_key(
+                        shortcut.icon_path.as_deref().unwrap_or(&shortcut.target),
+                    );
+                    let new_key = launcher::model::normalize_target_key(&icon_path);
+                    for k in [old_key, new_key] {
+                        if let Some(h) = app.icons_large.remove(&k) {
+                            if h != 0 {
+                                win_shell::destroy_hicon(h);
+                            }
+                        }
+                        if let Some(h) = app.icons_small.remove(&k) {
+                            if h != 0 {
+                                win_shell::destroy_hicon(h);
+                            }
+                        }
+                        app.pending_icons.remove(&(k.clone(), true));
+                        app.pending_icons.remove(&(k, false));
+                    }
+                    let _ = app.db.update_shortcut(
+                        shortcut.id,
+                        &shortcut.name,
+                        &shortcut.target,
+                        shortcut.kind,
+                        Some(&icon_path),
+                    );
+                    app.reload_shortcuts();
+                    app.ensure_visible_icons();
+                    app.show_toast("已更新图标");
+                });
+            }
         }
         CTX_REMOVE => {
             App::with(|app| {

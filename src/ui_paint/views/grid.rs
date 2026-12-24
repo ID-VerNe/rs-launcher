@@ -137,7 +137,12 @@ unsafe fn draw_shortcut_tile(
         cell.left + (cell.width() + icon_sz) / 2,
         cell.top + 8 + icon_sz,
     );
-    draw_item_icon(dc, g, ctx, icon_r, &s.target, s.kind, &s.name, true);
+    let icon_src = s
+        .icon_path
+        .as_deref()
+        .filter(|p| !p.trim().is_empty() && ctx.icon_for(p, true) != 0)
+        .unwrap_or(&s.target);
+    draw_item_icon(dc, g, ctx, icon_r, icon_src, s.kind, &s.name, true);
 
     let label_r = Rect::new(cell.left + 4, cell.top + 46, cell.right - 4, cell.bottom - 4);
     draw_text(

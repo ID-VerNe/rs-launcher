@@ -69,10 +69,7 @@ pub enum EverythingStatus {
 
 /// Default extraction directory when built with `--features embed-everything`.
 pub fn embedded_everything_dir() -> PathBuf {
-    crate::db::default_db_path()
-        .parent()
-        .map(|p| p.join("everything"))
-        .unwrap_or_else(|| PathBuf::from("everything"))
+    crate::db::default_data_dir().join("everything")
 }
 
 /// Returns candidate paths for `Everything.exe` in discovery priority order.

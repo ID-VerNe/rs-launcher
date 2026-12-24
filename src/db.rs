@@ -17,6 +17,7 @@ const SETTING_MAX_RESULTS: &str = "max_results";
 const SETTING_GRID_COLS: &str = "grid_cols";
 const SETTING_GRID_ROWS: &str = "grid_rows";
 
+const APP_DIR_NAME: &str = "rs-launcher";
 const MAX_SEARCH_HISTORY: i64 = 200;
 
 #[derive(Debug)]
@@ -452,16 +453,76 @@ impl Database {
     }
 }
 
-pub fn default_db_path() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let trimmed = appdata.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed)
-                .join("rs-launcher")
-                .join("launcher.db");
+/// Returns the default application data directory under `%LOCALAPPDATA%\rs-launcher`.
+/// Falls back to `%APPDATA%\rs-launcher` or a relative `rs-launcher` folder if unavailable.
+pub fn default_data_dir() -> PathBuf {
+    for var in ["LOCALAPPDATA", "APPDATA"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join(APP_DIR_NAME);
+            }
         }
     }
-    PathBuf::from("rs-launcher").join("launcher.db")
+    PathBuf::from(APP_DIR_NAME)
+}
+
+pub fn default_db_path() -> PathBuf {
+    default_data_dir().join("launcher.db")
+}
+
+/// Performs a one-time lossless copy from legacy `%APPDATA%\rs-launcher` to
+/// `%LOCALAPPDATA%\rs-launcher` when the new database does not yet exist.
+/// Leaves the legacy directory untouched for safe rollback.
+pub fn migrate_legacy_data_dir_if_needed() -> bool {
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return false;
+    };
+    let trimmed = appdata.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let legacy_dir = PathBuf::from(trimmed).join(APP_DIR_NAME);
+    let new_dir = default_data_dir();
+    migrate_data_dir(&legacy_dir, &new_dir)
+}
+
+fn migrate_data_dir(legacy_dir: &Path, new_dir: &Path) -> bool {
+    if legacy_dir == new_dir {
+        return false;
+    }
+    let old_db = legacy_dir.join("launcher.db");
+    let new_db = new_dir.join("launcher.db");
+    if new_db.exists() || !old_db.is_file() {
+        return false;
+    }
+    if std::fs::create_dir_all(new_dir).is_err() {
+        return false;
+    }
+    if std::fs::copy(&old_db, &new_db).is_err() {
+        return false;
+    }
+    for name in ["launcher.db-wal", "launcher.db-shm"] {
+        let src = legacy_dir.join(name);
+        if src.is_file() {
+            let _ = std::fs::copy(&src, new_dir.join(name));
+        }
+    }
+    let old_cache = legacy_dir.join("icon_cache");
+    if old_cache.is_dir() {
+        let new_cache = new_dir.join("icon_cache");
+        if std::fs::create_dir_all(&new_cache).is_ok() {
+            if let Ok(entries) = std::fs::read_dir(&old_cache) {
+                for entry in entries.flatten() {
+                    let src = entry.path();
+                    if src.is_file() {
+                        let _ = std::fs::copy(&src, new_cache.join(entry.file_name()));
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 fn validate_shortcut_input<'a>(
@@ -688,9 +749,48 @@ mod tests {
 
     #[test]
     fn default_db_path_ends_with_expected_suffix() {
+        let dir = default_data_dir();
+        assert_eq!(dir.file_name().unwrap(), "rs-launcher");
         let path = default_db_path();
         assert_eq!(path.file_name().unwrap(), "launcher.db");
-        assert_eq!(path.parent().unwrap().file_name().unwrap(), "rs-launcher");
+        assert_eq!(path.parent().unwrap(), dir.as_path());
+    }
+
+    #[test]
+    fn migrate_data_dir_copies_db_wal_shm_and_icon_cache_losslessly() {
+        let base = std::env::temp_dir().join(format!(
+            "rs_launcher_migrate_test_{}_{}",
+            std::process::id(),
+            unix_now()
+        ));
+        let legacy = base.join("roaming").join("rs-launcher");
+        let new_dir = base.join("local").join("rs-launcher");
+        std::fs::create_dir_all(legacy.join("icon_cache")).unwrap();
+        std::fs::write(legacy.join("launcher.db"), b"db-bytes").unwrap();
+        std::fs::write(legacy.join("launcher.db-wal"), b"wal-bytes").unwrap();
+        std::fs::write(legacy.join("launcher.db-shm"), b"shm-bytes").unwrap();
+        std::fs::write(legacy.join("icon_cache").join("abc.ic32"), b"icon-bytes").unwrap();
+
+        assert!(migrate_data_dir(&legacy, &new_dir));
+        assert_eq!(std::fs::read(new_dir.join("launcher.db")).unwrap(), b"db-bytes");
+        assert_eq!(std::fs::read(new_dir.join("launcher.db-wal")).unwrap(), b"wal-bytes");
+        assert_eq!(std::fs::read(new_dir.join("launcher.db-shm")).unwrap(), b"shm-bytes");
+        assert_eq!(
+            std::fs::read(new_dir.join("icon_cache").join("abc.ic32")).unwrap(),
+            b"icon-bytes"
+        );
+        // Legacy files are preserved untouched for rollback safety.
+        assert!(legacy.join("launcher.db").is_file());
+
+        // Subsequent runs are no-ops and do not overwrite the new DB.
+        std::fs::write(new_dir.join("launcher.db"), b"new-db-bytes").unwrap();
+        assert!(!migrate_data_dir(&legacy, &new_dir));
+        assert_eq!(
+            std::fs::read(new_dir.join("launcher.db")).unwrap(),
+            b"new-db-bytes"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

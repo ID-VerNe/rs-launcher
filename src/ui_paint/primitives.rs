@@ -232,6 +232,28 @@ pub(crate) unsafe fn draw_item_icon(
     name: &str,
     large: bool,
 ) {
+    let virtual_badge = if target.starts_with("ms-settings:") {
+        Some(("\u{E713}", (59, 130, 246)))
+    } else if target.starts_with("calc:") {
+        Some(("\u{E8EF}", (16, 185, 129)))
+    } else if target.starts_with("cmd:") {
+        Some(("\u{E756}", (51, 65, 85)))
+    } else {
+        None
+    };
+    if let Some((glyph, bg)) = virtual_badge {
+        fill_round(g, ctx, r, RADIUS_BADGE, bg);
+        draw_text(
+            dc,
+            ctx.fonts[F_ICON],
+            ctx.pal.accent_text,
+            ctx.rect(r),
+            glyph,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        return;
+    }
+
     let hicon = ctx.icon_for(target, large);
     if hicon != 0 {
         DrawIconEx(

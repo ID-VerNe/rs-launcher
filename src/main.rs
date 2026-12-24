@@ -116,6 +116,12 @@ impl App {
     }
 
     pub fn request_icon(&mut self, target: &str, large: bool) {
+        if target.starts_with("ms-settings:")
+            || target.starts_with("calc:")
+            || target.starts_with("cmd:")
+        {
+            return;
+        }
         let lower = target.to_ascii_lowercase();
         let is_http = lower.starts_with("http://") || lower.starts_with("https://");
         if is_http {
@@ -191,7 +197,16 @@ impl App {
                 .ui
                 .shortcuts
                 .iter()
-                .map(|s| (s.target.clone(), true))
+                .map(|s| {
+                    (
+                        s.icon_path
+                            .as_deref()
+                            .filter(|p| !p.trim().is_empty())
+                            .unwrap_or(&s.target)
+                            .to_string(),
+                        true,
+                    )
+                })
                 .collect(),
             ViewMode::SearchList => self
                 .ui
@@ -205,7 +220,20 @@ impl App {
                 .ui
                 .action_target
                 .iter()
-                .map(|r| (r.target.clone(), true))
+                .map(|r| {
+                    let src = self
+                        .ui
+                        .shortcuts
+                        .iter()
+                        .find(|s| {
+                            launcher::model::normalize_target_key(&s.target)
+                                == launcher::model::normalize_target_key(&r.target)
+                        })
+                        .and_then(|s| s.icon_path.as_deref())
+                        .filter(|p| !p.trim().is_empty())
+                        .unwrap_or(&r.target);
+                    (src.to_string(), true)
+                })
                 .collect(),
             ViewMode::AddView(AddTab::Software) => self
                 .ui
@@ -270,6 +298,7 @@ fn main() {
         gdiplus_input.GdiplusVersion = 1;
         GdiplusStartup(&mut gdiplus_token, &gdiplus_input, null_mut());
 
+        db::migrate_legacy_data_dir_if_needed();
         let db = match Database::open(db::default_db_path()) {
             Ok(d) => d,
             Err(_) => match Database::open_in_memory() {

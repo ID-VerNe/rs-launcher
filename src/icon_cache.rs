@@ -21,12 +21,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const MAGIC: &[u8; 4] = b"IC32";
 const HEADER_LEN: usize = 12;
 
-/// Default icon cache directory next to `launcher.db`.
+/// Default icon cache directory under `%LOCALAPPDATA%\rs-launcher\icon_cache`.
 pub fn default_cache_dir() -> PathBuf {
-    crate::db::default_db_path()
-        .parent()
-        .map(|p| p.join("icon_cache"))
-        .unwrap_or_else(|| PathBuf::from("icon_cache"))
+    crate::db::default_data_dir().join("icon_cache")
 }
 
 /// Deterministic 64-bit FNV-1a hash of normalized target path and icon size tier.
@@ -86,7 +83,7 @@ pub fn load_hicon(dir: &Path, target: &str, large: bool) -> Option<isize> {
         if color_bmp.is_null() {
             return None;
         }
-        let mask_len = ((w as usize + 15) / 16) * 2 * h as usize;
+        let mask_len = (w as usize).div_ceil(16) * 2 * h as usize;
         let mask_bits = vec![0u8; mask_len];
         let mask_bmp = CreateBitmap(w as i32, h as i32, 1, 1, mask_bits.as_ptr() as *const _);
         if mask_bmp.is_null() {

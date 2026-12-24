@@ -89,6 +89,29 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
             kind: _,
             shortcut_id,
         } => {
+            if let Some(val) = target.strip_prefix("calc:") {
+                win_shell::copy_text_to_clipboard(hwnd as isize, val);
+                App::with(|app| app.show_toast("已复制计算结果"));
+                return;
+            }
+            if let Some(raw_cmd) = target.strip_prefix("cmd:") {
+                let cmd_str = raw_cmd.trim();
+                if cmd_str.is_empty() {
+                    App::with(|app| app.show_toast("请输入要执行的命令"));
+                    return;
+                }
+                let params = format!("/c {cmd_str}");
+                win_shell::shell_execute(
+                    hwnd as isize,
+                    "open",
+                    "cmd.exe",
+                    Some(&params),
+                    None,
+                    windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+                );
+                hide_window(hwnd);
+                return;
+            }
             win_shell::open_target(&target);
             App::with(|app| {
                 if let Some(id) = shortcut_id {

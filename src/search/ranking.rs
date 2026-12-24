@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::model::{ResultSource, SearchResult, Shortcut, normalize_target_key};
 
@@ -54,6 +55,36 @@ pub fn strip_app_ext(file: &str) -> &str {
 
 pub(crate) fn file_name_part(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// Logarithmic usage frequency bonus (bounded to 0..=120 so exact matches stay above fuzzy hits).
+pub fn usage_bonus(use_count: i64) -> i32 {
+    if use_count <= 0 {
+        return 0;
+    }
+    let bonus = (use_count as f64).ln_1p() * 18.0;
+    bonus.clamp(0.0, 120.0) as i32
+}
+
+/// Smooth recency decay bonus based on `last_used` Unix seconds (bounded to 0..=60).
+pub fn recency_bonus(last_used: Option<i64>, now: i64) -> i32 {
+    let Some(ts) = last_used else {
+        return 0;
+    };
+    let age_secs = now.saturating_sub(ts);
+    if age_secs <= 0 {
+        return 60;
+    }
+    let age_days = age_secs as f64 / 86_400.0;
+    let bonus = 60.0 / (1.0 + age_days / 14.0);
+    bonus.clamp(0.0, 60.0) as i32
+}
+
+fn current_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs().min(i64::MAX as u64) as i64)
+        .unwrap_or(0)
 }
 
 fn has_word_start(haystack: &str, needle: &str) -> bool {
@@ -115,21 +146,24 @@ pub fn match_score(query: &str, name: &str, path: &str) -> Option<i32> {
     Some(total / terms.len() as i32)
 }
 
-fn push_scored(out: &mut Vec<SearchResult>, query: &str, item: SearchResult, filter_junk: bool) {
+fn push_scored(
+    out: &mut Vec<(SearchResult, i32)>,
+    query: &str,
+    item: SearchResult,
+    filter_junk: bool,
+    bonus: i32,
+) {
     if filter_junk && is_junk_path(&item.target) {
         return;
     }
     let Some(score) = match_score(query, &item.name, &item.target) else {
         return;
     };
-    out.push(SearchResult { score, ..item });
+    let effective = score.saturating_add(bonus);
+    out.push((SearchResult { score, ..item }, effective));
 }
 
-/// Ranks and merges shortcuts, installed apps, and Everything hits with strict tier ordering:
-/// `Shortcut` > `InstalledApp` > `Everything`.
-///
-/// Filters junk paths from Everything hits, deduplicates targets preferring the higher tier,
-/// breaks shortcut ties using `use_count`, and truncates to `max_results`.
+/// Ranks and merges shortcuts, installed apps, and Everything hits using the current Unix timestamp.
 pub fn rank_results(
     query: &str,
     shortcuts: &[Shortcut],
@@ -137,16 +171,61 @@ pub fn rank_results(
     everything_hits: &[SearchResult],
     max_results: usize,
 ) -> Vec<SearchResult> {
+    rank_results_at(
+        query,
+        shortcuts,
+        installed_apps,
+        everything_hits,
+        max_results,
+        current_unix_secs(),
+    )
+}
+
+/// Ranks and merges shortcuts, installed apps, and Everything hits with strict tier ordering:
+/// `Shortcut` > `InstalledApp` > `Everything`.
+///
+/// Uses overflow-safe `usage_bonus` + `recency_bonus` for shortcuts at timestamp `now`,
+/// filters junk paths from Everything hits, deduplicates targets preferring the higher tier,
+/// and truncates to `max_results`.
+pub fn rank_results_at(
+    query: &str,
+    shortcuts: &[Shortcut],
+    installed_apps: &[SearchResult],
+    everything_hits: &[SearchResult],
+    max_results: usize,
+    now: i64,
+) -> Vec<SearchResult> {
+    rank_results_with_extras_at(
+        query,
+        shortcuts,
+        installed_apps,
+        &[],
+        everything_hits,
+        max_results,
+        now,
+    )
+}
+
+pub(crate) fn rank_results_with_extras_at(
+    query: &str,
+    shortcuts: &[Shortcut],
+    installed_apps: &[SearchResult],
+    prescored_apps: &[SearchResult],
+    everything_hits: &[SearchResult],
+    max_results: usize,
+    now: i64,
+) -> Vec<SearchResult> {
     if max_results == 0 {
         return Vec::new();
     }
 
     let trimmed = query.trim();
     let mut ranked = Vec::with_capacity(
-        shortcuts.len() + installed_apps.len() + everything_hits.len(),
+        shortcuts.len() + installed_apps.len() + prescored_apps.len() + everything_hits.len(),
     );
 
     for sc in shortcuts {
+        let bonus = usage_bonus(sc.use_count).saturating_add(recency_bonus(sc.last_used, now));
         push_scored(
             &mut ranked,
             trimmed,
@@ -160,6 +239,7 @@ pub fn rank_results(
                 use_count: sc.use_count,
             },
             false,
+            bonus,
         );
     }
 
@@ -172,7 +252,18 @@ pub fn rank_results(
                 ..app.clone()
             },
             false,
+            0,
         );
+    }
+
+    for app in prescored_apps {
+        ranked.push((
+            SearchResult {
+                source: ResultSource::InstalledApp,
+                ..app.clone()
+            },
+            app.score,
+        ));
     }
 
     for hit in everything_hits {
@@ -184,19 +275,15 @@ pub fn rank_results(
                 ..hit.clone()
             },
             true,
+            0,
         );
     }
 
-    ranked.sort_by_cached_key(|r| {
+    ranked.sort_by_cached_key(|(r, effective)| {
         let name_lower = r.name.to_lowercase();
-        let usage_weight = if r.source == ResultSource::Shortcut {
-            r.use_count.clamp(0, 100) as i32
-        } else {
-            0
-        };
         (
             r.source,
-            std::cmp::Reverse(r.score + usage_weight),
+            std::cmp::Reverse(*effective),
             std::cmp::Reverse(r.use_count),
             name_lower.len(),
             name_lower,
@@ -205,7 +292,7 @@ pub fn rank_results(
 
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(max_results.min(ranked.len()));
-    for item in ranked {
+    for (item, _) in ranked {
         let key = normalize_target_key(&item.target);
         if seen.insert(key) {
             out.push(item);
@@ -223,6 +310,16 @@ mod tests {
     use crate::model::ShortcutKind;
 
     fn make_shortcut(id: i64, name: &str, target: &str, use_count: i64) -> Shortcut {
+        make_shortcut_used(id, name, target, use_count, None)
+    }
+
+    fn make_shortcut_used(
+        id: i64,
+        name: &str,
+        target: &str,
+        use_count: i64,
+        last_used: Option<i64>,
+    ) -> Shortcut {
         Shortcut {
             id,
             name: name.to_string(),
@@ -233,7 +330,7 @@ mod tests {
             grid_col: None,
             grid_row: None,
             use_count,
-            last_used: None,
+            last_used,
             created_at: 0,
         }
     }
@@ -328,5 +425,31 @@ mod tests {
         assert_eq!(ranked[0].id, Some(2));
         assert_eq!(ranked[1].id, Some(3));
         assert!(rank_results("terminal", &shortcuts, &[], &[], 0).is_empty());
+    }
+
+    #[test]
+    fn usage_and_recency_decay_without_overflow_or_tier_inversion() {
+        let now = 1_700_000_000;
+        let old = now - 90 * 86_400;
+        let recent = now - 3_600;
+
+        assert!(usage_bonus(100) > usage_bonus(2));
+        assert!(recency_bonus(Some(recent), now) > recency_bonus(Some(old), now));
+        assert_eq!(usage_bonus(i64::MIN), 0);
+        assert_eq!(usage_bonus(i64::MAX), 120);
+        assert_eq!(recency_bonus(Some(i64::MIN), i64::MAX), 0);
+        assert_eq!(recency_bonus(Some(i64::MAX), i64::MIN), 60);
+
+        let shortcuts = vec![
+            make_shortcut_used(1, "Notes", r"C:\a\notes.exe", 5, Some(old)),
+            make_shortcut_used(2, "Notes", r"C:\b\notes.exe", 5, Some(recent)),
+            make_shortcut_used(3, "My Notes App", r"C:\c\notes_app.exe", 10_000, Some(recent)),
+        ];
+
+        let ranked = rank_results_at("notes", &shortcuts, &[], &[], 10, now);
+        // Exact matches beat substring match even with huge use_count; recent beats stale.
+        assert_eq!(ranked[0].id, Some(2));
+        assert_eq!(ranked[1].id, Some(1));
+        assert_eq!(ranked[2].id, Some(3));
     }
 }
