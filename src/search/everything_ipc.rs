@@ -256,6 +256,24 @@ fn pump_reply_messages(reply_hwnd: HWND, capture: *mut ReplyCapture, remaining: 
     }
 }
 
+/// Appends `!` exclusions for every `ranking::JUNK_PATTERNS` entry so Everything excludes
+/// junk directories (e.g. `$Recycle.Bin`, `WinSxS`) *before* applying `max_results`.
+/// Otherwise alphabetical junk entries (like `$REA...` inside `$Recycle.Bin`) can consume
+/// the entire IPC reply window and leave zero results after post-filtering.
+pub fn build_everything_search_query(query: &str) -> String {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(trimmed.len() + 128);
+    out.push_str(trimmed);
+    for pat in crate::search::ranking::JUNK_PATTERNS {
+        out.push_str(" !");
+        out.push_str(pat);
+    }
+    out
+}
+
 /// Queries Everything over Win32 `WM_COPYDATA` and distinguishes `Ok`, `NotRunning`, and `Timeout`.
 ///
 /// Successful (`Ok`) responses are cached in memory for a short TTL; timeouts and errors are not cached.
@@ -291,13 +309,14 @@ pub fn query_everything_status(query: &str, max_results: usize, timeout_ms: u32)
         );
     }
 
+    let ipc_query = build_everything_search_query(trimmed);
     let payload = build_everything_query_payload(
         reply_hwnd as usize as u32,
         EVERYTHING_IPC_REPLY_MSG,
         0,
         0,
         max_results.min(u32::MAX as usize) as u32,
-        trimmed,
+        &ipc_query,
     );
 
     let cds = COPYDATASTRUCT {
@@ -588,6 +607,19 @@ mod tests {
         // Expired after TTL
         assert_eq!(cache.get("alpha", 20, t0 + Duration::from_secs(11)), None);
         assert_eq!(cache.get("gamma", 20, t0 + Duration::from_secs(12)), None);
+    }
+
+    #[test]
+    fn build_everything_search_query_excludes_all_junk_patterns() {
+        assert_eq!(build_everything_search_query("   "), "");
+        let q = build_everything_search_query("  rea  ");
+        assert!(q.starts_with("rea "));
+        for pat in crate::search::ranking::JUNK_PATTERNS {
+            assert!(
+                q.contains(&format!("!{pat}")),
+                "missing exclusion !{pat} in {q}"
+            );
+        }
     }
 
     #[test]

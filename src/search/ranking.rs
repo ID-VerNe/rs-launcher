@@ -6,7 +6,9 @@ use pinyin::ToPinyin;
 use crate::model::{ResultSource, SearchResult, Shortcut, normalize_target_key};
 
 /// Junk directory fragments filtered out of Everything search hits.
-const JUNK_PATTERNS: [&str; 7] = [
+/// Also appended as `!` exclusions in Everything IPC queries so junk entries cannot crowd out
+/// real results before `max_results` truncation.
+pub(crate) const JUNK_PATTERNS: [&str; 7] = [
     "\\winsxs\\",
     "\\windowsapps\\",
     "\\windows\\recent\\",
