@@ -5,10 +5,8 @@ use pinyin::ToPinyin;
 
 use crate::model::{ResultSource, SearchResult, Shortcut, normalize_target_key};
 
-/// Junk directory fragments filtered out of Everything search hits.
-/// Also appended as `!` exclusions in Everything IPC queries so junk entries cannot crowd out
-/// real results before `max_results` truncation.
-pub(crate) const JUNK_PATTERNS: [&str; 7] = [
+/// System junk directory fragments excluded in both Everything IPC queries and post-filtering.
+pub(crate) const SYSTEM_JUNK_PATTERNS: [&str; 7] = [
     "\\winsxs\\",
     "\\windowsapps\\",
     "\\windows\\recent\\",
@@ -18,10 +16,44 @@ pub(crate) const JUNK_PATTERNS: [&str; 7] = [
     "\\$recycle.bin\\",
 ];
 
-/// Returns `true` if `path` falls inside a noisy/system junk directory.
+/// Dev/build/cache/runtime environment directories filtered out in `is_junk_path` post-filtering.
+/// Kept out of IPC `!` query exclusions because appending dozens of full-path exclusions causes
+/// Everything to time out; bundled installs exclude them at index level via `Everything.ini`
+/// (`exclude_folders`).
+const DEV_JUNK_PATTERNS: [&str; 24] = [
+    "\\node_modules\\",
+    "\\.pnpm\\",
+    "\\.pnpm-store\\",
+    "\\.npm\\",
+    "\\.yarn\\",
+    "\\bower_components\\",
+    "\\.venv\\",
+    "\\venv\\",
+    "\\.virtualenv\\",
+    "\\__pycache__\\",
+    "\\site-packages\\",
+    "\\.conda\\",
+    "\\miniconda3\\",
+    "\\anaconda3\\",
+    "\\.cargo\\",
+    "\\.rustup\\",
+    "\\target\\debug\\",
+    "\\target\\release\\",
+    "\\go\\pkg\\",
+    "\\.gradle\\",
+    "\\.m2\\",
+    "\\.nuget\\",
+    "\\.git\\",
+    "\\.cache\\",
+];
+
+/// Returns `true` if `path` falls inside a noisy system or dev/build/cache directory.
 pub fn is_junk_path(path: &str) -> bool {
     let lower = path.replace('/', "\\").to_lowercase();
-    JUNK_PATTERNS.iter().any(|pattern| lower.contains(pattern))
+    SYSTEM_JUNK_PATTERNS
+        .iter()
+        .chain(DEV_JUNK_PATTERNS.iter())
+        .any(|pattern| lower.contains(pattern))
 }
 
 /// Returns `true` if `name` has a launchable Windows extension.
@@ -412,10 +444,26 @@ mod tests {
         assert!(is_junk_path(r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive\foo"));
         assert!(is_junk_path(r"D:\$RECYCLE.BIN\S-1-5-21\file.txt"));
         assert!(is_junk_path("c:/windows/winsxs/x/y.dll"));
+        // Dev/build/cache/runtime environments
+        assert!(is_junk_path(r"D:\app\node_modules\.pnpm\@babel+core\index.js"));
+        assert!(is_junk_path(r"D:\py\.venv\Lib\site-packages\foo.py"));
+        assert!(is_junk_path(r"D:\py\venv\Scripts\python.exe"));
+        assert!(is_junk_path(r"D:\py\src\__pycache__\main.cpython-311.pyc"));
+        assert!(is_junk_path(r"C:\Users\u\.cargo\registry\src\foo.rs"));
+        assert!(is_junk_path(r"C:\Users\u\.rustup\toolchains\stable\bin\rustc.exe"));
+        assert!(is_junk_path(r"D:\proj\target\debug\app.exe"));
+        assert!(is_junk_path(r"D:\proj\target\release\app.exe"));
+        assert!(is_junk_path(r"C:\Users\u\go\pkg\mod\foo.go"));
+        assert!(is_junk_path(r"C:\Users\u\.gradle\caches\bar.jar"));
+        assert!(is_junk_path(r"C:\Users\u\.m2\repository\a.jar"));
+        assert!(is_junk_path(r"C:\Users\u\.nuget\packages\a.nupkg"));
+        assert!(is_junk_path(r"D:\repo\.git\objects\ab\cd"));
+        assert!(is_junk_path(r"C:\Users\u\.cache\huggingface\hub\model.bin"));
 
         assert!(!is_junk_path(r"C:\Windows\System32\notepad.exe"));
         assert!(!is_junk_path(r"D:\projects\launcher\src\search.rs"));
         assert!(!is_junk_path(r"C:\Program Files\Everything\Everything.exe"));
+        assert!(!is_junk_path(r"C:\Users\u\Downloads\Documents\rea\README.md"));
     }
 
     #[test]

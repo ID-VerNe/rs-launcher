@@ -15,6 +15,11 @@ use crate::search;
 use crate::win_shell::format::CREATE_NO_WINDOW;
 use crate::win_shell::format::write_atomic;
 
+/// Default index-level folder exclusions written to `Everything.ini` (`exclude_folders`).
+/// Keeps system noise and dev/build/cache environments out of `Everything.db` so queries stay
+/// fast and results are not flooded by `node_modules`, `.venv`, `.cargo`, etc.
+pub const DEFAULT_EXCLUDE_FOLDERS: &str = "node_modules;.pnpm;.pnpm-store;.npm;.yarn;bower_components;.venv;venv;.virtualenv;__pycache__;site-packages;.conda;miniconda3;anaconda3;.cargo;.rustup;*\\target\\debug;*\\target\\release;*\\go\\pkg;.gradle;.m2;.nuget;.git;.cache;$Recycle.Bin;*\\WinSxS;*\\WindowsApps;*\\Windows\\Recent;*\\Windows\\Prefetch;*\\CrashDumps;*\\WER\\ReportArchive";
+
 /// Minimal portable `Everything.ini` written when no config file exists next to a bundled
 /// `Everything.exe`. Keeps Everything running silently for IPC without update popups or a
 /// duplicate tray icon.
@@ -30,6 +35,8 @@ auto_include_removable_volumes=0
 create_usn_journal=1
 show_window_on_startup=0
 allow_multiple_instances=0
+exclude_list_enabled=1
+exclude_folders=node_modules;.pnpm;.pnpm-store;.npm;.yarn;bower_components;.venv;venv;.virtualenv;__pycache__;site-packages;.conda;miniconda3;anaconda3;.cargo;.rustup;*\target\debug;*\target\release;*\go\pkg;.gradle;.m2;.nuget;.git;.cache;$Recycle.Bin;*\WinSxS;*\WindowsApps;*\Windows\Recent;*\Windows\Prefetch;*\CrashDumps;*\WER\ReportArchive
 "#;
 
 const DEFAULT_PLUGINS_INI: &str = "[IbEverythingExt.dll]\r\nenabled=1\r\n";
@@ -115,7 +122,9 @@ pub fn find_everything_exe() -> Option<PathBuf> {
 }
 
 /// Writes a default silent `Everything.ini` (and `Plugins.ini` when `IbEverythingExt.dll` is
-/// present) into `dir` if none exists yet.
+/// present) into `dir` if none exists yet. When an existing `Everything.ini` contains an empty
+/// `exclude_folders=` line, populates it with `DEFAULT_EXCLUDE_FOLDERS` without overwriting any
+/// user-customized non-empty exclusion list.
 pub fn ensure_everything_config(dir: &Path) -> io::Result<bool> {
     fs::create_dir_all(dir)?;
     let mut wrote = false;
@@ -123,6 +132,11 @@ pub fn ensure_everything_config(dir: &Path) -> io::Result<bool> {
     if !ini_path.exists() {
         write_atomic(&ini_path, DEFAULT_EVERYTHING_INI.as_bytes())?;
         wrote = true;
+    } else if let Ok(existing) = fs::read_to_string(&ini_path) {
+        if let Some(patched) = patch_empty_exclude_folders(&existing) {
+            write_atomic(&ini_path, patched.as_bytes())?;
+            wrote = true;
+        }
     }
     let plugins_ini = dir.join("Plugins.ini");
     if !plugins_ini.exists() && dir.join("Plugins").join("IbEverythingExt.dll").is_file() {
@@ -130,6 +144,30 @@ pub fn ensure_everything_config(dir: &Path) -> io::Result<bool> {
         wrote = true;
     }
     Ok(wrote)
+}
+
+fn patch_empty_exclude_folders(content: &str) -> Option<String> {
+    let eol = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut changed = false;
+    let lines: Vec<String> = content
+        .lines()
+        .map(|line| {
+            if line.trim_end() == "exclude_folders=" {
+                changed = true;
+                format!("exclude_folders={DEFAULT_EXCLUDE_FOLDERS}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    if !changed {
+        return None;
+    }
+    let mut out = lines.join(eol);
+    if content.ends_with('\n') {
+        out.push_str(eol);
+    }
+    Some(out)
 }
 
 /// Extracts the embedded `Everything.exe` (only compiled when `--features embed-everything` is
@@ -306,6 +344,21 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&ini).unwrap(),
             "[Everything]\ncustom=1\n"
+        );
+
+        // Existing ini with empty exclude_folders= gets populated without touching other keys.
+        fs::write(&ini, "[Everything]\ncustom=1\nexclude_folders=\n").unwrap();
+        assert!(ensure_everything_config(&dir).unwrap());
+        let patched = fs::read_to_string(&ini).unwrap();
+        assert!(patched.contains("custom=1"));
+        assert!(patched.contains(&format!("exclude_folders={DEFAULT_EXCLUDE_FOLDERS}")));
+
+        // Non-empty user exclude_folders= is left untouched.
+        fs::write(&ini, "[Everything]\nexclude_folders=D:\\Custom\n").unwrap();
+        assert!(!ensure_everything_config(&dir).unwrap());
+        assert_eq!(
+            fs::read_to_string(&ini).unwrap(),
+            "[Everything]\nexclude_folders=D:\\Custom\n"
         );
 
         let _ = fs::remove_dir_all(&dir);

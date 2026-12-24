@@ -80,6 +80,8 @@ auto_include_removable_volumes=0
 create_usn_journal=1
 show_window_on_startup=0
 allow_multiple_instances=0
+exclude_list_enabled=1
+exclude_folders=node_modules;.pnpm;.pnpm-store;.npm;.yarn;bower_components;.venv;venv;.virtualenv;__pycache__;site-packages;.conda;miniconda3;anaconda3;.cargo;.rustup;*\target\debug;*\target\release;*\go\pkg;.gradle;.m2;.nuget;.git;.cache;$Recycle.Bin;*\WinSxS;*\WindowsApps;*\Windows\Recent;*\Windows\Prefetch;*\CrashDumps;*\WER\ReportArchive
 "@ | Set-Content -Path (Join-Path $stageEv "Everything.ini") -Encoding ASCII
         if (Test-Path (Join-Path $stageEv "Plugins\IbEverythingExt.dll")) {
             @"

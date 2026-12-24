@@ -256,10 +256,10 @@ fn pump_reply_messages(reply_hwnd: HWND, capture: *mut ReplyCapture, remaining: 
     }
 }
 
-/// Appends `!` exclusions for every `ranking::JUNK_PATTERNS` entry so Everything excludes
-/// junk directories (e.g. `$Recycle.Bin`, `WinSxS`) *before* applying `max_results`.
-/// Otherwise alphabetical junk entries (like `$REA...` inside `$Recycle.Bin`) can consume
-/// the entire IPC reply window and leave zero results after post-filtering.
+/// Appends `!` exclusions for `ranking::SYSTEM_JUNK_PATTERNS` so Everything excludes noisy
+/// system directories (e.g. `$Recycle.Bin`, `WinSxS`) *before* applying `max_results`.
+/// Dev/build/cache directories are excluded at index level in `Everything.ini` (`exclude_folders`)
+/// and post-filtered by `ranking::is_junk_path` to avoid slow multi-pattern IPC queries.
 pub fn build_everything_search_query(query: &str) -> String {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -267,7 +267,7 @@ pub fn build_everything_search_query(query: &str) -> String {
     }
     let mut out = String::with_capacity(trimmed.len() + 128);
     out.push_str(trimmed);
-    for pat in crate::search::ranking::JUNK_PATTERNS {
+    for pat in crate::search::ranking::SYSTEM_JUNK_PATTERNS {
         out.push_str(" !");
         out.push_str(pat);
     }
@@ -614,7 +614,7 @@ mod tests {
         assert_eq!(build_everything_search_query("   "), "");
         let q = build_everything_search_query("  rea  ");
         assert!(q.starts_with("rea "));
-        for pat in crate::search::ranking::JUNK_PATTERNS {
+        for pat in crate::search::ranking::SYSTEM_JUNK_PATTERNS {
             assert!(
                 q.contains(&format!("!{pat}")),
                 "missing exclusion !{pat} in {q}"
