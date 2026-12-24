@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use pinyin::ToPinyin;
+
 use crate::model::{ResultSource, SearchResult, Shortcut, normalize_target_key};
 
 /// Junk directory fragments filtered out of Everything search hits.
@@ -99,8 +101,39 @@ fn has_word_start(haystack: &str, needle: &str) -> bool {
     })
 }
 
+fn pinyin_term_score(term: &str, stem: &str) -> Option<i32> {
+    if term.is_empty() || !term.is_ascii() || stem.is_ascii() {
+        return None;
+    }
+    let mut initials = String::with_capacity(stem.len());
+    let mut full = String::with_capacity(stem.len() * 3);
+    for ch in stem.chars() {
+        if let Some(py) = ch.to_pinyin() {
+            let s = py.plain();
+            if let Some(first) = s.chars().next() {
+                initials.push(first);
+            }
+            full.push_str(s);
+        } else if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                initials.push(lc);
+                full.push(lc);
+            }
+        }
+    }
+    if initials == term || full == term {
+        Some(950)
+    } else if initials.starts_with(term) || full.starts_with(term) {
+        Some(780)
+    } else if initials.contains(term) || full.contains(term) {
+        Some(580)
+    } else {
+        None
+    }
+}
+
 fn single_term_score(term: &str, stem: &str, name_lower: &str, path_lower: &str) -> Option<i32> {
-    if stem == term || name_lower == term {
+    let ascii = if stem == term || name_lower == term {
         Some(1000)
     } else if stem.starts_with(term) || name_lower.starts_with(term) {
         Some(800)
@@ -108,7 +141,16 @@ fn single_term_score(term: &str, stem: &str, name_lower: &str, path_lower: &str)
         Some(600)
     } else if name_lower.contains(term) {
         Some(400)
-    } else if has_word_start(path_lower, term) {
+    } else {
+        None
+    };
+
+    let py = pinyin_term_score(term, stem);
+    if let Some(best) = ascii.into_iter().chain(py).max() {
+        return Some(best);
+    }
+
+    if has_word_start(path_lower, term) {
         Some(250)
     } else if path_lower.contains(term) {
         Some(200)
@@ -489,5 +531,30 @@ mod tests {
         assert_eq!(ranked.len(), 2);
         assert_eq!(ranked[0].name, "豆包工作");
         assert!(ranked[0].score > ranked[1].score);
+    }
+
+    #[test]
+    fn match_score_supports_chinese_pinyin_initials_and_full_pinyin() {
+        // Initials prefix "db" -> "豆包工作" (dbgz) scores 780, beating substring "HandBrake" (400).
+        let doubao_db = match_score("db", "豆包工作", r"C:\Apps\豆包工作.lnk").unwrap();
+        let handbrake_db = match_score("db", "HandBrake", r"C:\Apps\HandBrake.lnk").unwrap();
+        assert_eq!(doubao_db, 780);
+        assert!(doubao_db > handbrake_db);
+
+        // Full pinyin prefix "doubao" -> "doubaogongzuo" (780)
+        assert_eq!(match_score("doubao", "豆包工作", r"C:\Apps\豆包工作.lnk"), Some(780));
+        // Exact initials "wx" -> "微信" (950)
+        assert_eq!(match_score("wx", "微信", r"C:\Apps\微信.lnk"), Some(950));
+        // Mid-string pinyin "gz" -> "dbgz" (580)
+        assert_eq!(match_score("gz", "豆包工作", r"C:\Apps\豆包工作.lnk"), Some(580));
+
+        // Tier ordering: InstalledApp matching "db" via pinyin outranks Everything cache folders.
+        let apps = vec![
+            make_result("HandBrake", r"C:\StartMenu\HandBrake.lnk", ResultSource::InstalledApp),
+            make_result("豆包工作", r"C:\StartMenu\豆包工作.lnk", ResultSource::InstalledApp),
+        ];
+        let ranked = rank_results("db", &[], &apps, &[], 10);
+        assert_eq!(ranked[0].name, "豆包工作");
+        assert_eq!(ranked[1].name, "HandBrake");
     }
 }
