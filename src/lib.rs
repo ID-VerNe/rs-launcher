@@ -8,4 +8,5 @@ pub mod theme;
 #[cfg(windows)]
 pub mod ui_paint;
 pub mod ui_state;
+pub mod updater;
 pub mod win_shell;

@@ -1,0 +1,204 @@
+//! Update feed client reading `update.json` from the latest GitHub Release.
+
+use std::fs;
+use std::process::Command;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+use super::types::{UpdateInfo, current_version, is_newer_version};
+
+pub const MANIFEST_URL: &str =
+    "https://github.com/ID-VerNe/rs-launcher/releases/latest/download/update.json";
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Minimal JSON string extractor (handles simple escaped quotes/backslashes/newlines).
+pub(crate) fn extract_json_str(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let idx = json.find(&needle)?;
+    let rest = &json[idx + needle.len()..];
+    let after_colon = rest.trim_start().strip_prefix(':')?;
+    let after_quote = after_colon.trim_start().strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = after_quote.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => out.push(other),
+            },
+            '"' => return Some(out),
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+pub(crate) fn extract_json_u64(json: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\"");
+    let idx = json.find(&needle)?;
+    let rest = &json[idx + needle.len()..];
+    let after_colon = rest.trim_start().strip_prefix(':')?.trim_start();
+    let digits: String = after_colon.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+fn extract_object_slice<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let idx = json.find(&needle)?;
+    let rest = &json[idx + needle.len()..];
+    let start = rest.find('{')?;
+    let slice = &rest[start..];
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escape = false;
+    for (i, b) in slice.bytes().enumerate() {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&slice[..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Sanitizes an installer filename so it can never escape the `updates/` folder.
+pub fn sanitize_asset_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || trimmed.contains("..")
+        || !trimmed.to_ascii_lowercase().ends_with(".exe")
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Parses an `update.json` manifest string into `UpdateInfo`.
+pub fn parse_manifest(json: &str) -> Option<UpdateInfo> {
+    let version = extract_json_str(json, "version")?;
+    let html_url = extract_json_str(json, "html_url").unwrap_or_default();
+    let notes = extract_json_str(json, "notes").unwrap_or_default();
+    let installer_obj = extract_object_slice(json, "installer")?;
+    let raw_name = extract_json_str(installer_obj, "name")?;
+    let installer_name = sanitize_asset_name(&raw_name)?;
+    let installer_url = extract_json_str(installer_obj, "url")?;
+    if !installer_url.starts_with("https://") {
+        return None;
+    }
+    let installer_sha256 = extract_json_str(installer_obj, "sha256")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    Some(UpdateInfo {
+        version,
+        html_url,
+        installer_name,
+        installer_url,
+        installer_sha256,
+        notes,
+    })
+}
+
+fn fetch_manifest_json(url: &str) -> Result<String, String> {
+    let tmp = std::env::temp_dir().join(format!(
+        "rs_launcher_manifest_{}.json",
+        std::process::id()
+    ));
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-fsSL",
+        "--max-time",
+        "12",
+        "-A",
+        "rs-launcher-updater",
+        "-o",
+        &tmp.to_string_lossy(),
+        url,
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let ok = cmd
+        .status()
+        .map_err(|e| format!("无法启动 curl: {e}"))?
+        .success();
+    let content = if ok {
+        fs::read_to_string(&tmp).map_err(|e| format!("读取更新清单失败: {e}"))
+    } else {
+        Err("无法获取更新信息".to_string())
+    };
+    let _ = fs::remove_file(&tmp);
+    content
+}
+
+/// Checks GitHub Releases for a newer version than `current_version()`.
+pub fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
+    let body = fetch_manifest_json(MANIFEST_URL)?;
+    let info = parse_manifest(&body).ok_or_else(|| "更新清单格式无效".to_string())?;
+    if is_newer_version(&info.version, current_version()) {
+        Ok(Some(info))
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r###"{
+      "schema": 1,
+      "version": "2026.1224.102500",
+      "tag": "v2026.1224.102500",
+      "html_url": "https://github.com/ID-VerNe/rs-launcher/releases/tag/v2026.1224.102500",
+      "notes": "## Changes\n\n- feat: updater",
+      "installer": {
+        "name": "rs-launcher-setup-2026.1224.102500.exe",
+        "size": 4123456,
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "url": "https://github.com/ID-VerNe/rs-launcher/releases/download/v2026.1224.102500/rs-launcher-setup-2026.1224.102500.exe"
+      }
+    }"###;
+
+    #[test]
+    fn parse_manifest_extracts_all_fields() {
+        let info = parse_manifest(SAMPLE).unwrap();
+        assert_eq!(info.version, "2026.1224.102500");
+        assert_eq!(info.installer_name, "rs-launcher-setup-2026.1224.102500.exe");
+        assert!(info.installer_sha256.is_some());
+        assert!(info.notes.contains("updater"));
+    }
+
+    #[test]
+    fn sanitize_asset_name_rejects_traversal() {
+        assert!(sanitize_asset_name("../evil.exe").is_none());
+        assert!(sanitize_asset_name(r"a\b.exe").is_none());
+        assert!(sanitize_asset_name("readme.txt").is_none());
+        assert_eq!(
+            sanitize_asset_name("rs-launcher-setup-1.0.exe").as_deref(),
+            Some("rs-launcher-setup-1.0.exe")
+        );
+    }
+}

@@ -8,7 +8,7 @@ use super::layout::{
     list_quick_btn_rects_w, list_row_rect_w, settings_admin_btn_rect_w,
     settings_autostart_toggle_rect_w,
     settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_theme_btn_rect_w,
-    url_title_input_w, url_value_input_w,
+    settings_update_btn_rect_w, url_title_input_w, url_value_input_w,
 };
 use super::types::{
     ActionItem, AddTab, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand, UrlField, ViewMode,
@@ -115,6 +115,9 @@ impl UiState {
         }
         if !self.is_admin && settings_admin_btn_rect_w(win_w).contains(x, y) {
             return Some(SettingsHit::RestartAsAdmin);
+        }
+        if !self.update_status.is_busy() && settings_update_btn_rect_w(win_w).contains(x, y) {
+            return Some(SettingsHit::UpdateAction);
         }
         None
     }
@@ -309,6 +312,9 @@ impl UiState {
             }
             Some(SettingsHit::RestartAsAdmin) => {
                 return UiCommand::RestartAsAdmin;
+            }
+            Some(SettingsHit::UpdateAction) => {
+                return UiCommand::UpdateAction;
             }
             None => false,
         };

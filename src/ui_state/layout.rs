@@ -85,10 +85,10 @@ pub const URL_SUBMIT_BTN: Rect = Rect::new(112, 268, 248, 308);
 pub const PICK_FILE_BTN: Rect = Rect::new(112, 130, 312, 180);
 pub const PICK_FOLDER_BTN: Rect = Rect::new(340, 130, 540, 180);
 
-// Settings rows (6 rows: hotkey, theme, autostart, grid size, everything status, admin privilege)
-pub const SETTINGS_ROW_Y0: i32 = 60;
-pub const SETTINGS_ROW_H: i32 = 46;
-pub const SETTINGS_ROW_GAP: i32 = 7;
+// Settings rows (7 rows: hotkey, theme, autostart, grid size, everything status, admin, updater)
+pub const SETTINGS_ROW_Y0: i32 = 58;
+pub const SETTINGS_ROW_H: i32 = 42;
+pub const SETTINGS_ROW_GAP: i32 = 6;
 
 // Footer gear button (default bottom-right)
 pub const GEAR_BTN_RECT: Rect = Rect::new(WIN_W - 44, WIN_H - 35, WIN_W - 12, WIN_H - 3);
@@ -294,4 +294,10 @@ pub const fn settings_admin_btn_rect_w(win_w: i32) -> Rect {
     let row = settings_row_rect_w(5, win_w);
     let cy = row.top + (row.height() - 30) / 2;
     Rect::new(row.right - 148, cy, row.right - 16, cy + 30)
+}
+
+pub const fn settings_update_btn_rect_w(win_w: i32) -> Rect {
+    let row = settings_row_rect_w(6, win_w);
+    let cy = row.top + (row.height() - 28) / 2;
+    Rect::new(row.right - 120, cy, row.right - 16, cy + 28)
 }

@@ -47,6 +47,7 @@ pub(crate) const WM_ICON_DONE: u32 = WM_APP + 5;
 pub(crate) const WM_TOGGLE_SHOW: u32 = WM_APP + 6;
 pub(crate) const WM_EV_STATUS: u32 = WM_APP + 7;
 pub(crate) const WM_SHOW_EXISTING: u32 = WM_APP + 8;
+pub(crate) const WM_UPDATE_STATUS: u32 = WM_APP + 9;
 
 pub(crate) const HOTKEY_ALT_SPACE_ID: i32 = 1;
 
@@ -393,6 +394,7 @@ fn main() {
         app::commands::spawn_everything_bootstrap(hwnd);
         // Pre-scan installed apps once at startup so keystroke searches never block on disk walks.
         app::commands::spawn_apps_scan(hwnd);
+        app::commands::spawn_update_check(hwnd, false);
 
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -861,6 +863,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             App::with(|app| {
                 app.ui.everything_running = wparam != 0;
                 app.invalidate();
+            });
+            0
+        }
+        WM_UPDATE_STATUS => {
+            let (status, manual) =
+                *Box::from_raw(lparam as *mut (launcher::updater::UpdateStatus, bool));
+            App::with(|app| {
+                let toast = match &status {
+                    launcher::updater::UpdateStatus::Available(info) => {
+                        Some(format!("发现新版本 v{}，可在设置中更新", info.version))
+                    }
+                    launcher::updater::UpdateStatus::UpToDate if manual => {
+                        Some("已是最新版本".to_string())
+                    }
+                    launcher::updater::UpdateStatus::Ready { info, .. } => {
+                        Some(format!("v{} 已下载校验，点击重启安装", info.version))
+                    }
+                    launcher::updater::UpdateStatus::Failed(msg) if manual => {
+                        Some(format!("更新失败：{msg}"))
+                    }
+                    _ => None,
+                };
+                app.ui.update_status = status;
+                if let Some(msg) = toast {
+                    app.show_toast(msg);
+                } else {
+                    app.invalidate();
+                }
             });
             0
         }

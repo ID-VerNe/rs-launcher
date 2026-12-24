@@ -95,6 +95,7 @@ pub enum SettingsHit {
     GridCols(i32),
     GridRows(i32),
     RestartAsAdmin,
+    UpdateAction,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,5 +130,6 @@ pub enum UiCommand {
     OpenFolderPicker,
     UpdateSettings { settings: AppSettings, prev_autostart: bool },
     RestartAsAdmin,
+    UpdateAction,
     ScanInstalledApps,
 }

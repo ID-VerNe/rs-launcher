@@ -12,6 +12,7 @@ use launcher::everything_mgr;
 use launcher::model::{SearchResult, Shortcut, ShortcutKind};
 use launcher::search;
 use launcher::ui_state::{ActionItem, UiCommand};
+use launcher::updater::{self, UpdateInfo, UpdateStatus};
 use launcher::win_shell;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
@@ -20,7 +21,7 @@ use super::hotkey::apply_hotkey_setting;
 use super::win_util::post_boxed;
 use crate::{
     APP_NAME, App, SEARCH_SEQ, TIMER_SEARCH, WM_APPS_DONE, WM_EV_STATUS, WM_META_DONE,
-    WM_SEARCH_DONE, hide_window,
+    WM_SEARCH_DONE, WM_UPDATE_STATUS, hide_window,
 };
 use std::sync::atomic::Ordering;
 
@@ -187,6 +188,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                 }
             }
         }
+        UiCommand::UpdateAction => handle_update_action(hwnd),
         UiCommand::OpenPortableFilePicker => pick_and_add_file(hwnd, true),
         UiCommand::OpenFilePicker => pick_and_add_file(hwnd, false),
         UiCommand::OpenFolderPicker => pick_and_add_folder(hwnd),
@@ -342,5 +344,88 @@ pub unsafe fn spawn_everything_bootstrap(hwnd: HWND) {
             _ => false,
         };
         PostMessageW(hw as HWND, WM_EV_STATUS, usize::from(running), 0);
+    });
+}
+
+pub unsafe fn handle_update_action(hwnd: HWND) {
+    let status = App::with(|app| app.ui.update_status.clone()).unwrap_or_default();
+    match status {
+        UpdateStatus::Checking | UpdateStatus::Downloading(_) => {}
+        UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::Failed(_) => {
+            spawn_update_check(hwnd, true);
+        }
+        UpdateStatus::Available(info) => {
+            spawn_update_download(hwnd, info);
+        }
+        UpdateStatus::Ready { installer_path, .. } => {
+            let res = win_shell::shell_execute(
+                hwnd as isize,
+                "open",
+                &installer_path.to_string_lossy(),
+                None,
+                installer_path.parent().map(|d| d.to_string_lossy()).as_deref(),
+                windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW,
+            );
+            if res > 32 {
+                windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+            } else {
+                App::with(|app| app.show_toast("启动安装程序失败"));
+            }
+        }
+    }
+}
+
+pub unsafe fn spawn_update_check(hwnd: HWND, manual: bool) {
+    if manual {
+        App::with(|app| {
+            app.ui.update_status = UpdateStatus::Checking;
+            app.invalidate();
+        });
+    }
+    let hw = hwnd as isize;
+    std::thread::spawn(move || {
+        let state_file = updater::state_path();
+        if !manual {
+            std::thread::sleep(Duration::from_secs(5));
+            if !updater::should_auto_check(&state_file) {
+                return;
+            }
+        }
+        let result = updater::check_for_updates();
+        updater::record_check_now(&state_file);
+        let next = match result {
+            Ok(Some(info)) => UpdateStatus::Available(info),
+            Ok(None) => UpdateStatus::UpToDate,
+            Err(e) => {
+                if manual {
+                    UpdateStatus::Failed(e)
+                } else {
+                    return;
+                }
+            }
+        };
+        unsafe {
+            post_boxed(hw as HWND, WM_UPDATE_STATUS, (next, manual));
+        }
+    });
+}
+
+pub unsafe fn spawn_update_download(hwnd: HWND, info: UpdateInfo) {
+    App::with(|app| {
+        app.ui.update_status = UpdateStatus::Downloading(info.clone());
+        app.invalidate();
+    });
+    let hw = hwnd as isize;
+    std::thread::spawn(move || {
+        let next = match updater::download_and_verify(&info) {
+            Ok(installer_path) => UpdateStatus::Ready {
+                info,
+                installer_path,
+            },
+            Err(e) => UpdateStatus::Failed(e),
+        };
+        unsafe {
+            post_boxed(hw as HWND, WM_UPDATE_STATUS, (next, true));
+        }
     });
 }

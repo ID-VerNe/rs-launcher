@@ -37,8 +37,8 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         let r = ui_state::settings_row_rect_w(row_idx, win_w);
         fill_round(g, ctx, r, RADIUS_PANEL, ctx.pal.panel_bg);
         stroke_round(g, ctx, r, RADIUS_PANEL, ctx.pal.border, 1.0, false);
-        let tr = Rect::new(r.left + 16, r.top + 8, r.left + 320, r.top + 30);
-        let sr = Rect::new(r.left + 16, r.top + 30, r.left + 360, r.bottom - 6);
+        let tr = Rect::new(r.left + 16, r.top + 4, r.left + 320, r.top + 23);
+        let sr = Rect::new(r.left + 16, r.top + 22, r.left + 380, r.bottom - 4);
         draw_text(dc, ctx.fonts[F_NAME], ctx.pal.text, ctx.rect(tr), title, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         draw_text(dc, ctx.fonts[F_SMALL], ctx.pal.dim, ctx.rect(sr), subtitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     };
@@ -141,6 +141,25 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             false,
         );
     }
+
+    let upd_sub = ctx
+        .state
+        .update_status
+        .subtitle(crate::updater::current_version());
+    row_card(6, "软件更新", &upd_sub);
+    let is_primary = matches!(
+        ctx.state.update_status,
+        crate::updater::UpdateStatus::Available(_) | crate::updater::UpdateStatus::Ready { .. }
+    );
+    draw_button(
+        dc,
+        g,
+        ctx,
+        ui_state::settings_update_btn_rect_w(win_w),
+        ctx.state.update_status.button_label(),
+        is_primary,
+        false,
+    );
 
     draw_footer(dc, g, ctx, "Esc 返回", false);
 }

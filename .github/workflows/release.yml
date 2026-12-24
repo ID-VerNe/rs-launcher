@@ -58,6 +58,8 @@ jobs:
 
       - name: Build release & portable package
         shell: pwsh
+        env:
+          RS_LAUNCHER_RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = '${{ steps.version.outputs.version }}'
@@ -79,8 +81,10 @@ jobs:
           & $iscc 'installer\rs-launcher.iss' "/DAppVersion=${{ steps.version.outputs.version }}"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
-      - name: Generate release notes and SHA256SUMS
+      - name: Generate release notes, SHA256SUMS, and update.json
         shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = '${{ steps.version.outputs.version }}'
@@ -90,18 +94,17 @@ jobs:
           if (-not $lines) { $lines = '- Initial release' }
           $notes = "## Changes`n`n$lines`n"
           Set-Content -Path 'dist\release-notes.md' -Value $notes -Encoding utf8
-
-          $artifacts = @(
-            "dist\rs-launcher-setup-$version.exe",
-            "dist\rs-launcher-$version-portable-x64.zip"
-          )
-          $sums = foreach ($file in $artifacts) {
-            $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
-            $name = Split-Path -Leaf $file
-            "$hash  $name"
+          if ($env:UPDATE_SIGNING_KEY) {
+            python -m pip install --quiet cryptography
           }
-          Set-Content -Path 'dist\SHA256SUMS' -Value ($sums -join "`n") -Encoding ascii
+          python scripts/generate_update_manifest.py `
+            --version "$version" `
+            --tag '${{ steps.version.outputs.tag }}' `
+            --dist-dir dist `
+            --notes-file 'dist\release-notes.md'
+          if ($LASTEXITCODE -ne 0) { throw "update manifest generation failed" }
           Get-Content 'dist\SHA256SUMS'
+          Get-Content 'dist\update.json' -TotalCount 16
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -114,3 +117,4 @@ jobs:
             dist/rs-launcher-setup-${{ steps.version.outputs.version }}.exe
             dist/rs-launcher-${{ steps.version.outputs.version }}-portable-x64.zip
             dist/SHA256SUMS
+            dist/update.json
