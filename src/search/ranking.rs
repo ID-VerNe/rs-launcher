@@ -267,16 +267,27 @@ pub(crate) fn rank_results_with_extras_at(
     }
 
     for hit in everything_hits {
-        push_scored(
-            &mut ranked,
-            trimmed,
+        if is_junk_path(&hit.target) {
+            continue;
+        }
+        // Preserve Everything IPC hits even when ASCII `match_score` returns `None`, because
+        // plugins such as IbEverythingExt match Chinese filenames via pinyin/romaji inside
+        // Everything before replying over IPC.
+        let score = match_score(trimmed, &hit.name, &hit.target).unwrap_or_else(|| {
+            if !trimmed.is_empty() && !hit.name.is_ascii() {
+                600
+            } else {
+                150
+            }
+        });
+        ranked.push((
             SearchResult {
                 source: ResultSource::Everything,
+                score,
                 ..hit.clone()
             },
-            true,
-            0,
-        );
+            score,
+        ));
     }
 
     ranked.sort_by_cached_key(|(r, effective)| {
@@ -465,5 +476,18 @@ mod tests {
         assert_eq!(ranked[0].id, Some(2));
         assert_eq!(ranked[1].id, Some(1));
         assert_eq!(ranked[2].id, Some(3));
+    }
+
+    #[test]
+    fn rank_results_keeps_everything_pinyin_hits() {
+        let everything = vec![
+            make_result("豆包工作", r"C:\Users\u\Desktop\豆包工作.lnk", ResultSource::Everything),
+            make_result("##0C46A2D11E1A1BDB", r"D:\cache\##0C46A2D11E1A1BDB", ResultSource::Everything),
+        ];
+
+        let ranked = rank_results("db", &[], &[], &everything, 10);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].name, "豆包工作");
+        assert!(ranked[0].score > ranked[1].score);
     }
 }
