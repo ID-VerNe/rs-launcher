@@ -3,6 +3,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use std::ptr::null_mut;
+use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{RECT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -28,7 +29,10 @@ pub const F_NAME: usize = 2;
 pub const F_SUB: usize = 3;
 pub const F_SMALL: usize = 4;
 pub const F_ICON: usize = 5;
-pub const F_COUNT: usize = 6;
+/// Larger MDL2 size (24 logical px) for the grid's `+ 添加` tile, whose plus must carry the
+/// same optical weight as the neighbouring 28–34px app icons.
+pub const F_ICON_LARGE: usize = 6;
+pub const F_COUNT: usize = 7;
 
 /// Creates the ClearType UI fonts scaled to the monitor DPI factor.
 ///
@@ -67,6 +71,7 @@ pub unsafe fn create_fonts(scale: f32) -> [isize; F_COUNT] {
         mk(12, FW_NORMAL as i32, ui),   // F_SUB
         mk(11, FW_NORMAL as i32, ui),   // F_SMALL
         mk(15, FW_NORMAL as i32, "Segoe MDL2 Assets"), // F_ICON
+        mk(24, FW_NORMAL as i32, "Segoe MDL2 Assets"), // F_ICON_LARGE
     ]
 }
 
@@ -178,9 +183,83 @@ pub(crate) unsafe fn fill_circle(g: *mut GpGraphics, x: f32, y: f32, d: f32, c: 
     GdipDeleteBrush(brush as *mut GpBrush);
 }
 
+/// Computes the vertical optical nudge (physical px, upward when positive) that moves the ink of
+/// a single-line, `DT_VCENTER`-centred reference glyph onto the rect's geometric centre.
+///
+/// `DrawText` centres the full `tmHeight` (ascent + descent) line box, not the ink: the baseline
+/// ends up `tmAscent - tmHeight/2` below the rect centre, and the glyph's ink centre sits
+/// `origin_y - bb_h/2` above the baseline (glyph origin is measured up from the baseline).
+fn optical_shift_from_metrics(
+    tm_ascent: i32,
+    tm_height: i32,
+    glyph_origin_y: i32,
+    glyph_bb_h: u32,
+) -> i32 {
+    if tm_height <= 0 || glyph_bb_h == 0 {
+        return 0;
+    }
+    let baseline_below_center = tm_ascent as f32 - tm_height as f32 / 2.0;
+    let ink_center_below_baseline = glyph_bb_h as f32 / 2.0 - glyph_origin_y as f32;
+    (baseline_below_center + ink_center_below_baseline).round() as i32
+}
+
+/// Measures the optical shift for `font` on the current DC, caching the result per font handle.
+///
+/// Only the YaHei UI text face is adjusted: GDI's `DT_VCENTER` centres its line box slightly
+/// below the CJK/mixed ink body, so every label, button caption, chip and subtitle renders
+/// ~0.4–0.8 logical px low (measured on screenshots at 125% DPI). MDL2 icon glyphs are drawn
+/// centred in their own em box and must stay untouched.
+unsafe fn optical_center_dy(dc: HDC, font: isize) -> i32 {
+    static CACHE: OnceLock<Mutex<Vec<(isize, i32)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(&(_, dy)) = guard.iter().find(|(h, _)| *h == font) {
+            return dy;
+        }
+    }
+    let dy = measure_optical_center_dy(dc, font);
+    if let Ok(mut guard) = cache.lock() {
+        guard.push((font, dy));
+    }
+    dy
+}
+
+unsafe fn measure_optical_center_dy(dc: HDC, font: isize) -> i32 {
+    let old = SelectObject(dc, font as _);
+    let mut face = [0u16; 64];
+    let face_len = GetTextFaceW(dc, face.len() as i32, face.as_mut_ptr());
+    let is_ui_face = face_len > 1
+        && String::from_utf16_lossy(&face[..(face_len as usize - 1)]) == "Microsoft YaHei UI";
+    let mut tm: TEXTMETRICW = std::mem::zeroed();
+    let tm_ok = GetTextMetricsW(dc, &mut tm) != 0;
+    // Reference glyph U+4E2D: CJK labels dominate every caption and share this ink band.
+    let mut gm: GLYPHMETRICS = std::mem::zeroed();
+    let mat = MAT2 {
+        eM11: FIXED { fract: 0, value: 1 },
+        eM12: FIXED { fract: 0, value: 0 },
+        eM21: FIXED { fract: 0, value: 0 },
+        eM22: FIXED { fract: 0, value: 1 },
+    };
+    let gm_ok = GetGlyphOutlineW(dc, 0x4E2D, GGO_METRICS, &mut gm, 0, null_mut(), &mat) != u32::MAX;
+    SelectObject(dc, old);
+    if !is_ui_face || !tm_ok || !gm_ok {
+        return 0;
+    }
+    optical_shift_from_metrics(tm.tmAscent, tm.tmHeight, gm.gmptGlyphOrigin.y, gm.gmBlackBoxY)
+}
+
 pub(crate) unsafe fn draw_text(dc: HDC, font: isize, c: Rgb, mut r: RECT, text: &str, flags: u32) {
     if text.is_empty() {
         return;
+    }
+    // Optically centre single-line text: shift the rect up by the font's measured ink-centre
+    // offset so `DT_VCENTER` lands the glyph body on the geometric centre (Apple #4/#5/#7).
+    if flags & DT_VCENTER != 0 && flags & DT_SINGLELINE != 0 {
+        let dy = optical_center_dy(dc, font);
+        if dy != 0 {
+            r.top -= dy;
+            r.bottom -= dy;
+        }
     }
     let w: Vec<u16> = text.encode_utf16().collect();
     let old = SelectObject(dc, font as _);
@@ -673,4 +752,41 @@ pub(crate) unsafe fn draw_toast(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>,
         msg,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::optical_shift_from_metrics;
+
+    #[test]
+    fn optical_shift_matches_measured_yahei_ui_metrics_at_125pct() {
+        // TEXTMETRICW + GGO_METRICS(U+4E2D) queried from Microsoft YaHei UI at 125% DPI.
+        // (tmAscent, tmHeight, glyphOriginY, glyphBlackBoxY) -> expected physical-px shift.
+        let cases = [
+            (21, 27, 16, 18u32, 1), // F_TITLE 16px -> +0.50 px -> 1
+            (20, 25, 16, 18, 1),    // F_INPUT 15px -> +0.50 px -> 1
+            (17, 21, 13, 15, 1),    // F_NAME 13px -> +1.00 px -> 1
+            (16, 20, 12, 13, 1),    // F_SUB 12px -> +0.50 px -> 1
+            (16, 20, 11, 12, 1),    // F_SMALL 11px -> +1.00 px -> 1
+        ];
+        for (ascent, height, origin_y, bb_h, want) in cases {
+            assert_eq!(
+                optical_shift_from_metrics(ascent, height, origin_y, bb_h),
+                want,
+                "metrics ({ascent},{height},{origin_y},{bb_h})"
+            );
+        }
+    }
+
+    #[test]
+    fn optical_shift_is_zero_for_degenerate_metrics() {
+        assert_eq!(optical_shift_from_metrics(0, 0, 0, 10), 0);
+        assert_eq!(optical_shift_from_metrics(10, 10, 5, 0), 0);
+    }
+
+    #[test]
+    fn optical_shift_can_be_negative_when_ink_sits_high() {
+        // Ink body far above the line-box centre must nudge the other way (down).
+        assert_eq!(optical_shift_from_metrics(4, 16, 12, 12), -10);
+    }
 }

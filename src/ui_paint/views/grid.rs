@@ -11,7 +11,7 @@ use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
-    F_ICON, F_SUB, centered_square_rect, draw_footer, draw_item_icon, draw_scrollbar,
+    F_ICON_LARGE, F_SUB, centered_square_rect, draw_footer, draw_item_icon, draw_scrollbar,
     draw_search_bar, draw_text, fill_round, resolve_icon_src, stroke_round,
 };
 use crate::ui_state::{self, GRID_PAD, RADIUS_ITEM, Rect};
@@ -84,12 +84,13 @@ unsafe fn draw_add_tile(
         fill_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.hover);
     }
     stroke_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.dashed, 1.2, true);
-    let plus_r = Rect::new(cell.left, cell.top + 10, cell.right, cell.top + 44);
-    // E710 = MDL2 "Add": a geometric plus (15px) that optically centers better than the
-    // YaHei "+" glyph, whose ink was only ~10x7px.
+    // Share the shortcut tiles' icon box (top+8, 34px tall) so the plus and the labels line up
+    // across the row. The 24px MDL2 "Add" ink is ~27x24px and carries the same optical weight
+    // as the neighbouring 28px app icons; the 15px glyph looked undersized next to them.
+    let plus_r = Rect::new(cell.left, cell.top + 8, cell.right, cell.top + 42);
     draw_text(
         dc,
-        ctx.fonts[F_ICON],
+        ctx.fonts[F_ICON_LARGE],
         ctx.pal.dim,
         ctx.rect(plus_r),
         "\u{E710}",

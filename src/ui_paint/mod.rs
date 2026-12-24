@@ -21,7 +21,8 @@ use crate::theme::Palette;
 use crate::ui_state::{Rect, UiState, ViewMode};
 
 pub use primitives::{
-    F_COUNT, F_ICON, F_INPUT, F_NAME, F_SMALL, F_SUB, F_TITLE, create_fonts, destroy_fonts,
+    F_COUNT, F_ICON, F_ICON_LARGE, F_INPUT, F_NAME, F_SMALL, F_SUB, F_TITLE, create_fonts,
+    destroy_fonts,
 };
 
 pub struct PaintCtx<'a> {

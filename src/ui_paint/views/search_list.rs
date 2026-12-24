@@ -180,8 +180,11 @@ unsafe fn draw_row(
     let show_reveal = ui_state::result_can_reveal(r);
     let has_quick = is_sel && (show_pin || show_reveal);
     let text_right = if has_quick { row.right - 84 } else { row.right - 16 };
-    let title_r = Rect::new(row.left + 54, row.top + 6, text_right, row.top + 28);
-    let path_r = Rect::new(row.left + 54, row.top + 28, text_right, row.bottom - 6);
+    // Ink of the two-line block (title + path) is balanced against the 52px row: with the
+    // 22px / 18px boxes starting at 6 / 28 the block sat 10–12px from the top and only 8–9px
+    // from the bottom, so both boxes move up 1px (5 / 27, bottom inset 7).
+    let title_r = Rect::new(row.left + 54, row.top + 5, text_right, row.top + 27);
+    let path_r = Rect::new(row.left + 54, row.top + 27, text_right, row.bottom - 7);
     draw_text(
         dc,
         ctx.fonts[F_NAME],

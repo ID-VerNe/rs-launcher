@@ -63,11 +63,14 @@ unsafe fn draw_preview_pane(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     let icon_src = resolve_icon_src(ctx, shortcut_icon_path, &target.target);
     draw_item_icon(dc, g, ctx, icon_r, icon_src, target.kind, &target.name, true);
 
+    // Vertical rhythm tuned so proximity reads correctly: the title belongs with the icon
+    // (~20px ink gap instead of 33px) and sits closer to the divider (~20px) than the old
+    // 106 / 146 / 162 offsets allowed; metadata follows at 148 with a 32px row stride.
     let name_r = Rect::new(
         preview.left + 18,
-        preview.top + 106,
+        preview.top + 94,
         preview.right - 18,
-        preview.top + 134,
+        preview.top + 122,
     );
     draw_text(
         dc,
@@ -78,7 +81,7 @@ unsafe fn draw_preview_pane(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 
-    let div_y = ctx.px(preview.top + 146);
+    let div_y = ctx.px(preview.top + 134);
     fill_rect_gdi(
         dc,
         ctx.px(preview.left + 20),
@@ -103,7 +106,7 @@ unsafe fn draw_preview_pane(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     };
 
     for (i, (k, v)) in meta_rows.iter().enumerate() {
-        let y = preview.top + 162 + i as i32 * 32;
+        let y = preview.top + 148 + i as i32 * 32;
         let kr = Rect::new(preview.left + 20, y, preview.left + 90, y + 26);
         let vr = Rect::new(preview.left + 94, y, preview.right - 18, y + 26);
         draw_text(

@@ -322,6 +322,12 @@ pub const fn settings_autostart_toggle_rect_w(win_w: i32) -> Rect {
 }
 
 /// Returns `(minus_rect, value_rect, plus_rect)` for grid cols (left group) or rows (right group).
+/// Horizontal gap between the cols stepper group and the rows group (including its 「行」 label).
+/// 32px keeps the label visibly attached to its own minus button (4px) rather than to the
+/// previous group's plus button (previously 9px ink gap at 24px spacing, which read ambiguous).
+pub const SETTINGS_STEPPER_GROUP_GAP: i32 = 32;
+
+/// Returns `(minus_rect, value_rect, plus_rect)` for grid cols (left group) or rows (right group).
 pub const fn settings_grid_stepper_rects(is_rows: bool) -> (Rect, Rect, Rect) {
     settings_grid_stepper_rects_w(is_rows, WIN_W)
 }
@@ -332,7 +338,11 @@ pub const fn settings_grid_stepper_rects_w(is_rows: bool, win_w: i32) -> (Rect, 
     let right = row.right - 16;
     let btn_w = 30;
     let val_w = 38;
-    let group_end = if is_rows { right } else { right - (btn_w * 2 + val_w) - 24 };
+    let group_end = if is_rows {
+        right
+    } else {
+        right - (btn_w * 2 + val_w) - SETTINGS_STEPPER_GROUP_GAP
+    };
     let plus = Rect::new(group_end - btn_w, cy, group_end, cy + 30);
     let val = Rect::new(plus.left - val_w, cy, plus.left, cy + 30);
     let minus = Rect::new(val.left - btn_w, cy, val.left, cy + 30);

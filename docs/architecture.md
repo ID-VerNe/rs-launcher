@@ -158,10 +158,11 @@ PRAGMA foreign_keys = ON;
 - `RADIUS_BADGE = 6`：小徽章与快捷按钮圆角（含 `calc:` / `cmd:` / `ms-settings:` 专用 Segoe MDL2 Assets 徽章）
 - `concentric_radius(outer, pad)`：按 `max(outer - pad, 4)` 计算同心内圆角
 - `ADD_TAB_W = 128`：添加视图 3 个标签页的宽度，给最长标签「添加文件/文件夹」留出约 16px 两侧内边距；URL 表单右边距 `URL_FORM_PAD_R = 32`，与左侧 32px 标签列镜像对齐；设置页标题与 `ADD_TAB_START_X = 108` 共线
-- 字号（`primitives::create_fonts`）以逻辑像素计、由 DPI 缩放：`F_SMALL 11`、`F_SUB 12`、`F_NAME 13`、`F_INPUT 15`、`F_ICON 15`（Segoe MDL2 Assets）、`F_TITLE 16`；正文/说明文字不小于 11 逻辑像素
-- 图标字形统一用 Segoe MDL2 Assets：齿轮 `E713`、清除 `E711`、搜索 `E721`；设置页步进器 `E738`（减）/ `E710`（加）通过 `draw_glyph_button` 以 `F_ICON` 居中绘制，到达网格上下界时切到禁用态（`faint` 字形 + 卡片描边、不响应悬停，命中测试返回 `None` 不再发出 `UpdateSettings`）；网格 `+ 添加` 格同样使用 `E710`；搜索列表快捷按钮固定用 `E840`（图钉）、定位用 `E8B7`（文件夹）
+- 字号（`primitives::create_fonts`）以逻辑像素计、由 DPI 缩放：`F_SMALL 11`、`F_SUB 12`、`F_NAME 13`、`F_INPUT 15`、`F_ICON 15`（Segoe MDL2 Assets）、`F_TITLE 16`、`F_ICON_LARGE 24`（Segoe MDL2 Assets，仅用于网格 `+ 添加` 格的大号加号）；正文/说明文字不小于 11 逻辑像素
+- 图标字形统一用 Segoe MDL2 Assets：齿轮 `E713`、清除 `E711`、搜索 `E721`；设置页步进器 `E738`（减）/ `E710`（加）通过 `draw_glyph_button` 以 `F_ICON` 居中绘制，到达网格上下界时切到禁用态（`faint` 字形 + 卡片描边、不响应悬停，命中测试返回 `None` 不再发出 `UpdateSettings`）；网格 `+ 添加` 格使用 `F_ICON_LARGE` 的 `E710`（ink 约 27×24px，与相邻 28–34px 应用图标视觉重量相当；原先 15px 字形仅 ~17×15px 偏轻），加号盒与快捷图标盒同为 `cell.top + 8 .. + 42`；搜索列表快捷按钮固定用 `E840`（图钉）、定位用 `E8B7`（文件夹）
 - 滚动条：位于 `win_w - 12 .. win_w - 6`，宽 6px、圆角 3px 的滑块，颜色 `pal.scrollbar`
-- 文本垂直居中统一采用 `DT_VCENTER | DT_SINGLELINE`；浅色/深色对比度及状态反馈（加载态、空结果、URL 校验错误、Everything 在线/离线状态、更新状态行）由 `ui_state` 状态字段驱动。
+- 文本垂直居中统一采用 `DT_VCENTER | DT_SINGLELINE`；`draw_text` 对单行垂直居中文本自动施加**光学居中修正**：仅当所选字体 face 为 `Microsoft YaHei UI` 时，用 `GetTextMetricsW` + `GetGlyphOutlineW(U+4E2D, GGO_METRICS)` 计算 `delta = (tmAscent − tmHeight/2) + (bbH/2 − glyphOriginY)`（`optical_shift_from_metrics`，结果按字体句柄缓存），并把绘制矩形上移 `round(delta)` 物理像素 —— GDI 的 `DT_VCENTER` 居中整条 `tmHeight` 行盒，导致 YaHei 所有字号（16/15/13/12/11）墨迹中心偏低约 0.4–1.0 逻辑像素（125% DPI 实测）；MDL2 图标字形本身已在 em 盒内居中（实测 ±0.4px），不得参与平移。
+- 光学节奏（Apple UI 审计实测）：搜索结果行标题/路径两行盒为 `row.top + 5 .. +27` 与 `row.top + 27 .. row.bottom − 7`，墨迹距行上/下边约 10px 平衡；动作面板预览区标题盒为 `preview.top + 94 .. +122`、分隔线 `+134`、元数据首行 `+148`（行距 32），使图标→标题、标题→分隔线、分隔线→元数据三段留白均为 ~20px（标题归属图标一侧）；设置页 列/行 步进器两组间隔为 `SETTINGS_STEPPER_GROUP_GAP = 32`（列组整体左移 8px），让「行」标签紧贴自己的减号按钮（约 4px）而与上一组的加号按钮拉开约 17px。
 
 ### 7.1 配色语义与无障碍对比度（`src/theme.rs`）
 
