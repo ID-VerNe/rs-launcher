@@ -13,6 +13,7 @@ DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 PrivilegesRequired=admin
 CloseApplications=yes
+RestartApplications=no
 DirExistsWarning=no
 OutputDir=..\dist
 OutputBaseFilename=rs-launcher-setup-{#AppVersion}
@@ -63,6 +64,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
   BundledEv: String;
+  PowerShellExe: String;
   KillEvScript: String;
 begin
   Result := '';
@@ -88,9 +90,15 @@ begin
     Exec(BundledEv, '-exit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Sleep(200);
   end;
-  KillEvScript := '-NoProfile -NonInteractive -Command "Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq ''' + BundledEv + ''' } | Stop-Process -Force -ErrorAction SilentlyContinue"';
+  // Inno Setup is 32-bit, so {sys} redirects to SysWOW64 whose 32-bit PowerShell returns an
+  // empty `.Path` for 64-bit Everything.exe. Invoke 64-bit PowerShell via `sysnative` on Win64.
+  if IsWin64 then
+    PowerShellExe := ExpandConstant('{win}\sysnative\WindowsPowerShell\v1.0\powershell.exe')
+  else
+    PowerShellExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  KillEvScript := '-NoProfile -NonInteractive -Command "Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq ''' + BundledEv + ''' } | Stop-Process -Force -ErrorAction SilentlyContinue"';
   Exec(
-    ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    PowerShellExe,
     KillEvScript,
     '',
     SW_HIDE,
