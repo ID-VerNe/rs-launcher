@@ -62,6 +62,8 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
+  BundledEv: String;
+  KillEvScript: String;
 begin
   Result := '';
   // Note: /IM matches any process named {#AppExeName}. Keep this invariant per AGENTS.md #11
@@ -75,7 +77,26 @@ begin
     ewWaitUntilTerminated,
     ResultCode
   ) then
-    Log('PrepareToInstall: failed to invoke taskkill.exe');
-  // Wait briefly for the OS to release the single-instance mutex and executable lock.
-  Sleep(300);
+    Log('PrepareToInstall: failed to invoke taskkill.exe for launcher.exe');
+
+  // Also stop the bundled Everything.exe (and release IbEverythingExt.dll / WindowsCodecs.dll
+  // locks) before Inno Setup's Restart Manager runs. Scoped strictly to {app}\everything so an
+  // unrelated standalone Everything installation is left untouched.
+  BundledEv := ExpandConstant('{app}\everything\Everything.exe');
+  if FileExists(BundledEv) then
+  begin
+    Exec(BundledEv, '-exit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(200);
+  end;
+  KillEvScript := '-NoProfile -NonInteractive -Command "Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq ''' + BundledEv + ''' } | Stop-Process -Force -ErrorAction SilentlyContinue"';
+  Exec(
+    ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    KillEvScript,
+    '',
+    SW_HIDE,
+    ewWaitUntilTerminated,
+    ResultCode
+  );
+  // Wait briefly for the OS to release the single-instance mutex and executable/DLL locks.
+  Sleep(400);
 end;
