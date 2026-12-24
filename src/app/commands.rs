@@ -82,7 +82,27 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                     app.invalidate();
                 });
             } else {
-                SetTimer(hwnd, TIMER_SEARCH, 80, None);
+                // Phase 1: render pure in-memory results immediately on the keystroke frame.
+                let skip_everything = App::with(|app| {
+                    let (instant, skip) = search::search_instant(
+                        &q,
+                        &app.ui.shortcuts,
+                        &app.ui.installed_apps,
+                        app.ui.settings.max_results,
+                    );
+                    app.ui.set_results(instant);
+                    app.ensure_visible_icons();
+                    app.invalidate();
+                    skip
+                })
+                .unwrap_or(false);
+                if skip_everything {
+                    SEARCH_SEQ.fetch_add(1, Ordering::Relaxed);
+                    KillTimer(hwnd, TIMER_SEARCH);
+                } else {
+                    // Phase 2: debounce Everything IPC and merge full-disk hits when ready.
+                    SetTimer(hwnd, TIMER_SEARCH, 80, None);
+                }
             }
         }
         UiCommand::Launch {
@@ -362,7 +382,7 @@ pub unsafe fn handle_update_action(hwnd: HWND) {
                 hwnd as isize,
                 "open",
                 &installer_path.to_string_lossy(),
-                None,
+                Some("/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /SP- /AUTORELAUNCH"),
                 installer_path.parent().map(|d| d.to_string_lossy()).as_deref(),
                 windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW,
             );

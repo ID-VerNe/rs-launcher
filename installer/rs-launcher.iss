@@ -13,6 +13,7 @@ DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 PrivilegesRequired=admin
 CloseApplications=yes
+DirExistsWarning=no
 OutputDir=..\dist
 OutputBaseFilename=rs-launcher-setup-{#AppVersion}
 Compression=lzma2/max
@@ -34,8 +35,24 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "启动 {#AppName}"; Flags: nowait postinstall skipifsilent shellexec
+Filename: "{app}\{#AppExeName}"; Flags: nowait shellexec; Check: ShouldAutoRelaunch
 
 [Code]
+function ShouldAutoRelaunch: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    if CompareText(ParamStr(I), '/AUTORELAUNCH') = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;

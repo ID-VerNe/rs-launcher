@@ -43,6 +43,54 @@ pub fn search_all(
     search_all_with_status(query, shortcuts, installed_apps, max_results).results
 }
 
+/// Pure in-memory phase-1 search (command mode, calculator, Windows Settings, pinned shortcuts,
+/// and scanned installed apps). Returns `(results, skip_everything)`.
+///
+/// Designed to run synchronously on the UI thread immediately on each keystroke so instant
+/// commands and expressions never block on the `80 ms` debounce or Everything IPC timeout.
+pub fn search_instant(
+    query: &str,
+    shortcuts: &[Shortcut],
+    installed_apps: &[SearchResult],
+    max_results: usize,
+) -> (Vec<SearchResult>, bool) {
+    let trimmed = query.trim();
+    if max_results == 0 || trimmed.is_empty() {
+        return (Vec::new(), true);
+    }
+
+    // Command mode (`>` or `$` prefix): return pinned command row immediately without IPC noise.
+    if let Some(cmd_row) = try_run_cmd_result(trimmed) {
+        return (vec![cmd_row], true);
+    }
+
+    let settings_hits = matching_settings(trimmed);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs().min(i64::MAX as u64) as i64)
+        .unwrap_or(0);
+
+    let mut results = rank_results_with_extras_at(
+        trimmed,
+        shortcuts,
+        installed_apps,
+        &settings_hits,
+        &[],
+        max_results,
+        now,
+    );
+
+    let is_calc = if let Some(calc_row) = try_calc_result(trimmed) {
+        results.insert(0, calc_row);
+        results.truncate(max_results);
+        true
+    } else {
+        false
+    };
+
+    (results, is_calc)
+}
+
 /// Same as `search_all`, but also reports Everything availability and timeout status.
 pub fn search_all_with_status(
     query: &str,
@@ -59,10 +107,12 @@ pub fn search_all_with_status(
         };
     }
 
-    // Command mode (`>` or `$` prefix): return pinned command row immediately without IPC noise.
-    if let Some(cmd_row) = try_run_cmd_result(trimmed) {
+    // Short-circuit explicit command/calc modes so background calls never trigger Everything IPC.
+    let (instant, skip_everything) =
+        search_instant(trimmed, shortcuts, installed_apps, max_results);
+    if skip_everything {
         return SearchOutcome {
-            results: vec![cmd_row],
+            results: instant,
             everything_running: is_everything_running(),
             everything_timed_out: false,
         };
@@ -108,7 +158,7 @@ pub fn search_all_with_status(
         .map(|d| d.as_secs().min(i64::MAX as u64) as i64)
         .unwrap_or(0);
 
-    let mut results = rank_results_with_extras_at(
+    let results = rank_results_with_extras_at(
         trimmed,
         shortcuts,
         installed_apps,
@@ -118,14 +168,30 @@ pub fn search_all_with_status(
         now,
     );
 
-    if let Some(calc_row) = try_calc_result(trimmed) {
-        results.insert(0, calc_row);
-        results.truncate(max_results);
-    }
-
     SearchOutcome {
         results,
         everything_running,
         everything_timed_out,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_instant_returns_calc_and_cmd_without_everything() {
+        let (calc_rows, skip_calc) = search_instant("5+19", &[], &[], 10);
+        assert!(skip_calc);
+        assert_eq!(calc_rows.len(), 1);
+        assert_eq!(calc_rows[0].target, "calc:24");
+
+        let (cmd_rows, skip_cmd) = search_instant(">echo hi", &[], &[], 10);
+        assert!(skip_cmd);
+        assert_eq!(cmd_rows.len(), 1);
+        assert_eq!(cmd_rows[0].target, "cmd:echo hi");
+
+        let (_, skip_normal) = search_instant("notepad", &[], &[], 10);
+        assert!(!skip_normal);
     }
 }
