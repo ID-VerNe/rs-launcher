@@ -25,7 +25,13 @@ DisableProgramGroupPage=yes
 Source: "..\dist\rs-launcher-portable\launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\rs-launcher-portable\everything\Everything.exe"; DestDir: "{app}\everything"; Flags: ignoreversion
 Source: "..\dist\rs-launcher-portable\everything\License.txt"; DestDir: "{app}\everything"; Flags: ignoreversion
+Source: "..\dist\rs-launcher-portable\everything\No_Alpha_Instance"; DestDir: "{app}\everything"; Flags: ignoreversion
+Source: "..\dist\rs-launcher-portable\everything\Everything.lng"; DestDir: "{app}\everything"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\dist\rs-launcher-portable\everything\WindowsCodecs.dll"; DestDir: "{app}\everything"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\dist\rs-launcher-portable\everything\Everything.ini"; DestDir: "{app}\everything"; Flags: onlyifdoesntexist
+Source: "..\dist\rs-launcher-portable\everything\Plugins.ini"; DestDir: "{app}\everything"; Flags: onlyifdoesntexist skipifsourcedoesntexist
+Source: "..\dist\rs-launcher-portable\everything\Plugins\IbEverythingExt.dll"; DestDir: "{app}\everything\Plugins"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\dist\rs-launcher-portable\everything\Plugins\IbEverythingExt\config.yaml"; DestDir: "{app}\everything\Plugins\IbEverythingExt"; Flags: onlyifdoesntexist skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"

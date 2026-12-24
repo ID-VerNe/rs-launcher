@@ -53,12 +53,23 @@ try {
         New-Item -ItemType Directory -Force -Path $stageEv | Out-Null
         Copy-Item $exeSrc (Join-Path $stageDir "launcher.exe") -Force
         Copy-Item $evExe (Join-Path $stageEv "Everything.exe") -Force
+        foreach ($extra in @("No_Alpha_Instance", "Everything.lng", "WindowsCodecs.dll")) {
+            $extraSrc = Join-Path $vendorDir $extra
+            if (Test-Path $extraSrc) {
+                Copy-Item $extraSrc (Join-Path $stageEv $extra) -Force
+            }
+        }
+        $pluginsSrc = Join-Path $vendorDir "Plugins"
+        if (Test-Path $pluginsSrc) {
+            Copy-Item -Path $pluginsSrc -Destination (Join-Path $stageEv "Plugins") -Recurse -Force
+        }
         $licSrc = if (Test-Path $evLic) { $evLic } else { Join-Path $root "installer\Everything-License.txt" }
         if (Test-Path $licSrc) {
             Copy-Item $licSrc (Join-Path $stageEv "License.txt") -Force
         }
         @"
 [Everything]
+alpha_instance=0
 run_in_background=1
 run_as_admin=1
 show_tray_icon=0
@@ -70,6 +81,12 @@ create_usn_journal=1
 show_window_on_startup=0
 allow_multiple_instances=0
 "@ | Set-Content -Path (Join-Path $stageEv "Everything.ini") -Encoding ASCII
+        if (Test-Path (Join-Path $stageEv "Plugins\IbEverythingExt.dll")) {
+            @"
+[IbEverythingExt.dll]
+enabled=1
+"@ | Set-Content -Path (Join-Path $stageEv "Plugins.ini") -Encoding ASCII
+        }
 
         $zipPath = Join-Path $distDir "rs-launcher-portable.zip"
         if (Test-Path $zipPath) { Remove-Item -Force $zipPath }

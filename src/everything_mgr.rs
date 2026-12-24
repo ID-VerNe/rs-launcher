@@ -19,6 +19,7 @@ use crate::win_shell::format::write_atomic;
 /// `Everything.exe`. Keeps Everything running silently for IPC without update popups or a
 /// duplicate tray icon.
 const DEFAULT_EVERYTHING_INI: &str = r#"[Everything]
+alpha_instance=0
 run_in_background=1
 run_as_admin=1
 show_tray_icon=0
@@ -30,6 +31,8 @@ create_usn_journal=1
 show_window_on_startup=0
 allow_multiple_instances=0
 "#;
+
+const DEFAULT_PLUGINS_INI: &str = "[IbEverythingExt.dll]\r\nenabled=1\r\n";
 
 #[cfg(feature = "embed-everything")]
 const EMBEDDED_EVERYTHING_EXE: &[u8] = include_bytes!("../vendor/everything/Everything.exe");
@@ -100,15 +103,22 @@ pub fn find_everything_exe() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Writes a default silent `Everything.ini` into `dir` if none exists yet.
+/// Writes a default silent `Everything.ini` (and `Plugins.ini` when `IbEverythingExt.dll` is
+/// present) into `dir` if none exists yet.
 pub fn ensure_everything_config(dir: &Path) -> io::Result<bool> {
     fs::create_dir_all(dir)?;
+    let mut wrote = false;
     let ini_path = dir.join("Everything.ini");
-    if ini_path.exists() {
-        return Ok(false);
+    if !ini_path.exists() {
+        write_atomic(&ini_path, DEFAULT_EVERYTHING_INI.as_bytes())?;
+        wrote = true;
     }
-    write_atomic(&ini_path, DEFAULT_EVERYTHING_INI.as_bytes())?;
-    Ok(true)
+    let plugins_ini = dir.join("Plugins.ini");
+    if !plugins_ini.exists() && dir.join("Plugins").join("IbEverythingExt.dll").is_file() {
+        write_atomic(&plugins_ini, DEFAULT_PLUGINS_INI.as_bytes())?;
+        wrote = true;
+    }
+    Ok(wrote)
 }
 
 /// Extracts the embedded `Everything.exe` (only compiled when `--features embed-everything` is
