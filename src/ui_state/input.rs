@@ -152,6 +152,19 @@ impl UiState {
         Ok((final_title, normalized))
     }
 
+    // ── Hover handling ───────────────────────────────────────────────────────────────────────────
+
+    /// Updates hover position; in `SearchList`, moving over a row promotes it to `list_sel` so
+    /// the blue selection bar and quick action buttons (pin / reveal) follow the pointer.
+    pub fn handle_hover(&mut self, x: i32, y: i32) {
+        self.hover_pos = Some((x, y));
+        if self.view == ViewMode::SearchList {
+            if let Some(idx) = self.hit_test_list(x, y) {
+                self.list_sel = idx;
+            }
+        }
+    }
+
     // ── Click handling ───────────────────────────────────────────────────────────────────────────
 
     pub fn handle_click(&mut self, x: i32, y: i32) -> UiCommand {
@@ -743,5 +756,43 @@ mod tests {
         let cmd = s.handle_click(row.left + 10, row.top + 10);
         assert!(matches!(cmd, UiCommand::Launch { .. }));
         assert_eq!(s.view, ViewMode::SearchList);
+    }
+
+    #[test]
+    fn search_list_hover_updates_selection_and_enables_quick_btns() {
+        let mut s = UiState::default();
+        s.view = ViewMode::SearchList;
+        s.results = vec![
+            mk_notes_result(),
+            SearchResult {
+                id: None,
+                name: "FSCapture".to_string(),
+                target: r"C:\FSCapture\FSCapture.exe".to_string(),
+                kind: ShortcutKind::App,
+                source: ResultSource::Everything,
+                score: 90,
+                use_count: 0,
+            },
+        ];
+        assert_eq!(s.list_sel, 0);
+
+        let win_w = s.window_size().0;
+        let row1 = list_row_rect_w(1, win_w);
+        s.handle_hover(row1.left + 20, row1.top + 10);
+        assert_eq!(s.list_sel, 1);
+
+        let (pin, reveal) = list_quick_btn_rects_w(1, win_w);
+        assert_eq!(
+            s.hit_test_list_quick_btn(pin.left + 4, pin.top + 4),
+            Some((1, ListQuickBtn::Pin))
+        );
+        assert_eq!(
+            s.hit_test_list_quick_btn(reveal.left + 4, reveal.top + 4),
+            Some((1, ListQuickBtn::Reveal))
+        );
+
+        // Hovering outside rows (e.g. search bar) keeps the last selection.
+        s.handle_hover(20, 10);
+        assert_eq!(s.list_sel, 1);
     }
 }

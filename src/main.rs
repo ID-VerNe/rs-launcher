@@ -1062,7 +1062,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (x, y) = app::win_util::unpack_lparam_xy(lparam);
             App::with(|app| {
                 let (lx, ly) = app.to_logical(x, y);
-                app.ui.hover_pos = Some((lx, ly));
+                app.ui.handle_hover(lx, ly);
                 if let Some((src, sx, sy, ref mut active)) = app.drag_grid {
                     let (dx, dy) = (lx - sx, ly - sy);
                     if !*active && (dx * dx + dy * dy) >= 36 {
