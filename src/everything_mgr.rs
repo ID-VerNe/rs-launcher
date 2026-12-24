@@ -70,9 +70,20 @@ pub enum EverythingStatus {
     NotInstalled,
 }
 
+/// Persistent directory for Everything's index database (`Everything.db`), decoupled from the
+/// binary install directory so upgrades/reinstalls keep the cached index intact.
+pub fn everything_db_dir() -> PathBuf {
+    crate::db::default_data_dir().join("everything")
+}
+
+/// Full path to the persistent `Everything.db` file.
+pub fn everything_db_path() -> PathBuf {
+    everything_db_dir().join("Everything.db")
+}
+
 /// Default extraction directory when built with `--features embed-everything`.
 pub fn embedded_everything_dir() -> PathBuf {
-    crate::db::default_data_dir().join("everything")
+    everything_db_dir()
 }
 
 /// Returns candidate paths for `Everything.exe` in discovery priority order.
@@ -184,16 +195,23 @@ pub fn start_everything_silent(exe_path: &Path) -> io::Result<()> {
             let _ = ensure_everything_config(dir);
         }
     }
+    let db_path = everything_db_path();
+    if !in_system {
+        if let Some(db_dir) = db_path.parent() {
+            let _ = fs::create_dir_all(db_dir);
+        }
+    }
     #[cfg(windows)]
     if !in_system && !is_process_elevated() {
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
         let file = exe_path.to_string_lossy();
         let dir = exe_path.parent().map(|d| d.to_string_lossy());
+        let args = format!("-startup -db \"{}\"", db_path.to_string_lossy());
         let res = crate::win_shell::shell_execute(
             0,
             "runas",
             &file,
-            Some("-startup"),
+            Some(&args),
             dir.as_deref(),
             SW_HIDE,
         );
@@ -207,6 +225,9 @@ pub fn start_everything_silent(exe_path: &Path) -> io::Result<()> {
     }
     let mut cmd = Command::new(exe_path);
     cmd.arg("-startup");
+    if !in_system {
+        cmd.arg("-db").arg(&db_path);
+    }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.spawn()?;

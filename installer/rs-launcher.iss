@@ -86,17 +86,16 @@ begin
   // unrelated standalone Everything installation is left untouched.
   BundledEv := ExpandConstant('{app}\everything\Everything.exe');
   if FileExists(BundledEv) then
-  begin
     Exec(BundledEv, '-exit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    Sleep(200);
-  end;
+
   // Inno Setup is 32-bit, so {sys} redirects to SysWOW64 whose 32-bit PowerShell returns an
   // empty `.Path` for 64-bit Everything.exe. Invoke 64-bit PowerShell via `sysnative` on Win64.
+  // Poll up to 5 seconds so Everything can flush Everything.db cleanly before any forced kill.
   if IsWin64 then
     PowerShellExe := ExpandConstant('{win}\sysnative\WindowsPowerShell\v1.0\powershell.exe')
   else
     PowerShellExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
-  KillEvScript := '-NoProfile -NonInteractive -Command "Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq ''' + BundledEv + ''' } | Stop-Process -Force -ErrorAction SilentlyContinue"';
+  KillEvScript := '-NoProfile -NonInteractive -Command "$p = ''' + BundledEv + '''; for ($i = 0; $i -lt 25; $i++) { $procs = @(Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $p }); if ($procs.Count -eq 0) { break }; Start-Sleep -Milliseconds 200 }; Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $p } | Stop-Process -Force -ErrorAction SilentlyContinue"';
   Exec(
     PowerShellExe,
     KillEvScript,
@@ -106,5 +105,5 @@ begin
     ResultCode
   );
   // Wait briefly for the OS to release the single-instance mutex and executable/DLL locks.
-  Sleep(400);
+  Sleep(300);
 end;
