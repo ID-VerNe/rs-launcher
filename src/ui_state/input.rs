@@ -1,0 +1,669 @@
+//! Hit-testing, URL form validation, mouse click handling, and keyboard navigation for `UiState`.
+
+use crate::model::{HotkeyMode, ResultSource, SearchResult, ShortcutKind, ThemeMode};
+
+use super::layout::{
+    BACK_BTN_RECT, PICK_FILE_BTN, PICK_FOLDER_BTN, URL_SUBMIT_BTN, action_row_rect,
+    add_portable_btn_h, add_sw_cell_rect, add_tab_rect, gear_btn_rect_for_size,
+    list_quick_btn_rects_w, list_row_rect_w, settings_admin_btn_rect_w,
+    settings_autostart_toggle_rect_w,
+    settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_theme_btn_rect_w,
+    url_title_input_w, url_value_input_w,
+};
+use super::types::{
+    ActionItem, AddTab, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand, UrlField, ViewMode,
+};
+use super::UiState;
+
+impl UiState {
+    // ── Hit-testing ──────────────────────────────────────────────────────────────────────────────
+
+    pub fn hit_test_list(&self, x: i32, y: i32) -> Option<usize> {
+        let (win_w, _) = self.window_size();
+        for vr in 0..self.list_visible_rows() {
+            let idx = self.list_scroll + vr;
+            if idx >= self.results.len() {
+                return None;
+            }
+            if list_row_rect_w(vr, win_w).contains(x, y) {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    pub fn hit_test_list_quick_btn(&self, x: i32, y: i32) -> Option<(usize, ListQuickBtn)> {
+        let vis = self.list_visible_rows();
+        if self.list_sel < self.list_scroll || self.list_sel >= self.list_scroll + vis {
+            return None;
+        }
+        if self.list_sel >= self.results.len() {
+            return None;
+        }
+        let (win_w, _) = self.window_size();
+        let vr = self.list_sel - self.list_scroll;
+        let (pin, reveal) = list_quick_btn_rects_w(vr, win_w);
+        if pin.contains(x, y) {
+            Some((self.list_sel, ListQuickBtn::Pin))
+        } else if reveal.contains(x, y) {
+            Some((self.list_sel, ListQuickBtn::Reveal))
+        } else {
+            None
+        }
+    }
+
+    pub fn hit_test_action(&self, x: i32, y: i32) -> Option<ActionItem> {
+        for (i, &item) in ActionItem::ALL.iter().enumerate() {
+            if action_row_rect(i).contains(x, y) {
+                return Some(item);
+            }
+        }
+        None
+    }
+
+    pub fn hit_test_add_tab(&self, x: i32, y: i32) -> Option<AddTab> {
+        AddTab::ALL
+            .into_iter()
+            .find(|&tab| add_tab_rect(tab).contains(x, y))
+    }
+
+    pub fn hit_test_add_software(&self, x: i32, y: i32) -> Option<usize> {
+        let cols = self.grid_cols();
+        let vis_rows = self.add_sw_visible_rows();
+        for vr in 0..vis_rows {
+            for col in 0..cols {
+                let idx = (self.add_sw_scroll_row + vr) * cols + col;
+                if idx >= self.installed_apps.len() {
+                    return None;
+                }
+                if add_sw_cell_rect(vr, col).contains(x, y) {
+                    return Some(idx);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn hit_test_settings(&self, x: i32, y: i32) -> Option<SettingsHit> {
+        let (win_w, _) = self.window_size();
+        for mode in [HotkeyMode::AltSpace, HotkeyMode::DoubleCtrl] {
+            if settings_hotkey_btn_rect_w(mode, win_w).contains(x, y) {
+                return Some(SettingsHit::Hotkey(mode));
+            }
+        }
+        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
+            if settings_theme_btn_rect_w(mode, win_w).contains(x, y) {
+                return Some(SettingsHit::Theme(mode));
+            }
+        }
+        if settings_autostart_toggle_rect_w(win_w).contains(x, y) {
+            return Some(SettingsHit::AutostartToggle);
+        }
+        let (cm, _, cp) = settings_grid_stepper_rects_w(false, win_w);
+        if cm.contains(x, y) {
+            return Some(SettingsHit::GridCols(-1));
+        }
+        if cp.contains(x, y) {
+            return Some(SettingsHit::GridCols(1));
+        }
+        let (rm, _, rp) = settings_grid_stepper_rects_w(true, win_w);
+        if rm.contains(x, y) {
+            return Some(SettingsHit::GridRows(-1));
+        }
+        if rp.contains(x, y) {
+            return Some(SettingsHit::GridRows(1));
+        }
+        if !self.is_admin && settings_admin_btn_rect_w(win_w).contains(x, y) {
+            return Some(SettingsHit::RestartAsAdmin);
+        }
+        None
+    }
+
+    // ── URL validation ───────────────────────────────────────────────────────────────────────────
+
+    /// Validates and normalizes the Add-URL form fields.
+    /// Returns `Ok((title, normalized_url))` or `Err(message)`.
+    pub fn validate_url_form(&self) -> Result<(String, String), String> {
+        let raw_url = self.url_value.trim();
+        if raw_url.is_empty() {
+            return Err("请输入网址".to_string());
+        }
+        if raw_url.chars().any(|c| c.is_whitespace()) {
+            return Err("网址不能包含空格".to_string());
+        }
+        let Some(normalized) = crate::win_shell::normalize_url(raw_url) else {
+            return Err("请输入有效的网址（例如 https://github.com）".to_string());
+        };
+        let host = normalized
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .unwrap_or("");
+        let title = self.url_title.trim();
+        let final_title = if title.is_empty() {
+            host.to_string()
+        } else {
+            title.to_string()
+        };
+        Ok((final_title, normalized))
+    }
+
+    // ── Click handling ───────────────────────────────────────────────────────────────────────────
+
+    pub fn handle_click(&mut self, x: i32, y: i32) -> UiCommand {
+        match self.view {
+            ViewMode::Grid => self.handle_click_grid(x, y),
+            ViewMode::SearchList => self.handle_click_list(x, y),
+            ViewMode::ActionPanel => self.handle_click_action(x, y),
+            ViewMode::AddView(tab) => self.handle_click_add(tab, x, y),
+            ViewMode::Settings => self.handle_click_settings(x, y),
+        }
+    }
+
+    fn handle_click_grid(&mut self, x: i32, y: i32) -> UiCommand {
+        let (w, h) = self.window_size();
+        if gear_btn_rect_for_size(w, h).contains(x, y) {
+            self.open_settings();
+            return UiCommand::None;
+        }
+        match self.hit_test_grid(x, y) {
+            Some(GridHit::Shortcut(idx)) => {
+                self.grid_sel = idx;
+                let s = &self.shortcuts[idx];
+                UiCommand::Launch {
+                    target: s.target.clone(),
+                    kind: s.kind,
+                    shortcut_id: Some(s.id),
+                }
+            }
+            Some(GridHit::AddTile) => self.open_add_view(AddTab::Software),
+            None => UiCommand::None,
+        }
+    }
+
+    fn handle_click_list(&mut self, x: i32, y: i32) -> UiCommand {
+        if let Some((idx, btn)) = self.hit_test_list_quick_btn(x, y) {
+            let r = &self.results[idx];
+            return match btn {
+                ListQuickBtn::Pin => UiCommand::TogglePinResult {
+                    name: r.name.clone(),
+                    target: r.target.clone(),
+                    kind: r.kind,
+                },
+                ListQuickBtn::Reveal => UiCommand::RevealTarget(r.target.clone()),
+            };
+        }
+        if let Some(idx) = self.hit_test_list(x, y) {
+            self.list_sel = idx;
+            let r = &self.results[idx];
+            UiCommand::Launch {
+                target: r.target.clone(),
+                kind: r.kind,
+                shortcut_id: r.id,
+            }
+        } else {
+            UiCommand::None
+        }
+    }
+
+    fn handle_click_action(&mut self, x: i32, y: i32) -> UiCommand {
+        if let Some(action) = self.hit_test_action(x, y) {
+            if let Some(target) = &self.action_target {
+                let cmd = UiCommand::ExecuteAction {
+                    action,
+                    target: target.target.clone(),
+                    kind: target.kind,
+                };
+                self.view = self.prev_view_before_action;
+                return cmd;
+            }
+        }
+        UiCommand::None
+    }
+
+    fn handle_click_add(&mut self, tab: AddTab, x: i32, y: i32) -> UiCommand {
+        if BACK_BTN_RECT.contains(x, y) {
+            self.view = ViewMode::Grid;
+            self.url_error = None;
+            return UiCommand::None;
+        }
+        if let Some(next_tab) = self.hit_test_add_tab(x, y) {
+            return self.open_add_view(next_tab);
+        }
+        match tab {
+            AddTab::Software => {
+                let (_, win_h) = self.window_size();
+                if add_portable_btn_h(win_h).contains(x, y) {
+                    return UiCommand::OpenPortableFilePicker;
+                }
+                if let Some(idx) = self.hit_test_add_software(x, y) {
+                    self.add_sw_sel = idx;
+                    return self.toggle_installed_app_pin(idx);
+                }
+                UiCommand::None
+            }
+            AddTab::Url => {
+                let (win_w, _) = self.window_size();
+                if url_title_input_w(win_w).contains(x, y) {
+                    self.url_focus = UrlField::Title;
+                    UiCommand::None
+                } else if url_value_input_w(win_w).contains(x, y) {
+                    self.url_focus = UrlField::Url;
+                    UiCommand::None
+                } else if URL_SUBMIT_BTN.contains(x, y) {
+                    self.submit_url_form()
+                } else {
+                    UiCommand::None
+                }
+            }
+            AddTab::Files => {
+                if PICK_FILE_BTN.contains(x, y) {
+                    UiCommand::OpenFilePicker
+                } else if PICK_FOLDER_BTN.contains(x, y) {
+                    UiCommand::OpenFolderPicker
+                } else {
+                    UiCommand::None
+                }
+            }
+        }
+    }
+
+    fn handle_click_settings(&mut self, x: i32, y: i32) -> UiCommand {
+        if BACK_BTN_RECT.contains(x, y) {
+            self.view = ViewMode::Grid;
+            return UiCommand::None;
+        }
+        let prev_autostart = self.settings.autostart;
+        let hit = self.hit_test_settings(x, y);
+        let changed = match hit {
+            Some(SettingsHit::Hotkey(mode)) => {
+                self.settings.hotkey = mode;
+                true
+            }
+            Some(SettingsHit::Theme(mode)) => {
+                self.settings.theme = mode;
+                true
+            }
+            Some(SettingsHit::AutostartToggle) => {
+                self.settings.autostart = !self.settings.autostart;
+                true
+            }
+            Some(SettingsHit::GridCols(delta)) => {
+                self.settings.grid_cols = (self.grid_cols() as isize + delta as isize)
+                    .clamp(
+                        crate::model::MIN_GRID_COLS as isize,
+                        crate::model::MAX_GRID_COLS as isize,
+                    ) as usize;
+                self.ensure_grid_visible();
+                true
+            }
+            Some(SettingsHit::GridRows(delta)) => {
+                self.settings.grid_rows = (self.grid_rows() as isize + delta as isize)
+                    .clamp(
+                        crate::model::MIN_GRID_ROWS as isize,
+                        crate::model::MAX_GRID_ROWS as isize,
+                    ) as usize;
+                self.ensure_grid_visible();
+                true
+            }
+            Some(SettingsHit::RestartAsAdmin) => {
+                return UiCommand::RestartAsAdmin;
+            }
+            None => false,
+        };
+        if changed {
+            UiCommand::UpdateSettings {
+                settings: self.settings.clone(),
+                prev_autostart,
+            }
+        } else {
+            UiCommand::None
+        }
+    }
+
+    fn toggle_installed_app_pin(&self, idx: usize) -> UiCommand {
+        let app = &self.installed_apps[idx];
+        if self.is_target_pinned(&app.target) {
+            UiCommand::RemoveShortcutByTarget(app.target.clone())
+        } else {
+            UiCommand::AddShortcut {
+                name: app.name.clone(),
+                target: app.target.clone(),
+                kind: ShortcutKind::App,
+            }
+        }
+    }
+
+    fn submit_url_form(&mut self) -> UiCommand {
+        match self.validate_url_form() {
+            Ok((name, url)) => {
+                self.url_error = None;
+                self.url_title.clear();
+                self.url_title_edit = super::TextEdit::new();
+                self.url_value.clear();
+                self.url_value_edit = super::TextEdit::new();
+                self.view = ViewMode::Grid;
+                UiCommand::AddShortcut {
+                    name,
+                    target: url,
+                    kind: ShortcutKind::Url,
+                }
+            }
+            Err(msg) => {
+                self.url_error = Some(msg);
+                UiCommand::None
+            }
+        }
+    }
+
+    // ── Keyboard handling ────────────────────────────────────────────────────────────────────────
+
+    pub fn handle_key(&mut self, key: Key) -> UiCommand {
+        match self.view {
+            ViewMode::Grid => self.handle_key_grid(key),
+            ViewMode::SearchList => self.handle_key_list(key),
+            ViewMode::ActionPanel => self.handle_key_action(key),
+            ViewMode::AddView(tab) => self.handle_key_add(tab, key),
+            ViewMode::Settings => self.handle_key_settings(key),
+        }
+    }
+
+    fn handle_key_grid(&mut self, key: Key) -> UiCommand {
+        let total = self.grid_total_items();
+        match key {
+            Key::Escape => UiCommand::HideWindow,
+            Key::Left => {
+                if self.grid_sel > 0 {
+                    self.grid_sel -= 1;
+                    self.ensure_grid_visible();
+                }
+                UiCommand::None
+            }
+            Key::Right => {
+                if self.grid_sel + 1 < total {
+                    self.grid_sel += 1;
+                    self.ensure_grid_visible();
+                }
+                UiCommand::None
+            }
+            Key::Up => {
+                let cols = self.grid_cols();
+                if self.grid_sel >= cols {
+                    self.grid_sel -= cols;
+                    self.ensure_grid_visible();
+                }
+                UiCommand::None
+            }
+            Key::Down => {
+                let cols = self.grid_cols();
+                if self.grid_sel + cols < total {
+                    self.grid_sel += cols;
+                } else if self.grid_sel / cols < (total - 1) / cols {
+                    self.grid_sel = total - 1;
+                }
+                self.ensure_grid_visible();
+                UiCommand::None
+            }
+            Key::Home => {
+                self.grid_sel = 0;
+                self.ensure_grid_visible();
+                UiCommand::None
+            }
+            Key::End => {
+                self.grid_sel = total.saturating_sub(1);
+                self.ensure_grid_visible();
+                UiCommand::None
+            }
+            Key::Enter => {
+                if self.grid_sel < self.shortcuts.len() {
+                    let s = &self.shortcuts[self.grid_sel];
+                    UiCommand::Launch {
+                        target: s.target.clone(),
+                        kind: s.kind,
+                        shortcut_id: Some(s.id),
+                    }
+                } else {
+                    self.open_add_view(AddTab::Software)
+                }
+            }
+            Key::Tab => {
+                if self.grid_sel < self.shortcuts.len() {
+                    let s = &self.shortcuts[self.grid_sel];
+                    let target = SearchResult {
+                        id: Some(s.id),
+                        name: s.name.clone(),
+                        target: s.target.clone(),
+                        kind: s.kind,
+                        source: ResultSource::Shortcut,
+                        score: 0,
+                        use_count: s.use_count,
+                    };
+                    self.open_action_panel_for(target)
+                } else {
+                    UiCommand::None
+                }
+            }
+            Key::Char(c) if !c.is_control() => {
+                let mut buf = [0u8; 4];
+                self.query_edit.insert_str(&mut self.query, c.encode_utf8(&mut buf), 120);
+                self.view = ViewMode::SearchList;
+                self.list_sel = 0;
+                self.list_scroll = 0;
+                UiCommand::QueryChanged(self.query.clone())
+            }
+            _ => UiCommand::None,
+        }
+    }
+
+    fn handle_key_list(&mut self, key: Key) -> UiCommand {
+        match key {
+            Key::Escape => {
+                self.query.clear();
+                self.results.clear();
+                self.list_sel = 0;
+                self.list_scroll = 0;
+                self.view = ViewMode::Grid;
+                UiCommand::QueryChanged(String::new())
+            }
+            Key::Up => {
+                if self.list_sel > 0 {
+                    self.list_sel -= 1;
+                    self.ensure_list_visible();
+                }
+                UiCommand::None
+            }
+            Key::Down => {
+                if self.list_sel + 1 < self.results.len() {
+                    self.list_sel += 1;
+                    self.ensure_list_visible();
+                }
+                UiCommand::None
+            }
+            Key::Home => {
+                self.list_sel = 0;
+                self.ensure_list_visible();
+                UiCommand::None
+            }
+            Key::End => {
+                self.list_sel = self.results.len().saturating_sub(1);
+                self.ensure_list_visible();
+                UiCommand::None
+            }
+            Key::Enter => self.results.get(self.list_sel).map_or(UiCommand::None, |r| {
+                UiCommand::Launch {
+                    target: r.target.clone(),
+                    kind: r.kind,
+                    shortcut_id: r.id,
+                }
+            }),
+            Key::Right | Key::Tab => {
+                if let Some(r) = self.results.get(self.list_sel).cloned() {
+                    self.open_action_panel_for(r)
+                } else {
+                    UiCommand::None
+                }
+            }
+            Key::Backspace => {
+                self.query_edit.backspace(&mut self.query);
+                if self.query.is_empty() {
+                    self.results.clear();
+                    self.list_sel = 0;
+                    self.list_scroll = 0;
+                    self.view = ViewMode::Grid;
+                }
+                UiCommand::QueryChanged(self.query.clone())
+            }
+            Key::Char(c) if !c.is_control() => {
+                let before = self.query.clone();
+                let mut buf = [0u8; 4];
+                self.query_edit.insert_str(&mut self.query, c.encode_utf8(&mut buf), 120);
+                if self.query != before {
+                    UiCommand::QueryChanged(self.query.clone())
+                } else {
+                    UiCommand::None
+                }
+            }
+            _ => UiCommand::None,
+        }
+    }
+
+    fn handle_key_action(&mut self, key: Key) -> UiCommand {
+        match key {
+            Key::Escape | Key::Left => {
+                self.view = self.prev_view_before_action;
+                self.action_meta = None;
+                UiCommand::None
+            }
+            Key::Up => {
+                if self.action_sel > 0 {
+                    self.action_sel -= 1;
+                } else {
+                    self.action_sel = ActionItem::ALL.len() - 1;
+                }
+                UiCommand::None
+            }
+            Key::Down => {
+                self.action_sel = (self.action_sel + 1) % ActionItem::ALL.len();
+                UiCommand::None
+            }
+            Key::Enter => {
+                if let Some(target) = &self.action_target {
+                    let action = ActionItem::ALL[self.action_sel];
+                    let cmd = UiCommand::ExecuteAction {
+                        action,
+                        target: target.target.clone(),
+                        kind: target.kind,
+                    };
+                    self.view = self.prev_view_before_action;
+                    cmd
+                } else {
+                    UiCommand::None
+                }
+            }
+            _ => UiCommand::None,
+        }
+    }
+
+    fn handle_key_add(&mut self, tab: AddTab, key: Key) -> UiCommand {
+        if key == Key::Escape {
+            self.view = ViewMode::Grid;
+            self.url_error = None;
+            return UiCommand::None;
+        }
+        match tab {
+            AddTab::Url => self.handle_key_add_url(key),
+            AddTab::Software => self.handle_key_add_software(key),
+            AddTab::Files => UiCommand::None,
+        }
+    }
+
+    fn handle_key_add_url(&mut self, key: Key) -> UiCommand {
+        match key {
+            Key::Tab | Key::Down | Key::Up => {
+                self.url_focus = match self.url_focus {
+                    UrlField::Title => UrlField::Url,
+                    UrlField::Url => UrlField::Title,
+                };
+                UiCommand::None
+            }
+            Key::Backspace => {
+                match self.url_focus {
+                    UrlField::Title => {
+                        self.url_title_edit.backspace(&mut self.url_title);
+                    }
+                    UrlField::Url => {
+                        self.url_value_edit.backspace(&mut self.url_value);
+                        self.url_error = None;
+                    }
+                }
+                UiCommand::None
+            }
+            Key::Enter => self.submit_url_form(),
+            Key::Char(c) if !c.is_control() => {
+                let mut buf = [0u8; 4];
+                let ch_s = c.encode_utf8(&mut buf);
+                match self.url_focus {
+                    UrlField::Title => {
+                        self.url_title_edit.insert_str(&mut self.url_title, ch_s, 80);
+                    }
+                    UrlField::Url => {
+                        self.url_value_edit.insert_str(&mut self.url_value, ch_s, 300);
+                        self.url_error = None;
+                    }
+                }
+                UiCommand::None
+            }
+            _ => UiCommand::None,
+        }
+    }
+
+    fn handle_key_add_software(&mut self, key: Key) -> UiCommand {
+        let total = self.installed_apps.len();
+        if total == 0 {
+            return UiCommand::None;
+        }
+        let cols = self.grid_cols();
+        match key {
+            Key::Left => {
+                if self.add_sw_sel > 0 {
+                    self.add_sw_sel -= 1;
+                    self.ensure_add_sw_visible();
+                }
+                UiCommand::None
+            }
+            Key::Right => {
+                if self.add_sw_sel + 1 < total {
+                    self.add_sw_sel += 1;
+                    self.ensure_add_sw_visible();
+                }
+                UiCommand::None
+            }
+            Key::Up => {
+                if self.add_sw_sel >= cols {
+                    self.add_sw_sel -= cols;
+                    self.ensure_add_sw_visible();
+                }
+                UiCommand::None
+            }
+            Key::Down => {
+                if self.add_sw_sel + cols < total {
+                    self.add_sw_sel += cols;
+                } else {
+                    self.add_sw_sel = total - 1;
+                }
+                self.ensure_add_sw_visible();
+                UiCommand::None
+            }
+            Key::Enter => self.toggle_installed_app_pin(self.add_sw_sel),
+            _ => UiCommand::None,
+        }
+    }
+
+    fn handle_key_settings(&mut self, key: Key) -> UiCommand {
+        if key == Key::Escape {
+            self.view = ViewMode::Grid;
+        }
+        UiCommand::None
+    }
+}

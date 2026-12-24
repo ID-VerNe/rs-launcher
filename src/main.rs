@@ -1,0 +1,1051 @@
+#![windows_subsystem = "windows"]
+#![allow(unsafe_op_in_unsafe_fn)]
+
+mod app;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::mem::zeroed;
+use std::path::Path;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use launcher::db::{self, Database};
+use launcher::icon_cache;
+use launcher::model::{FileMeta, SearchResult, ShortcutKind};
+use launcher::search;
+use launcher::theme;
+use launcher::ui_paint::{self, F_COUNT, PaintCtx};
+use launcher::ui_state::{self, AddTab, GridHit, Key, UiCommand, UiState, ViewMode};
+use launcher::win_shell;
+
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, GetDC, GetDeviceCaps, InvalidateRect, LOGPIXELSX, PAINTSTRUCT, ReleaseDC,
+};
+use windows_sys::Win32::Graphics::GdiPlus::{GdiplusShutdown, GdiplusStartup, GdiplusStartupInput};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_BACK, VK_CONTROL,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT,
+    VK_TAB, VK_UP,
+};
+use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+// ── Window messages, timers, and IDs ─────────────────────────────────────────────────────────────
+
+pub(crate) const WM_TRAY: u32 = WM_APP + 1;
+pub(crate) const WM_SEARCH_DONE: u32 = WM_APP + 2;
+pub(crate) const WM_APPS_DONE: u32 = WM_APP + 3;
+pub(crate) const WM_META_DONE: u32 = WM_APP + 4;
+pub(crate) const WM_ICON_DONE: u32 = WM_APP + 5;
+pub(crate) const WM_TOGGLE_SHOW: u32 = WM_APP + 6;
+pub(crate) const WM_EV_STATUS: u32 = WM_APP + 7;
+pub(crate) const WM_SHOW_EXISTING: u32 = WM_APP + 8;
+
+pub(crate) const HOTKEY_ALT_SPACE_ID: i32 = 1;
+
+pub(crate) const TIMER_SEARCH: usize = 1;
+const TIMER_CARET: usize = 2;
+const TIMER_TOAST: usize = 3;
+
+pub(crate) const APP_NAME: &str = "rs-launcher";
+pub(crate) static SEARCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct App {
+    pub hwnd: HWND,
+    pub db: Database,
+    pub ui: UiState,
+    pub scale: f32,
+    pub fonts: [isize; F_COUNT],
+    pub icons_large: HashMap<String, isize>,
+    pub icons_small: HashMap<String, isize>,
+    pub pending_icons: HashSet<(String, bool)>,
+    pub pending_surrogate: Option<u16>,
+    pub visible: bool,
+    pub shown_at: Option<Instant>,
+    pub busy_dialog: bool,
+    pub drag_grid: Option<(usize, i32, i32, bool)>,
+    pub hook: HHOOK,
+    pub gdiplus_token: usize,
+}
+
+impl App {
+    pub fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+        APP.with(|cell| cell.borrow_mut().as_mut().map(f))
+    }
+
+    pub fn px(&self, v: i32) -> i32 {
+        (v as f32 * self.scale).round() as i32
+    }
+
+    pub fn to_logical(&self, x: i32, y: i32) -> (i32, i32) {
+        (
+            (x as f32 / self.scale).round() as i32,
+            (y as f32 / self.scale).round() as i32,
+        )
+    }
+
+    pub fn reload_shortcuts(&mut self) {
+        if let Ok(list) = self.db.list_shortcuts() {
+            self.ui.set_shortcuts(list);
+        }
+    }
+
+    pub fn invalidate(&self) {
+        unsafe {
+            InvalidateRect(self.hwnd, null(), 0);
+        }
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<String>) {
+        self.ui.status_toast = Some(msg.into());
+        unsafe {
+            SetTimer(self.hwnd, TIMER_TOAST, 1800, None);
+        }
+        self.invalidate();
+    }
+
+    pub fn request_icon(&mut self, target: &str, large: bool) {
+        let lower = target.to_ascii_lowercase();
+        let is_http = lower.starts_with("http://") || lower.starts_with("https://");
+        if is_http {
+            let Some(key) = launcher::favicon::favicon_cache_target(target) else {
+                return;
+            };
+            let cache = if large { &mut self.icons_large } else { &mut self.icons_small };
+            if cache.contains_key(&key) {
+                return;
+            }
+            // Fast-path: embedded real PNG favicons for Google / Baidu / Translate / GitHub.
+            if let Some(bytes) = launcher::favicon::builtin_favicon_bytes(target) {
+                if let Some(hicon) = launcher::favicon::decode_bytes_to_hicon(bytes) {
+                    cache.insert(key, hicon);
+                    return;
+                }
+            }
+            // Fast-path: cached custom-domain favicon on disk.
+            let cache_dir = icon_cache::default_cache_dir();
+            if let Some(hicon) = icon_cache::load_hicon(&cache_dir, &key, false) {
+                cache.insert(key, hicon);
+                return;
+            }
+            if !self.pending_icons.insert((key.clone(), large)) {
+                return;
+            }
+            let target_owned = target.to_string();
+            let hwnd = self.hwnd as isize;
+            std::thread::spawn(move || {
+                let hicon = launcher::favicon::load_or_fetch_favicon(&cache_dir, &target_owned).unwrap_or(0);
+                let ok = unsafe {
+                    app::win_util::post_boxed(hwnd as HWND, WM_ICON_DONE, (key, large, hicon))
+                };
+                if !ok && hicon != 0 {
+                    win_shell::destroy_hicon(hicon);
+                }
+            });
+            return;
+        }
+        let key = launcher::model::normalize_target_key(target);
+        let cache = if large { &mut self.icons_large } else { &mut self.icons_small };
+        if cache.contains_key(&key) {
+            return;
+        }
+        let cache_dir = icon_cache::default_cache_dir();
+        if let Some(hicon) = icon_cache::load_hicon(&cache_dir, target, large) {
+            cache.insert(key, hicon);
+            return;
+        }
+        if !self.pending_icons.insert((key.clone(), large)) {
+            return;
+        }
+        let target_owned = target.to_string();
+        let hwnd = self.hwnd as isize;
+        std::thread::spawn(move || {
+            let hicon = win_shell::extract_icon_hicon(&target_owned, large).unwrap_or(0);
+            if hicon != 0 {
+                icon_cache::save_hicon(&cache_dir, &target_owned, large, hicon);
+            }
+            unsafe {
+                if !app::win_util::post_boxed(hwnd as HWND, WM_ICON_DONE, (key, large, hicon))
+                    && hicon != 0
+                {
+                    win_shell::destroy_hicon(hicon);
+                }
+            }
+        });
+    }
+
+    pub fn ensure_visible_icons(&mut self) {
+        let targets: Vec<(String, bool)> = match self.ui.view {
+            ViewMode::Grid => self
+                .ui
+                .shortcuts
+                .iter()
+                .map(|s| (s.target.clone(), true))
+                .collect(),
+            ViewMode::SearchList => self
+                .ui
+                .results
+                .iter()
+                .skip(self.ui.list_scroll)
+                .take(self.ui.list_visible_rows())
+                .map(|r| (r.target.clone(), false))
+                .collect(),
+            ViewMode::ActionPanel => self
+                .ui
+                .action_target
+                .iter()
+                .map(|r| (r.target.clone(), true))
+                .collect(),
+            ViewMode::AddView(AddTab::Software) => self
+                .ui
+                .installed_apps
+                .iter()
+                .skip(self.ui.add_sw_scroll_row * self.ui.grid_cols())
+                .take(self.ui.add_sw_visible_rows() * self.ui.grid_cols())
+                .map(|a| (a.target.clone(), true))
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (target, large) in targets {
+            self.request_icon(&target, large);
+        }
+    }
+
+    fn cleanup_resources(&mut self) {
+        unsafe {
+            app::tray_menu::remove_tray_icon(self.hwnd);
+            UnregisterHotKey(self.hwnd, HOTKEY_ALT_SPACE_ID);
+            if !self.hook.is_null() {
+                UnhookWindowsHookEx(self.hook);
+                self.hook = null_mut();
+            }
+            ui_paint::destroy_fonts(&mut self.fonts);
+            for (_, h) in self.icons_large.drain().chain(self.icons_small.drain()) {
+                if h != 0 {
+                    win_shell::destroy_hicon(h);
+                }
+            }
+            if self.gdiplus_token != 0 {
+                GdiplusShutdown(self.gdiplus_token);
+                self.gdiplus_token = 0;
+            }
+        }
+    }
+}
+
+// ── Entry point ──────────────────────────────────────────────────────────────────────────────────
+
+fn main() {
+    unsafe {
+        let cls_name = win_shell::to_wide("rs_launcher_wnd");
+        let wnd_title = win_shell::to_wide("rs-launcher");
+        let mutex_name = win_shell::to_wide("Local\\rs-launcher-single-instance");
+        let mutex = CreateMutexW(null(), 1, mutex_name.as_ptr());
+        if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
+            let existing = FindWindowW(cls_name.as_ptr(), wnd_title.as_ptr());
+            if !existing.is_null() {
+                PostMessageW(existing, WM_SHOW_EXISTING, 0, 0);
+            }
+            return;
+        }
+
+        SetProcessDPIAware();
+        let dc = GetDC(null_mut());
+        let scale = (GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0).max(1.0);
+        ReleaseDC(null_mut(), dc);
+
+        let mut gdiplus_token: usize = 0;
+        let mut gdiplus_input: GdiplusStartupInput = zeroed();
+        gdiplus_input.GdiplusVersion = 1;
+        GdiplusStartup(&mut gdiplus_token, &gdiplus_input, null_mut());
+
+        let db = match Database::open(db::default_db_path()) {
+            Ok(d) => d,
+            Err(_) => match Database::open_in_memory() {
+                Ok(d) => d,
+                Err(_) => return,
+            },
+        };
+        let mut settings = db.load_settings().unwrap_or_default();
+        settings.autostart = win_shell::is_autostart_enabled(APP_NAME);
+
+        let mut ui = UiState::new(settings);
+        ui.everything_running = search::is_everything_running();
+        ui.is_admin = launcher::everything_mgr::is_process_elevated();
+        if let Ok(list) = db.list_shortcuts() {
+            ui.set_shortcuts(list);
+        }
+
+        let hi = GetModuleHandleW(null());
+        let cls = cls_name;
+        let app_icon = LoadIconW(hi, 1usize as *const u16);
+        RegisterClassW(&WNDCLASSW {
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hi,
+            hIcon: app_icon,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: cls.as_ptr(),
+        });
+
+        let (lw, lh) = ui.window_size();
+        let win_w = (lw as f32 * scale).round() as i32;
+        let win_h = (lh as f32 * scale).round() as i32;
+        let (sx, sy) = app::win_util::center_window_pos(win_w, win_h);
+
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            cls.as_ptr(),
+            win_shell::to_wide("rs-launcher").as_ptr(),
+            WS_POPUP,
+            sx,
+            sy,
+            win_w,
+            win_h,
+            null_mut(),
+            null_mut(),
+            hi,
+            null(),
+        );
+        if hwnd.is_null() {
+            GdiplusShutdown(gdiplus_token);
+            return;
+        }
+
+        app::win_util::apply_rounded_window(
+            hwnd,
+            win_w,
+            win_h,
+            (ui_state::WIN_RADIUS as f32 * scale).round() as i32,
+        );
+        DragAcceptFiles(hwnd, 1);
+        app::tray_menu::add_tray_icon(hwnd);
+
+        let fonts = ui_paint::create_fonts(scale);
+        let hook = app::hotkey::install_keyboard_hook(hwnd);
+
+        APP.with(|cell| {
+            *cell.borrow_mut() = Some(App {
+                hwnd,
+                db,
+                ui,
+                scale,
+                fonts,
+                icons_large: HashMap::new(),
+                icons_small: HashMap::new(),
+                pending_icons: HashSet::new(),
+                pending_surrogate: None,
+                visible: false,
+                shown_at: None,
+                busy_dialog: false,
+                drag_grid: None,
+                hook,
+                gdiplus_token,
+            });
+        });
+
+        app::hotkey::apply_hotkey_setting(hwnd);
+        show_window_at_grid(hwnd);
+        app::commands::spawn_everything_bootstrap(hwnd);
+        // Pre-scan installed apps once at startup so keystroke searches never block on disk walks.
+        app::commands::spawn_apps_scan(hwnd);
+
+        let mut msg: MSG = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        App::with(|app| app.cleanup_resources());
+    }
+}
+
+// ── Window visibility helpers ────────────────────────────────────────────────────────────────────
+
+pub(crate) unsafe fn sync_window_size(hwnd: HWND) {
+    let Some((w, h, r)) = App::with(|app| {
+        let (lw, lh) = app.ui.window_size();
+        (app.px(lw), app.px(lh), app.px(ui_state::WIN_RADIUS))
+    }) else {
+        return;
+    };
+    let mut rc: RECT = zeroed();
+    if GetWindowRect(hwnd, &mut rc) != 0 && (rc.right - rc.left) == w && (rc.bottom - rc.top) == h
+    {
+        return;
+    }
+    let (sx, sy) = app::win_util::center_window_pos(w, h);
+    SetWindowPos(hwnd, HWND_TOPMOST, sx, sy, w, h, SWP_NOACTIVATE);
+    app::win_util::apply_rounded_window(hwnd, w, h, r);
+}
+
+pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
+    let (w, h, r) = App::with(|app| {
+        app.ui.reset_for_show();
+        app.ui.everything_running = search::is_everything_running();
+        app.reload_shortcuts();
+        app.ensure_visible_icons();
+        app.visible = true;
+        app.shown_at = Some(Instant::now());
+        let (lw, lh) = app.ui.window_size();
+        (app.px(lw), app.px(lh), app.px(ui_state::WIN_RADIUS))
+    })
+    .unwrap_or((ui_state::WIN_W, ui_state::WIN_H, ui_state::WIN_RADIUS));
+    let (sx, sy) = app::win_util::center_window_pos(w, h);
+    SetWindowPos(hwnd, HWND_TOPMOST, sx, sy, w, h, SWP_SHOWWINDOW);
+    app::win_util::apply_rounded_window(hwnd, w, h, r);
+    ShowWindow(hwnd, SW_SHOW);
+    BringWindowToTop(hwnd);
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
+    SetTimer(hwnd, TIMER_CARET, 530, None);
+    InvalidateRect(hwnd, null(), 0);
+}
+
+pub(crate) unsafe fn hide_window(hwnd: HWND) {
+    App::with(|app| {
+        app.visible = false;
+        app.shown_at = None;
+    });
+    KillTimer(hwnd, TIMER_CARET);
+    ShowWindow(hwnd, SW_HIDE);
+}
+
+pub(crate) unsafe fn toggle_window(hwnd: HWND) {
+    if App::with(|app| app.visible).unwrap_or(false) {
+        hide_window(hwnd);
+    } else {
+        show_window_at_grid(hwnd);
+    }
+}
+
+// ── Message handlers ─────────────────────────────────────────────────────────────────────────────
+
+fn active_input_edit_mut(
+    ui: &mut UiState,
+) -> Option<(&mut String, &mut ui_state::TextEdit, bool, usize)> {
+    match ui.view {
+        ViewMode::Grid | ViewMode::SearchList => {
+            Some((&mut ui.query, &mut ui.query_edit, true, 120))
+        }
+        ViewMode::AddView(AddTab::Url) => match ui.url_focus {
+            ui_state::UrlField::Title => {
+                Some((&mut ui.url_title, &mut ui.url_title_edit, false, 80))
+            }
+            ui_state::UrlField::Url => {
+                ui.url_error = None;
+                Some((&mut ui.url_value, &mut ui.url_value_edit, false, 300))
+            }
+        },
+        _ => None,
+    }
+}
+
+fn sync_search_after_edit(ui: &mut UiState, is_search: bool) -> UiCommand {
+    if !is_search {
+        return UiCommand::None;
+    }
+    let q = ui.query.clone();
+    if q.is_empty() {
+        ui.view = ViewMode::Grid;
+        ui.results.clear();
+    } else {
+        ui.view = ViewMode::SearchList;
+    }
+    UiCommand::QueryChanged(q)
+}
+
+unsafe fn on_key_down(hwnd: HWND, vk: u16) {
+    let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+    let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+
+    if ctrl {
+        match vk {
+            x if x == b'A' as u16 => {
+                App::with(|app| {
+                    if let Some((s, edit, _, _)) = active_input_edit_mut(&mut app.ui) {
+                        edit.select_all(s.chars().count());
+                        app.ui.caret_visible = true;
+                        app.invalidate();
+                    }
+                });
+                return;
+            }
+            x if x == b'C' as u16 => {
+                let text = App::with(|app| {
+                    let (s, edit, _, _) = active_input_edit_mut(&mut app.ui)?;
+                    let picked = edit.selected_text(s).unwrap_or(s.as_str());
+                    (!picked.is_empty()).then(|| picked.to_string())
+                })
+                .flatten();
+                if let Some(t) = text {
+                    win_shell::copy_text_to_clipboard(hwnd as isize, &t);
+                }
+                return;
+            }
+            x if x == b'X' as u16 => {
+                let res = App::with(|app| {
+                    let (s, edit, is_search, _) = active_input_edit_mut(&mut app.ui)?;
+                    if s.is_empty() {
+                        return None;
+                    }
+                    let picked = if let Some(sel) = edit.selected_text(s) {
+                        let owned = sel.to_string();
+                        edit.delete_selection(s);
+                        owned
+                    } else {
+                        let owned = s.clone();
+                        s.clear();
+                        *edit = ui_state::TextEdit::new();
+                        owned
+                    };
+                    let cmd = sync_search_after_edit(&mut app.ui, is_search);
+                    app.ui.caret_visible = true;
+                    app.invalidate();
+                    Some((picked, cmd))
+                })
+                .flatten();
+                if let Some((t, cmd)) = res {
+                    win_shell::copy_text_to_clipboard(hwnd as isize, &t);
+                    app::commands::handle_command(hwnd, cmd);
+                    sync_window_size(hwnd);
+                }
+                return;
+            }
+            x if x == b'V' as u16 => {
+                if let Some(text) = win_shell::read_text_from_clipboard(hwnd as isize) {
+                    if let Some(cmd) = App::with(|app| {
+                        let Some((s, edit, is_search, max_chars)) =
+                            active_input_edit_mut(&mut app.ui)
+                        else {
+                            return UiCommand::None;
+                        };
+                        edit.insert_str(s, &text, max_chars);
+                        let c = sync_search_after_edit(&mut app.ui, is_search);
+                        app.ui.caret_visible = true;
+                        app.ensure_visible_icons();
+                        app.invalidate();
+                        c
+                    }) {
+                        if cmd != UiCommand::None {
+                            app::commands::handle_command(hwnd, cmd);
+                            sync_window_size(hwnd);
+                        }
+                    }
+                }
+                return;
+            }
+            VK_LEFT | VK_RIGHT => {
+                App::with(|app| {
+                    if let Some((s, edit, _, _)) = active_input_edit_mut(&mut app.ui) {
+                        if vk == VK_LEFT {
+                            edit.move_word_left(s, shift);
+                        } else {
+                            edit.move_word_right(s, shift);
+                        }
+                        app.ui.caret_visible = true;
+                        app.invalidate();
+                    }
+                });
+                return;
+            }
+            VK_BACK => {
+                if let Some(cmd) = App::with(|app| {
+                    let Some((s, edit, is_search, _)) = active_input_edit_mut(&mut app.ui) else {
+                        return UiCommand::None;
+                    };
+                    if edit.delete_prev_word(s) {
+                        let c = sync_search_after_edit(&mut app.ui, is_search);
+                        app.ui.caret_visible = true;
+                        app.invalidate();
+                        c
+                    } else {
+                        UiCommand::None
+                    }
+                }) {
+                    if cmd != UiCommand::None {
+                        app::commands::handle_command(hwnd, cmd);
+                        sync_window_size(hwnd);
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    // Shift+Left/Right/Home/End and caret navigation inside SearchList / AddView(Url).
+    if matches!(vk, VK_LEFT | VK_RIGHT | VK_HOME | VK_END)
+        && App::with(|app| match app.ui.view {
+            ViewMode::AddView(AddTab::Url) => true,
+            ViewMode::SearchList => shift || vk == VK_HOME || vk == VK_END || vk == VK_LEFT,
+            _ => false,
+        })
+        .unwrap_or(false)
+    {
+        App::with(|app| {
+            if let Some((s, edit, _, _)) = active_input_edit_mut(&mut app.ui) {
+                match vk {
+                    VK_LEFT => edit.move_left(s, shift),
+                    VK_RIGHT => edit.move_right(s, shift),
+                    VK_HOME => edit.move_home(shift),
+                    VK_END => edit.move_end(s, shift),
+                    _ => {}
+                }
+                app.ui.caret_visible = true;
+                app.invalidate();
+            }
+        });
+        return;
+    }
+
+    // Delete forward (or delete active selection).
+    if vk == VK_DELETE {
+        if let Some(cmd) = App::with(|app| {
+            let Some((s, edit, is_search, _)) = active_input_edit_mut(&mut app.ui) else {
+                return UiCommand::None;
+            };
+            if edit.delete_forward(s) {
+                let c = sync_search_after_edit(&mut app.ui, is_search);
+                app.ui.caret_visible = true;
+                app.invalidate();
+                c
+            } else {
+                UiCommand::None
+            }
+        }) {
+            if cmd != UiCommand::None {
+                app::commands::handle_command(hwnd, cmd);
+                sync_window_size(hwnd);
+            }
+        }
+        return;
+    }
+    let key = match vk {
+        VK_UP => Key::Up,
+        VK_DOWN => Key::Down,
+        VK_LEFT => Key::Left,
+        VK_RIGHT => Key::Right,
+        VK_RETURN => Key::Enter,
+        VK_TAB => Key::Tab,
+        VK_ESCAPE => Key::Escape,
+        VK_BACK => Key::Backspace,
+        VK_HOME => Key::Home,
+        VK_END => Key::End,
+        _ => return,
+    };
+    if ctrl && vk == VK_RETURN {
+        if let Some(target) = App::with(|app| {
+            app.ui.results.get(app.ui.list_sel).map(|r| r.target.clone())
+        })
+        .flatten()
+        {
+            win_shell::reveal_in_explorer(&target);
+            hide_window(hwnd);
+            return;
+        }
+    }
+    if let Some(cmd) = App::with(|app| {
+        let c = app.ui.handle_key(key);
+        app.ensure_visible_icons();
+        app.invalidate();
+        c
+    }) {
+        app::commands::handle_command(hwnd, cmd);
+        sync_window_size(hwnd);
+    }
+}
+
+unsafe fn on_char(hwnd: HWND, unit: u16) {
+    let ch_opt = App::with(|app| {
+        if (0xD800..0xDC00).contains(&unit) {
+            app.pending_surrogate = Some(unit);
+            return None;
+        }
+        let hi = app.pending_surrogate.take();
+        let decoded = if (0xDC00..0xE000).contains(&unit) {
+            let hi = hi?;
+            char::decode_utf16([hi, unit]).next()?.ok()
+        } else {
+            char::from_u32(unit as u32)
+        };
+        decoded.filter(|c| !c.is_control())
+    })
+    .flatten();
+    if let Some(ch) = ch_opt {
+        if let Some(cmd) = App::with(|app| {
+            let c = app.ui.handle_key(Key::Char(ch));
+            app.ui.caret_visible = true;
+            app.invalidate();
+            c
+        }) {
+            app::commands::handle_command(hwnd, cmd);
+            sync_window_size(hwnd);
+        }
+    }
+}
+
+unsafe fn on_lbutton_up(hwnd: HWND) {
+    let drag = App::with(|app| {
+        let d = app.drag_grid.take();
+        let drop_cell = app.ui.drag_drop_cell.take();
+        app.ui.drag_src = None;
+        (d, drop_cell)
+    });
+    let Some((Some((src, _, _, active)), drop_cell)) = drag else {
+        return;
+    };
+    ReleaseCapture();
+    if active {
+        if let Some((dst_r, dst_c)) = drop_cell {
+            App::with(|app| {
+                let positions = app.ui.resolve_grid_positions();
+                let Some(&(_, src_r, src_c)) = positions.iter().find(|&&(i, _, _)| i == src) else {
+                    return;
+                };
+                if (dst_r, dst_c) == (src_r, src_c) {
+                    return;
+                }
+                let occupant = positions
+                    .iter()
+                    .find(|&&(i, r, c)| i != src && r == dst_r && c == dst_c)
+                    .map(|&(i, _, _)| i);
+                let updates: Vec<(i64, i64, i64)> = positions
+                    .iter()
+                    .map(|&(i, r, c)| {
+                        let (nr, nc) = if i == src {
+                            (dst_r, dst_c)
+                        } else if Some(i) == occupant {
+                            (src_r, src_c)
+                        } else {
+                            (r, c)
+                        };
+                        (app.ui.shortcuts[i].id, nc as i64, nr as i64)
+                    })
+                    .collect();
+                let _ = app.db.set_shortcut_positions(&updates);
+                app.reload_shortcuts();
+                app.show_toast(if occupant.is_some() { "已交换位置" } else { "已移动" });
+            });
+        }
+        App::with(|app| app.invalidate());
+    } else if let Some(cmd) = App::with(|app| {
+        app.ui.shortcuts.get(src).map(|s| UiCommand::Launch {
+            target: s.target.clone(),
+            kind: s.kind,
+            shortcut_id: Some(s.id),
+        })
+    })
+    .flatten()
+    {
+        app::commands::handle_command(hwnd, cmd);
+    }
+}
+
+unsafe fn on_drop_files(hdrop: HDROP) {
+    let count = DragQueryFileW(hdrop, u32::MAX, null_mut(), 0);
+    for i in 0..count {
+        let len = DragQueryFileW(hdrop, i, null_mut(), 0) as usize;
+        let mut buf = vec![0u16; len + 1];
+        DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len as u32 + 1);
+        let path = win_shell::from_wide(&buf);
+        if !path.is_empty() {
+            let is_dir = Path::new(&path).is_dir();
+            let kind = if is_dir {
+                ShortcutKind::Folder
+            } else if path.to_lowercase().ends_with(".exe")
+                || path.to_lowercase().ends_with(".lnk")
+            {
+                ShortcutKind::App
+            } else {
+                ShortcutKind::File
+            };
+            let name = win_shell::display_name_from_path(&path);
+            App::with(|app| {
+                let _ = app.db.add_shortcut(&name, &path, kind, None);
+            });
+        }
+    }
+    DragFinish(hdrop);
+    App::with(|app| {
+        app.reload_shortcuts();
+        app.ensure_visible_icons();
+        app.show_toast("已添加到主面板");
+    });
+}
+
+// ── Thin window procedure dispatcher ─────────────────────────────────────────────────────────────
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = zeroed();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let mut rc: RECT = zeroed();
+            GetClientRect(hwnd, &mut rc);
+            App::with(|app| {
+                let pal = theme::resolve(app.ui.settings.theme);
+                let ctx = PaintCtx {
+                    state: &app.ui,
+                    pal: &pal,
+                    scale: app.scale,
+                    fonts: &app.fonts,
+                    icons_large: &app.icons_large,
+                    icons_small: &app.icons_small,
+                };
+                ui_paint::paint_window(dc, rc.right, rc.bottom, &ctx);
+            });
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_HOTKEY => {
+            if wparam as i32 == HOTKEY_ALT_SPACE_ID {
+                toggle_window(hwnd);
+            }
+            0
+        }
+        WM_TOGGLE_SHOW => {
+            toggle_window(hwnd);
+            0
+        }
+        WM_SHOW_EXISTING => {
+            show_window_at_grid(hwnd);
+            0
+        }
+        WM_EV_STATUS => {
+            App::with(|app| {
+                app.ui.everything_running = wparam != 0;
+                app.invalidate();
+            });
+            0
+        }
+        WM_TRAY => {
+            let ev = (lparam as u32) & 0xFFFF;
+            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+                toggle_window(hwnd);
+            } else if ev == WM_RBUTTONUP {
+                app::tray_menu::show_tray_menu(hwnd);
+            }
+            0
+        }
+        WM_TIMER => {
+            match wparam {
+                TIMER_SEARCH => {
+                    KillTimer(hwnd, TIMER_SEARCH);
+                    app::commands::spawn_search(hwnd);
+                }
+                TIMER_CARET => {
+                    App::with(|app| {
+                        app.ui.caret_visible = !app.ui.caret_visible;
+                        app.invalidate();
+                    });
+                }
+                TIMER_TOAST => {
+                    KillTimer(hwnd, TIMER_TOAST);
+                    App::with(|app| {
+                        app.ui.status_toast = None;
+                        app.invalidate();
+                    });
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_KEYDOWN => {
+            on_key_down(hwnd, wparam as u16);
+            0
+        }
+        WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
+            app::win_util::update_ime_position(hwnd);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_CHAR => {
+            on_char(hwnd, wparam as u16);
+            0
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = app::win_util::unpack_lparam_xy(lparam);
+            App::with(|app| {
+                let (lx, ly) = app.to_logical(x, y);
+                app.ui.hover_pos = Some((lx, ly));
+                if let Some((src, sx, sy, ref mut active)) = app.drag_grid {
+                    let (dx, dy) = (lx - sx, ly - sy);
+                    if !*active && (dx * dx + dy * dy) >= 36 {
+                        *active = true;
+                        app.ui.drag_src = Some(src);
+                    }
+                    if *active {
+                        app.ui.drag_drop_cell = app.ui.grid_cell_at(lx, ly);
+                    }
+                }
+                app.invalidate();
+            });
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = app::win_util::unpack_lparam_xy(lparam);
+            let start_drag = App::with(|app| {
+                let (lx, ly) = app.to_logical(x, y);
+                if app.ui.view == ViewMode::Grid {
+                    if let Some(GridHit::Shortcut(idx)) = app.ui.hit_test_grid(lx, ly) {
+                        app.ui.grid_sel = idx;
+                        app.drag_grid = Some((idx, lx, ly, false));
+                        app.ui.drag_src = None;
+                        app.ui.drag_drop_cell = None;
+                        app.invalidate();
+                        return true;
+                    }
+                }
+                false
+            })
+            .unwrap_or(false);
+            if start_drag {
+                SetCapture(hwnd);
+                return 0;
+            }
+            if let Some(cmd) = App::with(|app| {
+                let (lx, ly) = app.to_logical(x, y);
+                let c = app.ui.handle_click(lx, ly);
+                app.ensure_visible_icons();
+                app.invalidate();
+                c
+            }) {
+                app::commands::handle_command(hwnd, cmd);
+                sync_window_size(hwnd);
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            on_lbutton_up(hwnd);
+            0
+        }
+        WM_CAPTURECHANGED => {
+            App::with(|app| {
+                app.drag_grid = None;
+                app.ui.drag_src = None;
+                app.ui.drag_drop_cell = None;
+                app.invalidate();
+            });
+            0
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = app::win_util::unpack_lparam_xy(lparam);
+            let hit = App::with(|app| {
+                if app.ui.view != ViewMode::Grid {
+                    return None;
+                }
+                let (lx, ly) = app.to_logical(x, y);
+                match app.ui.hit_test_grid(lx, ly) {
+                    Some(GridHit::Shortcut(idx)) => Some(idx),
+                    _ => None,
+                }
+            })
+            .flatten();
+            if let Some(idx) = hit {
+                app::tray_menu::show_grid_context_menu(hwnd, idx);
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam >> 16) & 0xFFFF) as i16;
+            let step = if delta > 0 { -1 } else { 1 };
+            App::with(|app| {
+                app.ui.scroll(step);
+                app.ensure_visible_icons();
+                app.invalidate();
+            });
+            0
+        }
+        WM_DROPFILES => {
+            on_drop_files(wparam as HDROP);
+            0
+        }
+        WM_SEARCH_DONE => {
+            let (seq, hits, ev_running) =
+                *Box::from_raw(lparam as *mut (u64, Vec<SearchResult>, bool));
+            if seq == SEARCH_SEQ.load(Ordering::Relaxed) {
+                App::with(|app| {
+                    app.ui.everything_running = ev_running;
+                    app.ui.set_results(hits);
+                    app.ensure_visible_icons();
+                    app.invalidate();
+                });
+            }
+            0
+        }
+        WM_APPS_DONE => {
+            let apps = *Box::from_raw(lparam as *mut Vec<SearchResult>);
+            App::with(|app| {
+                app.ui.installed_apps = apps;
+                app.ui.installed_apps_loading = false;
+                app.ensure_visible_icons();
+                app.invalidate();
+            });
+            0
+        }
+        WM_META_DONE => {
+            let (target, meta) = *Box::from_raw(lparam as *mut (String, FileMeta));
+            App::with(|app| {
+                if app.ui.action_target.as_ref().is_some_and(|t| t.target == target) {
+                    app.ui.action_meta = Some(meta);
+                    app.invalidate();
+                }
+            });
+            0
+        }
+        WM_ICON_DONE => {
+            let (key, large, hicon) = *Box::from_raw(lparam as *mut (String, bool, isize));
+            App::with(|app| {
+                app.pending_icons.remove(&(key.clone(), large));
+                if hicon != 0 {
+                    let cache = if large { &mut app.icons_large } else { &mut app.icons_small };
+                    if let Some(old) = cache.insert(key, hicon) {
+                        if old != 0 {
+                            win_shell::destroy_hicon(old);
+                        }
+                    }
+                    app.invalidate();
+                }
+            });
+            0
+        }
+        WM_ACTIVATE => {
+            let active = (wparam & 0xFFFF) as u16;
+            if active == WA_INACTIVE as u16 {
+                let should_hide = App::with(|app| {
+                    app.visible
+                        && !app.busy_dialog
+                        && app
+                            .shown_at
+                            .is_none_or(|t| t.elapsed() >= Duration::from_millis(350))
+                })
+                .unwrap_or(false);
+                if should_hide {
+                    hide_window(hwnd);
+                }
+            }
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}

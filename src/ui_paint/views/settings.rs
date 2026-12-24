@@ -1,0 +1,146 @@
+//! Settings view renderer (hotkey, theme, autostart, grid size, Everything status).
+
+#![allow(unsafe_op_in_unsafe_fn)]
+
+use windows_sys::Win32::Graphics::Gdi::{
+    DT_CENTER, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HDC,
+};
+use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
+
+use crate::model::{HotkeyMode, ThemeMode};
+use crate::ui_paint::PaintCtx;
+use crate::ui_paint::primitives::{
+    F_NAME, F_SMALL, F_TITLE, draw_back_button, draw_button, draw_footer, draw_text, fill_circle,
+    fill_round, stroke_round,
+};
+use crate::ui_state::{self, RADIUS_ITEM, RADIUS_PANEL, Rect};
+
+pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
+    draw_back_button(dc, g, ctx);
+    let title_r = Rect::new(
+        104,
+        ui_state::SUB_HEADER_Y,
+        300,
+        ui_state::SUB_HEADER_Y + ui_state::SUB_HEADER_H,
+    );
+    draw_text(
+        dc,
+        ctx.fonts[F_TITLE],
+        ctx.pal.text,
+        ctx.rect(title_r),
+        "设置",
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+    );
+
+    let (win_w, _) = ctx.state.window_size();
+    let row_card = |row_idx: usize, title: &str, subtitle: &str| {
+        let r = ui_state::settings_row_rect_w(row_idx, win_w);
+        fill_round(g, ctx, r, RADIUS_PANEL, ctx.pal.panel_bg);
+        stroke_round(g, ctx, r, RADIUS_PANEL, ctx.pal.border, 1.0, false);
+        let tr = Rect::new(r.left + 16, r.top + 8, r.left + 320, r.top + 30);
+        let sr = Rect::new(r.left + 16, r.top + 30, r.left + 360, r.bottom - 6);
+        draw_text(dc, ctx.fonts[F_NAME], ctx.pal.text, ctx.rect(tr), title, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        draw_text(dc, ctx.fonts[F_SMALL], ctx.pal.dim, ctx.rect(sr), subtitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    };
+
+    row_card(0, "呼出快捷键", "随时显示或隐藏窗口");
+    for mode in [HotkeyMode::AltSpace, HotkeyMode::DoubleCtrl] {
+        draw_button(
+            dc,
+            g,
+            ctx,
+            ui_state::settings_hotkey_btn_rect_w(mode, win_w),
+            mode.label(),
+            false,
+            ctx.state.settings.hotkey == mode,
+        );
+    }
+
+    row_card(1, "界面主题", "浅色、深色或自动匹配系统外观");
+    for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
+        draw_button(
+            dc,
+            g,
+            ctx,
+            ui_state::settings_theme_btn_rect_w(mode, win_w),
+            mode.label(),
+            false,
+            ctx.state.settings.theme == mode,
+        );
+    }
+
+    row_card(2, "开机自启动", "登录后自动在后台运行");
+    let tg = ui_state::settings_autostart_toggle_rect_w(win_w);
+    let on = ctx.state.settings.autostart;
+    fill_round(g, ctx, tg, tg.height() / 2, if on { ctx.pal.accent } else { ctx.pal.field_border });
+    let knob_x = if on { ctx.pf(tg.right - 25) } else { ctx.pf(tg.left + 3) };
+    fill_circle(g, knob_x, ctx.pf(tg.top + 3), ctx.pf(22), ctx.pal.accent_text);
+
+    row_card(3, "网格面板尺寸", "列 × 行，扩充时保留左上角位置");
+    let draw_stepper = |is_rows: bool, label: &str, value: usize, min_v: usize, max_v: usize| {
+        let (minus_r, val_r, plus_r) = ui_state::settings_grid_stepper_rects_w(is_rows, win_w);
+        let lbl_r = Rect::new(minus_r.left - 24, minus_r.top, minus_r.left - 4, minus_r.bottom);
+        draw_text(dc, ctx.fonts[F_SMALL], ctx.pal.dim, ctx.rect(lbl_r), label, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        draw_button(dc, g, ctx, minus_r, "-", false, value <= min_v);
+        draw_text(dc, ctx.fonts[F_NAME], ctx.pal.text, ctx.rect(val_r), &value.to_string(), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        draw_button(dc, g, ctx, plus_r, "+", false, value >= max_v);
+    };
+    draw_stepper(false, "列", ctx.state.grid_cols(), crate::model::MIN_GRID_COLS, crate::model::MAX_GRID_COLS);
+    draw_stepper(true, "行", ctx.state.grid_rows(), crate::model::MIN_GRID_ROWS, crate::model::MAX_GRID_ROWS);
+
+    let ev_sub = if ctx.state.everything_running {
+        "已就绪，支持全盘文件搜索"
+    } else {
+        "未运行，仅搜索快捷方式与已安装应用"
+    };
+    row_card(4, "Everything 搜索加速", ev_sub);
+    let sr = ui_state::settings_row_rect_w(4, win_w);
+    let badge_r = Rect::new(sr.right - 98, sr.top + 8, sr.right - 16, sr.bottom - 8);
+    fill_round(
+        g,
+        ctx,
+        badge_r,
+        RADIUS_ITEM,
+        if ctx.state.everything_running { ctx.pal.success } else { ctx.pal.warning },
+    );
+    draw_text(
+        dc,
+        ctx.fonts[F_SMALL],
+        ctx.pal.accent_text,
+        ctx.rect(badge_r),
+        if ctx.state.everything_running { "已连接" } else { "未运行" },
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
+
+    let admin_sub = if ctx.state.is_admin {
+        "当前已提权，支持全软件热键与置顶显示"
+    } else {
+        "未提权，部分管理员窗口内热键可能失效"
+    };
+    row_card(5, "管理员权限", admin_sub);
+    if ctx.state.is_admin {
+        let ar = ui_state::settings_row_rect_w(5, win_w);
+        let ab = Rect::new(ar.right - 98, ar.top + 8, ar.right - 16, ar.bottom - 8);
+        fill_round(g, ctx, ab, RADIUS_ITEM, ctx.pal.success);
+        draw_text(
+            dc,
+            ctx.fonts[F_SMALL],
+            ctx.pal.accent_text,
+            ctx.rect(ab),
+            "管理员",
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+    } else {
+        draw_button(
+            dc,
+            g,
+            ctx,
+            ui_state::settings_admin_btn_rect_w(win_w),
+            "以管理员重启",
+            true,
+            false,
+        );
+    }
+
+    draw_footer(dc, g, ctx, "Esc 返回", false);
+}

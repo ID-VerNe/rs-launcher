@@ -1,0 +1,323 @@
+//! Command execution and background worker coordination.
+//!
+//! Uses a single dedicated search worker thread (Mutex + Condvar slot) so rapid keystrokes
+//! coalesce to the latest query instead of spawning overlapping IPC calls against Everything.
+
+#![allow(unsafe_op_in_unsafe_fn)]
+
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
+
+use launcher::everything_mgr;
+use launcher::model::{SearchResult, Shortcut, ShortcutKind};
+use launcher::search;
+use launcher::ui_state::{ActionItem, UiCommand};
+use launcher::win_shell;
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
+
+use super::hotkey::apply_hotkey_setting;
+use super::win_util::post_boxed;
+use crate::{
+    APP_NAME, App, SEARCH_SEQ, TIMER_SEARCH, WM_APPS_DONE, WM_EV_STATUS, WM_META_DONE,
+    WM_SEARCH_DONE, hide_window,
+};
+use std::sync::atomic::Ordering;
+
+struct SearchJob {
+    hwnd: isize,
+    seq: u64,
+    query: String,
+    shortcuts: Vec<Shortcut>,
+    installed: Vec<SearchResult>,
+    max_results: usize,
+}
+
+#[derive(Default)]
+struct SearchSlot {
+    pending: Option<SearchJob>,
+}
+
+fn search_worker() -> &'static Arc<(Mutex<SearchSlot>, Condvar)> {
+    static WORKER: OnceLock<Arc<(Mutex<SearchSlot>, Condvar)>> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        let shared = Arc::new((Mutex::new(SearchSlot::default()), Condvar::new()));
+        let bg = Arc::clone(&shared);
+        std::thread::spawn(move || loop {
+            let job = {
+                let (lock, cv) = &*bg;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while guard.pending.is_none() {
+                    guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                }
+                guard.pending.take()
+            };
+            let Some(job) = job else { continue };
+            let ev_running = search::is_everything_running();
+            let hits = search::search_all(
+                &job.query,
+                &job.shortcuts,
+                &job.installed,
+                job.max_results,
+            );
+            unsafe {
+                post_boxed(job.hwnd as HWND, WM_SEARCH_DONE, (job.seq, hits, ev_running));
+            }
+        });
+        shared
+    })
+}
+
+pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
+    match cmd {
+        UiCommand::None => {}
+        UiCommand::HideWindow => hide_window(hwnd),
+        UiCommand::QueryChanged(q) => {
+            if q.trim().is_empty() {
+                SEARCH_SEQ.fetch_add(1, Ordering::Relaxed);
+                KillTimer(hwnd, TIMER_SEARCH);
+                App::with(|app| {
+                    app.ui.results.clear();
+                    app.invalidate();
+                });
+            } else {
+                SetTimer(hwnd, TIMER_SEARCH, 80, None);
+            }
+        }
+        UiCommand::Launch {
+            target,
+            kind: _,
+            shortcut_id,
+        } => {
+            win_shell::open_target(&target);
+            App::with(|app| {
+                if let Some(id) = shortcut_id {
+                    let _ = app.db.increment_usage(id);
+                }
+                if !app.ui.query.trim().is_empty() {
+                    let _ = app.db.record_search(&app.ui.query);
+                }
+            });
+            hide_window(hwnd);
+        }
+        UiCommand::ExecuteAction {
+            action,
+            target,
+            kind: _,
+        } => execute_action(hwnd, action, target),
+        UiCommand::RequestFileMeta { target, kind } => {
+            let hw = hwnd as isize;
+            std::thread::spawn(move || {
+                let meta = win_shell::get_file_meta(&target, kind);
+                unsafe {
+                    post_boxed(hw as HWND, WM_META_DONE, (target, meta));
+                }
+            });
+        }
+        UiCommand::TogglePinResult { name, target, kind } => {
+            App::with(|app| {
+                if app.ui.is_target_pinned(&target) {
+                    let _ = app.db.delete_shortcut_by_target(&target);
+                    app.reload_shortcuts();
+                    app.show_toast("已从主面板移除");
+                } else if app.db.add_shortcut(&name, &target, kind, None).is_ok() {
+                    app.reload_shortcuts();
+                    app.show_toast("已固定到主面板");
+                }
+            });
+        }
+        UiCommand::RevealTarget(target) => {
+            win_shell::reveal_in_explorer(&target);
+            hide_window(hwnd);
+        }
+        UiCommand::AddShortcut { name, target, kind } => {
+            App::with(|app| match app.db.add_shortcut(&name, &target, kind, None) {
+                Ok(_) => {
+                    app.reload_shortcuts();
+                    app.ensure_visible_icons();
+                    app.show_toast("已添加");
+                }
+                Err(e) => app.show_toast(e.to_string()),
+            });
+        }
+        UiCommand::RemoveShortcutByTarget(target) => {
+            App::with(|app| {
+                let _ = app.db.delete_shortcut_by_target(&target);
+                app.reload_shortcuts();
+                app.show_toast("已移除");
+            });
+        }
+        UiCommand::RestartAsAdmin => {
+            if let Ok(exe) = std::env::current_exe() {
+                let res = win_shell::shell_execute(
+                    hwnd as isize,
+                    "runas",
+                    &exe.to_string_lossy(),
+                    None,
+                    exe.parent().map(|d| d.to_string_lossy()).as_deref(),
+                    windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW,
+                );
+                if res > 32 {
+                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+                } else {
+                    App::with(|app| app.show_toast("未获得管理员权限"));
+                }
+            }
+        }
+        UiCommand::OpenPortableFilePicker => pick_and_add_file(hwnd, true),
+        UiCommand::OpenFilePicker => pick_and_add_file(hwnd, false),
+        UiCommand::OpenFolderPicker => pick_and_add_folder(hwnd),
+        UiCommand::UpdateSettings {
+            settings: new_settings,
+            prev_autostart,
+        } => {
+            App::with(|app| {
+                if new_settings.autostart != prev_autostart {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = win_shell::set_autostart(
+                            APP_NAME,
+                            &exe.to_string_lossy(),
+                            new_settings.autostart,
+                        );
+                    }
+                }
+                let _ = app.db.save_settings(&new_settings);
+                app.ui.settings = new_settings;
+                app.invalidate();
+            });
+            apply_hotkey_setting(hwnd);
+        }
+        UiCommand::ScanInstalledApps => spawn_apps_scan(hwnd),
+    }
+}
+
+unsafe fn execute_action(hwnd: HWND, action: ActionItem, target: String) {
+    match action {
+        ActionItem::Open => {
+            win_shell::open_target(&target);
+            hide_window(hwnd);
+        }
+        ActionItem::OpenWith => {
+            win_shell::open_with(&target);
+            hide_window(hwnd);
+        }
+        ActionItem::RunAsAdmin => {
+            win_shell::run_as_admin(&target);
+            hide_window(hwnd);
+        }
+        ActionItem::Reveal => {
+            win_shell::reveal_in_explorer(&target);
+            hide_window(hwnd);
+        }
+        ActionItem::CopyPath => {
+            win_shell::copy_text_to_clipboard(hwnd as isize, &target);
+            App::with(|app| app.show_toast("已复制文件路径"));
+        }
+        ActionItem::Copy => {
+            win_shell::copy_files_to_clipboard(hwnd as isize, &[target], false);
+            App::with(|app| app.show_toast("已复制文件"));
+        }
+        ActionItem::Cut => {
+            win_shell::copy_files_to_clipboard(hwnd as isize, &[target], true);
+            App::with(|app| app.show_toast("已剪切文件"));
+        }
+        ActionItem::Properties => {
+            win_shell::show_properties(hwnd as isize, &target);
+        }
+    }
+}
+
+unsafe fn pick_and_add_file(hwnd: HWND, exe_filter: bool) {
+    App::with(|app| app.busy_dialog = true);
+    let picked = win_shell::pick_file_dialog(hwnd as isize, exe_filter);
+    App::with(|app| app.busy_dialog = false);
+    if let Some(path) = picked {
+        let name = win_shell::display_name_from_path(&path);
+        let kind = if exe_filter { ShortcutKind::App } else { ShortcutKind::File };
+        handle_command(hwnd, UiCommand::AddShortcut { name, target: path, kind });
+    }
+}
+
+unsafe fn pick_and_add_folder(hwnd: HWND) {
+    App::with(|app| app.busy_dialog = true);
+    let picked = win_shell::pick_folder_dialog(hwnd as isize);
+    App::with(|app| app.busy_dialog = false);
+    if let Some(path) = picked {
+        let name = win_shell::display_name_from_path(&path);
+        handle_command(
+            hwnd,
+            UiCommand::AddShortcut {
+                name,
+                target: path,
+                kind: ShortcutKind::Folder,
+            },
+        );
+    }
+}
+
+pub unsafe fn spawn_apps_scan(hwnd: HWND) {
+    let hw = hwnd as isize;
+    std::thread::spawn(move || {
+        let apps = search::scan_installed_apps();
+        unsafe {
+            post_boxed(hw as HWND, WM_APPS_DONE, apps);
+        }
+    });
+}
+
+/// Enqueues a search job onto the single dedicated worker thread, coalescing stale queries.
+pub unsafe fn spawn_search(hwnd: HWND) {
+    let params = App::with(|app| {
+        let q = app.ui.query.clone();
+        if q.trim().is_empty() {
+            return None;
+        }
+        Some((
+            q,
+            app.ui.shortcuts.clone(),
+            app.ui.installed_apps.clone(),
+            app.ui.settings.max_results,
+        ))
+    })
+    .flatten();
+
+    let Some((query, shortcuts, installed, max_results)) = params else {
+        return;
+    };
+    let seq = SEARCH_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    let worker = search_worker();
+    let (lock, cv) = &**worker;
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    guard.pending = Some(SearchJob {
+        hwnd: hwnd as isize,
+        seq,
+        query,
+        shortcuts,
+        installed,
+        max_results,
+    });
+    cv.notify_one();
+}
+
+pub unsafe fn spawn_everything_bootstrap(hwnd: HWND) {
+    let hw = hwnd as isize;
+    std::thread::spawn(move || {
+        let status = everything_mgr::ensure_running();
+        let running = match status {
+            everything_mgr::EverythingStatus::Running => true,
+            everything_mgr::EverythingStatus::Starting(_) => {
+                let mut ok = false;
+                for _ in 0..20 {
+                    if search::is_everything_running() {
+                        ok = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                ok
+            }
+            _ => false,
+        };
+        PostMessageW(hw as HWND, WM_EV_STATUS, usize::from(running), 0);
+    });
+}

@@ -1,0 +1,552 @@
+//! Pure headless UI state machine, layout geometry, hit-testing, and keyboard navigation.
+//!
+//! Zero Win32 window dependencies so all behavior is deterministically unit-testable.
+
+mod grid;
+mod input;
+pub mod layout;
+pub mod text_edit;
+pub mod types;
+
+pub use layout::*;
+pub use text_edit::TextEdit;
+pub use types::*;
+
+use crate::model::{AppSettings, FileMeta, SearchResult, Shortcut};
+use grid::clamp_scroll_window;
+
+#[derive(Debug, Clone)]
+pub struct UiState {
+    pub view: ViewMode,
+    pub prev_view_before_action: ViewMode,
+    pub query: String,
+    pub query_edit: TextEdit,
+    pub shortcuts: Vec<Shortcut>,
+    pub grid_sel: usize,
+    pub grid_scroll_row: usize,
+    pub results: Vec<SearchResult>,
+    pub list_sel: usize,
+    pub list_scroll: usize,
+    pub action_sel: usize,
+    pub action_target: Option<SearchResult>,
+    pub action_meta: Option<FileMeta>,
+    pub installed_apps: Vec<SearchResult>,
+    pub installed_apps_loading: bool,
+    pub add_sw_sel: usize,
+    pub add_sw_scroll_row: usize,
+    pub url_title: String,
+    pub url_title_edit: TextEdit,
+    pub url_value: String,
+    pub url_value_edit: TextEdit,
+    pub url_focus: UrlField,
+    pub url_error: Option<String>,
+    pub settings: AppSettings,
+    pub everything_running: bool,
+    pub is_admin: bool,
+    pub hover_pos: Option<(i32, i32)>,
+    pub drag_src: Option<usize>,
+    pub drag_drop_cell: Option<(usize, usize)>,
+    pub status_toast: Option<String>,
+    pub caret_visible: bool,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self::new(AppSettings::default())
+    }
+}
+
+impl UiState {
+    pub fn new(settings: AppSettings) -> Self {
+        Self {
+            view: ViewMode::Grid,
+            prev_view_before_action: ViewMode::SearchList,
+            query: String::new(),
+            query_edit: TextEdit::new(),
+            shortcuts: Vec::new(),
+            grid_sel: 0,
+            grid_scroll_row: 0,
+            results: Vec::new(),
+            list_sel: 0,
+            list_scroll: 0,
+            action_sel: 0,
+            action_target: None,
+            action_meta: None,
+            installed_apps: Vec::new(),
+            installed_apps_loading: false,
+            add_sw_sel: 0,
+            add_sw_scroll_row: 0,
+            url_title: String::new(),
+            url_title_edit: TextEdit::new(),
+            url_value: String::new(),
+            url_value_edit: TextEdit::new(),
+            url_focus: UrlField::Title,
+            url_error: None,
+            settings,
+            everything_running: false,
+            is_admin: false,
+            hover_pos: None,
+            drag_src: None,
+            drag_drop_cell: None,
+            status_toast: None,
+            caret_visible: true,
+        }
+    }
+
+    /// Total items in the Grid view including the trailing `+ 添加` tile.
+    pub fn grid_total_items(&self) -> usize {
+        self.shortcuts.len() + 1
+    }
+
+    pub fn grid_cols(&self) -> usize {
+        self.settings
+            .grid_cols
+            .clamp(crate::model::MIN_GRID_COLS, crate::model::MAX_GRID_COLS)
+    }
+
+    pub fn grid_rows(&self) -> usize {
+        self.settings
+            .grid_rows
+            .clamp(crate::model::MIN_GRID_ROWS, crate::model::MAX_GRID_ROWS)
+    }
+
+    /// Logical `(width, height)` shared across all views so switching between Grid, SearchList,
+    /// ActionPanel, AddView, and Settings never leaves white borders or jumps window size.
+    pub fn window_size(&self) -> (i32, i32) {
+        (grid_win_w(self.grid_cols()), grid_win_h(self.grid_rows()))
+    }
+
+    /// Dynamic visible row capacity for `SearchList` based on current window height.
+    pub fn list_visible_rows(&self) -> usize {
+        let (_, win_h) = self.window_size();
+        ((win_h - FOOTER_H - LIST_ORIGIN_Y) / LIST_ROW_H).max(1) as usize
+    }
+
+    /// Dynamic visible row capacity for `AddView(Software)` based on current window height.
+    pub fn add_sw_visible_rows(&self) -> usize {
+        let (_, win_h) = self.window_size();
+        ((win_h - 62 - ADD_SW_ORIGIN_Y) / ADD_SW_CELL_H).max(1) as usize
+    }
+
+    pub fn is_target_pinned(&self, target: &str) -> bool {
+        let needle = crate::model::normalize_target_key(target);
+        self.shortcuts
+            .iter()
+            .any(|s| crate::model::normalize_target_key(&s.target) == needle)
+    }
+
+    /// Reset transient navigation state when reopening the launcher window.
+    pub fn reset_for_show(&mut self) {
+        self.view = ViewMode::Grid;
+        self.query.clear();
+        self.query_edit = TextEdit::new();
+        self.results.clear();
+        self.list_sel = 0;
+        self.list_scroll = 0;
+        self.action_sel = 0;
+        self.action_target = None;
+        self.action_meta = None;
+        self.url_error = None;
+        self.status_toast = None;
+        self.caret_visible = true;
+        if self.grid_sel >= self.grid_total_items() {
+            self.grid_sel = 0;
+        }
+        self.ensure_grid_visible();
+    }
+
+    pub fn set_shortcuts(&mut self, shortcuts: Vec<Shortcut>) {
+        self.shortcuts = shortcuts;
+        let total = self.grid_total_items();
+        if self.grid_sel >= total {
+            self.grid_sel = total.saturating_sub(1);
+        }
+        self.ensure_grid_visible();
+    }
+
+    pub fn set_results(&mut self, results: Vec<SearchResult>) {
+        self.results = results;
+        self.list_sel = 0;
+        self.list_scroll = 0;
+    }
+
+    pub fn ensure_grid_visible(&mut self) {
+        let row = self.grid_sel / self.grid_cols();
+        let vis_rows = self.grid_rows();
+        let total_rows = self.grid_total_rows();
+        clamp_scroll_window(row, &mut self.grid_scroll_row, vis_rows, total_rows);
+    }
+
+    pub fn ensure_list_visible(&mut self) {
+        let vis = self.list_visible_rows();
+        clamp_scroll_window(self.list_sel, &mut self.list_scroll, vis, self.results.len());
+    }
+
+    pub fn ensure_add_sw_visible(&mut self) {
+        let cols = self.grid_cols();
+        let vis_rows = self.add_sw_visible_rows();
+        let total_rows = self.installed_apps.len().div_ceil(cols);
+        clamp_scroll_window(
+            self.add_sw_sel / cols,
+            &mut self.add_sw_scroll_row,
+            vis_rows,
+            total_rows,
+        );
+    }
+
+    pub fn open_add_view(&mut self, tab: AddTab) -> UiCommand {
+        self.view = ViewMode::AddView(tab);
+        self.url_error = None;
+        if tab == AddTab::Software {
+            self.add_sw_sel = 0;
+            self.add_sw_scroll_row = 0;
+            self.installed_apps_loading = self.installed_apps.is_empty();
+            return UiCommand::ScanInstalledApps;
+        }
+        UiCommand::None
+    }
+
+    pub fn open_settings(&mut self) {
+        self.view = ViewMode::Settings;
+    }
+
+    pub fn open_action_panel_for(&mut self, target: SearchResult) -> UiCommand {
+        self.prev_view_before_action = if self.view == ViewMode::ActionPanel {
+            self.prev_view_before_action
+        } else {
+            self.view
+        };
+        let req_target = target.target.clone();
+        let req_kind = target.kind;
+        self.action_target = Some(target);
+        self.action_meta = None;
+        self.action_sel = 0;
+        self.view = ViewMode::ActionPanel;
+        UiCommand::RequestFileMeta {
+            target: req_target,
+            kind: req_kind,
+        }
+    }
+
+    /// Scroll the active scrollable view by `row_delta` (negative = up, positive = down).
+    pub fn scroll(&mut self, row_delta: isize) {
+        match self.view {
+            ViewMode::Grid => {
+                let max_scroll = self.grid_total_rows().saturating_sub(self.grid_rows()) as isize;
+                self.grid_scroll_row =
+                    (self.grid_scroll_row as isize + row_delta).clamp(0, max_scroll) as usize;
+            }
+            ViewMode::SearchList => {
+                let max_scroll =
+                    self.results.len().saturating_sub(self.list_visible_rows()) as isize;
+                self.list_scroll =
+                    (self.list_scroll as isize + row_delta).clamp(0, max_scroll) as usize;
+            }
+            ViewMode::AddView(AddTab::Software) => {
+                let cols = self.grid_cols();
+                let total_rows = self.installed_apps.len().div_ceil(cols);
+                let max_scroll =
+                    total_rows.saturating_sub(self.add_sw_visible_rows()) as isize;
+                self.add_sw_scroll_row =
+                    (self.add_sw_scroll_row as isize + row_delta).clamp(0, max_scroll) as usize;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{HotkeyMode, ResultSource, ShortcutKind, ThemeMode};
+
+    fn mk_shortcut(id: i64, name: &str, target: &str) -> Shortcut {
+        Shortcut {
+            id,
+            name: name.to_string(),
+            target: target.to_string(),
+            kind: ShortcutKind::App,
+            icon_path: None,
+            sort_order: id,
+            grid_col: None,
+            grid_row: None,
+            use_count: 0,
+            last_used: None,
+            created_at: 0,
+        }
+    }
+
+    fn mk_result(name: &str, target: &str, source: ResultSource) -> SearchResult {
+        SearchResult {
+            id: None,
+            name: name.to_string(),
+            target: target.to_string(),
+            kind: ShortcutKind::File,
+            source,
+            score: 100,
+            use_count: 0,
+        }
+    }
+
+    #[test]
+    fn exact_eight_action_items_match_spec() {
+        let labels: Vec<&str> = ActionItem::ALL.iter().map(|a| a.label()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "打开",
+                "打开方式",
+                "以管理员身份运行",
+                "打开文件所在位置",
+                "复制完整文件路径",
+                "复制",
+                "剪切",
+                "属性",
+            ]
+        );
+    }
+
+    #[test]
+    fn grid_navigation_and_scrolling() {
+        let mut s = UiState::default();
+        let shortcuts: Vec<Shortcut> = (0..35)
+            .map(|i| mk_shortcut(i + 1, &format!("App{i}"), &format!(r"C:\app{i}.exe")))
+            .collect();
+        s.set_shortcuts(shortcuts);
+        assert_eq!(s.grid_total_items(), 36); // 35 + AddTile
+        assert_eq!(s.grid_scroll_row, 0);
+
+        s.handle_key(Key::Right);
+        assert_eq!(s.grid_sel, 1);
+        s.handle_key(Key::Left);
+        assert_eq!(s.grid_sel, 0);
+
+        for _ in 0..4 {
+            s.handle_key(Key::Down);
+        }
+        assert_eq!(s.grid_sel, 28);
+        assert_eq!(s.grid_scroll_row, 1);
+
+        s.handle_key(Key::End);
+        assert_eq!(s.grid_sel, 35);
+        assert_eq!(s.grid_scroll_row, 2);
+
+        let cmd = s.handle_key(Key::Enter);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Software));
+        assert_eq!(cmd, UiCommand::ScanInstalledApps);
+
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Grid);
+
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::HideWindow);
+    }
+
+    #[test]
+    fn typing_from_grid_transitions_to_search_list_and_back() {
+        let mut s = UiState::default();
+        let cmd = s.handle_key(Key::Char('n'));
+        assert_eq!(s.view, ViewMode::SearchList);
+        assert_eq!(s.query, "n");
+        assert_eq!(cmd, UiCommand::QueryChanged("n".into()));
+
+        let cmd2 = s.handle_key(Key::Char('o'));
+        assert_eq!(s.query, "no");
+        assert_eq!(cmd2, UiCommand::QueryChanged("no".into()));
+
+        s.handle_key(Key::Backspace);
+        assert_eq!(s.view, ViewMode::SearchList);
+        let cmd3 = s.handle_key(Key::Backspace);
+        assert_eq!(s.view, ViewMode::Grid);
+        assert_eq!(cmd3, UiCommand::QueryChanged(String::new()));
+    }
+
+    #[test]
+    fn search_list_action_panel_roundtrip() {
+        let mut s = UiState::default();
+        s.handle_key(Key::Char('a'));
+        s.set_results(vec![
+            mk_result("Alpha.txt", r"C:\Alpha.txt", ResultSource::Everything),
+            mk_result("Beta.txt", r"C:\Beta.txt", ResultSource::Everything),
+        ]);
+
+        s.handle_key(Key::Down);
+        assert_eq!(s.list_sel, 1);
+
+        let cmd = s.handle_key(Key::Right);
+        assert_eq!(s.view, ViewMode::ActionPanel);
+        assert_eq!(
+            cmd,
+            UiCommand::RequestFileMeta {
+                target: r"C:\Beta.txt".into(),
+                kind: ShortcutKind::File,
+            }
+        );
+
+        for _ in 0..3 {
+            s.handle_key(Key::Down);
+        }
+        assert_eq!(ActionItem::ALL[s.action_sel], ActionItem::Reveal);
+        let exec = s.handle_key(Key::Enter);
+        assert_eq!(
+            exec,
+            UiCommand::ExecuteAction {
+                action: ActionItem::Reveal,
+                target: r"C:\Beta.txt".into(),
+                kind: ShortcutKind::File,
+            }
+        );
+        assert_eq!(s.view, ViewMode::SearchList);
+    }
+
+    #[test]
+    fn hit_tests_cover_grid_list_quick_btns_action_tabs_and_settings() {
+        let mut s = UiState::default();
+        s.set_shortcuts(vec![mk_shortcut(1, "VS Code", r"C:\Code.exe")]);
+
+        let c0 = grid_cell_rect(0, 0);
+        assert_eq!(s.hit_test_grid(c0.left + 10, c0.top + 10), Some(GridHit::Shortcut(0)));
+        let c1 = grid_cell_rect(s.grid_rows() - 1, s.grid_cols() - 1);
+        assert_eq!(s.hit_test_grid(c1.left + 10, c1.top + 10), Some(GridHit::AddTile));
+        s.handle_click(GEAR_BTN_RECT.left + 5, GEAR_BTN_RECT.top + 5);
+        assert_eq!(s.view, ViewMode::Settings);
+
+        let dk = settings_theme_btn_rect(ThemeMode::Dark);
+        let cmd = s.handle_click(dk.left + 10, dk.top + 10);
+        assert_eq!(s.settings.theme, ThemeMode::Dark);
+        assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+
+        let dc = settings_hotkey_btn_rect(HotkeyMode::DoubleCtrl);
+        s.handle_click(dc.left + 10, dc.top + 10);
+        assert_eq!(s.settings.hotkey, HotkeyMode::DoubleCtrl);
+
+        let tg = settings_autostart_toggle_rect();
+        let cmd = s.handle_click(tg.left + 10, tg.top + 10);
+        assert!(s.settings.autostart);
+        assert!(matches!(
+            cmd,
+            UiCommand::UpdateSettings { prev_autostart: false, .. }
+        ));
+
+        s.handle_click(BACK_BTN_RECT.left + 5, BACK_BTN_RECT.top + 5);
+        assert_eq!(s.view, ViewMode::Grid);
+
+        s.view = ViewMode::SearchList;
+        s.set_results(vec![mk_result("Notes", r"C:\Notes.txt", ResultSource::Everything)]);
+        let (pin, reveal) = list_quick_btn_rects(0);
+        assert_eq!(s.hit_test_list_quick_btn(pin.left + 5, pin.top + 5), Some((0, ListQuickBtn::Pin)));
+        assert_eq!(
+            s.hit_test_list_quick_btn(reveal.left + 5, reveal.top + 5),
+            Some((0, ListQuickBtn::Reveal))
+        );
+
+        let ar = action_row_rect(4);
+        assert_eq!(s.hit_test_action(ar.left + 10, ar.top + 10), Some(ActionItem::CopyPath));
+
+        let tr = add_tab_rect(AddTab::Url);
+        assert_eq!(s.hit_test_add_tab(tr.left + 10, tr.top + 10), Some(AddTab::Url));
+    }
+
+    #[test]
+    fn add_url_validation_and_keyboard_input() {
+        let mut s = UiState::default();
+        s.open_add_view(AddTab::Url);
+
+        let cmd = s.handle_key(Key::Enter);
+        assert_eq!(cmd, UiCommand::None);
+        assert!(s.url_error.is_some());
+
+        for c in "GitHub".chars() {
+            s.handle_key(Key::Char(c));
+        }
+        s.handle_key(Key::Tab);
+        for c in "github.com".chars() {
+            s.handle_key(Key::Char(c));
+        }
+        let cmd = s.handle_key(Key::Enter);
+        assert_eq!(
+            cmd,
+            UiCommand::AddShortcut {
+                name: "GitHub".into(),
+                target: "https://github.com".into(),
+                kind: ShortcutKind::Url,
+            }
+        );
+        assert_eq!(s.view, ViewMode::Grid);
+        assert!(s.url_title.is_empty() && s.url_value.is_empty());
+
+        s.open_add_view(AddTab::Url);
+        s.url_value = "https://bad url.com".into();
+        assert!(s.validate_url_form().is_err());
+
+        s.url_value = "notadomain".into();
+        assert!(s.validate_url_form().is_err());
+        s.url_value = "localhost".into();
+        assert_eq!(s.validate_url_form().unwrap(), ("localhost".into(), "https://localhost".into()));
+
+        s.url_title.clear();
+        s.url_value = "https://docs.rs/rusqlite".into();
+        let (title, url) = s.validate_url_form().unwrap();
+        assert_eq!(title, "docs.rs");
+        assert_eq!(url, "https://docs.rs/rusqlite");
+    }
+
+    #[test]
+    fn list_scrolling_clamps_properly() {
+        let mut s = UiState::default();
+        s.view = ViewMode::SearchList;
+        s.set_results(
+            (0..15)
+                .map(|i| mk_result(&format!("F{i}"), &format!(r"C:\f{i}"), ResultSource::Everything))
+                .collect(),
+        );
+        for _ in 0..8 {
+            s.handle_key(Key::Down);
+        }
+        assert_eq!(s.list_sel, 8);
+        assert_eq!(s.list_scroll, 3);
+        s.scroll(100);
+        assert_eq!(s.list_scroll, 9);
+        s.scroll(-100);
+        assert_eq!(s.list_scroll, 0);
+    }
+
+    #[test]
+    fn custom_grid_size_anchors_top_left_and_updates_window() {
+        let mut s = UiState::default();
+        s.set_shortcuts(vec![
+            mk_shortcut(1, "A", r"C:\a.exe"),
+            mk_shortcut(2, "B", r"C:\b.exe"),
+        ]);
+        let (w0, h0) = s.window_size();
+        let top_left_before = grid_cell_rect(0, 0);
+
+        s.open_settings();
+        let (_, _, cols_plus) = settings_grid_stepper_rects_w(false, s.window_size().0);
+        assert_eq!(
+            s.hit_test_settings(cols_plus.left + 5, cols_plus.top + 5),
+            Some(SettingsHit::GridCols(1))
+        );
+        s.handle_click(cols_plus.left + 5, cols_plus.top + 5);
+        assert_eq!(s.grid_cols(), 8);
+
+        let (_, _, rows_plus) = settings_grid_stepper_rects_w(true, s.window_size().0);
+        assert_eq!(
+            s.hit_test_settings(rows_plus.left + 5, rows_plus.top + 5),
+            Some(SettingsHit::GridRows(1))
+        );
+        s.handle_click(rows_plus.left + 5, rows_plus.top + 5);
+        assert_eq!(s.grid_rows(), 5);
+
+        s.view = ViewMode::Grid;
+        let (w1, h1) = s.window_size();
+        assert!(w1 > w0 && h1 > h0);
+        assert_eq!(grid_cell_rect(0, 0), top_left_before);
+        assert_eq!(
+            s.hit_test_grid(top_left_before.left + 10, top_left_before.top + 10),
+            Some(GridHit::Shortcut(0))
+        );
+        let gear = gear_btn_rect_for_size(w1, h1);
+        s.handle_click(gear.left + 5, gear.top + 5);
+        assert_eq!(s.view, ViewMode::Settings);
+    }
+}

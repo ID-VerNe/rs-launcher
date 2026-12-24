@@ -1,0 +1,215 @@
+//! Light / Dark / System color palettes for the launcher UI.
+//!
+//! Pure RGB tuples so layout/state code and tests never need Win32 handles.
+//! `System` reads `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`.
+
+use crate::model::ThemeMode;
+
+pub type Rgb = (u8, u8, u8);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    pub is_dark: bool,
+    /// Outer rounded card background.
+    pub bg: Rgb,
+    /// Subtle outer window border.
+    pub border: Rgb,
+    /// Rounded search input box background (slightly darker than `bg` in Light).
+    pub input_bg: Rgb,
+    /// Divider lines between sections.
+    pub divider: Rgb,
+    /// Grid tile selection / hover fill (`#CFE4F7` in Light).
+    pub grid_sel: Rgb,
+    /// Grid tile selection subtle outline.
+    pub grid_sel_border: Rgb,
+    /// Search list selected row fill.
+    pub list_sel: Rgb,
+    /// Hover fill for neutral buttons / rows / gear icon.
+    pub hover: Rgb,
+    /// Primary vibrant blue accent (active tab underline/pill, primary buttons, caret).
+    pub accent: Rgb,
+    /// Hover shade for primary accent buttons.
+    pub accent_hover: Rgb,
+    /// Text drawn on top of `accent`.
+    pub accent_text: Rgb,
+    /// Green badge fill for already-added software tiles.
+    pub success: Rgb,
+    /// Destructive / warning text (e.g. remove shortcut).
+    pub danger: Rgb,
+    /// Primary text color.
+    pub text: Rgb,
+    /// Secondary / subtitle / path text color.
+    pub dim: Rgb,
+    /// Placeholder / hint / disabled text color.
+    pub faint: Rgb,
+    /// Dashed outline color for `+ 添加` tile.
+    pub dashed: Rgb,
+    /// Secondary panel background (e.g. ActionPanel right preview pane).
+    pub panel_bg: Rgb,
+    /// Text input / form field background inside AddView.
+    pub field_bg: Rgb,
+    /// Text input border color.
+    pub field_border: Rgb,
+    /// Quick action button icon color inside selected list row.
+    pub icon_muted: Rgb,
+    /// Status badge dot when Everything IPC is offline.
+    pub warning: Rgb,
+}
+
+impl Palette {
+    pub const LIGHT: Self = Self {
+        is_dark: false,
+        bg: (244, 245, 247),
+        border: (218, 222, 228),
+        input_bg: (230, 233, 238),
+        divider: (224, 227, 232),
+        grid_sel: (207, 228, 247),       // #CFE4F7
+        grid_sel_border: (168, 206, 240),
+        list_sel: (207, 228, 247),       // #CFE4F7
+        hover: (232, 236, 241),
+        accent: (37, 118, 246),          // #2576F6
+        accent_hover: (24, 98, 220),
+        accent_text: (255, 255, 255),
+        success: (34, 197, 94),          // #22C55E
+        danger: (220, 38, 38),
+        text: (28, 31, 36),
+        dim: (98, 106, 118),
+        faint: (148, 156, 168),
+        dashed: (176, 184, 196),
+        panel_bg: (236, 238, 242),
+        field_bg: (255, 255, 255),
+        field_border: (206, 212, 220),
+        icon_muted: (110, 118, 130),
+        warning: (217, 119, 6),
+    };
+
+    pub const DARK: Self = Self {
+        is_dark: true,
+        bg: (30, 32, 36),
+        border: (56, 60, 68),
+        input_bg: (42, 45, 52),
+        divider: (52, 56, 64),
+        grid_sel: (44, 74, 108),
+        grid_sel_border: (72, 118, 170),
+        list_sel: (44, 74, 108),
+        hover: (46, 50, 58),
+        accent: (64, 138, 255),
+        accent_hover: (90, 154, 255),
+        accent_text: (255, 255, 255),
+        success: (52, 211, 153),
+        danger: (248, 113, 113),
+        text: (238, 240, 244),
+        dim: (162, 169, 180),
+        faint: (108, 115, 128),
+        dashed: (84, 90, 102),
+        panel_bg: (38, 41, 47),
+        field_bg: (24, 26, 30),
+        field_border: (68, 74, 84),
+        icon_muted: (168, 175, 186),
+        warning: (245, 158, 11),
+    };
+
+    #[inline]
+    pub const fn to_colorref(c: Rgb) -> u32 {
+        c.0 as u32 | ((c.1 as u32) << 8) | ((c.2 as u32) << 16)
+    }
+
+    #[inline]
+    pub const fn to_argb(c: Rgb, alpha: u8) -> u32 {
+        ((alpha as u32) << 24) | ((c.0 as u32) << 16) | ((c.1 as u32) << 8) | (c.2 as u32)
+    }
+}
+
+/// Resolves a `ThemeMode` into a concrete `Palette`.
+pub fn resolve(mode: ThemeMode) -> Palette {
+    match mode {
+        ThemeMode::Light => Palette::LIGHT,
+        ThemeMode::Dark => Palette::DARK,
+        ThemeMode::System => {
+            if system_uses_light_theme() {
+                Palette::LIGHT
+            } else {
+                Palette::DARK
+            }
+        }
+    }
+}
+
+/// Reads `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`.
+/// Defaults to `true` (Light) if the key or value cannot be read.
+pub fn system_uses_light_theme() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD, RegGetValueW,
+        };
+        let subkey = crate::win_shell::to_wide(
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        );
+        let value_name = crate::win_shell::to_wide("AppsUseLightTheme");
+        let mut data: u32 = 1;
+        let mut size: u32 = std::mem::size_of::<u32>() as u32;
+        let mut reg_type: u32 = 0;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER as HKEY,
+                subkey.as_ptr(),
+                value_name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                &mut reg_type,
+                &mut data as *mut u32 as *mut _,
+                &mut size,
+            )
+        };
+        if status == 0 && reg_type == REG_DWORD {
+            data != 0
+        } else {
+            true
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_modes_return_expected_palettes() {
+        let light = resolve(ThemeMode::Light);
+        let dark = resolve(ThemeMode::Dark);
+        assert!(!light.is_dark);
+        assert!(dark.is_dark);
+        assert_eq!(light.grid_sel, (207, 228, 247));
+        assert_eq!(light.success, (34, 197, 94));
+        assert_ne!(light.bg, dark.bg);
+        assert_ne!(light.text, dark.text);
+    }
+
+    #[test]
+    fn system_mode_returns_valid_palette() {
+        let p = resolve(ThemeMode::System);
+        assert!(p == Palette::LIGHT || p == Palette::DARK);
+    }
+
+    #[test]
+    fn color_packing_matches_win32_formats() {
+        let c = (0x12, 0x34, 0x56);
+        assert_eq!(Palette::to_colorref(c), 0x0056_3412);
+        assert_eq!(Palette::to_argb(c, 0xFF), 0xFF12_3456);
+        assert_eq!(Palette::to_argb(c, 0x80), 0x8012_3456);
+    }
+
+    #[test]
+    fn light_and_dark_text_have_strong_luminance_contrast() {
+        fn lum(c: Rgb) -> f32 {
+            0.2126 * c.0 as f32 + 0.7152 * c.1 as f32 + 0.0722 * c.2 as f32
+        }
+        assert!(lum(Palette::LIGHT.bg) - lum(Palette::LIGHT.text) > 150.0);
+        assert!(lum(Palette::DARK.text) - lum(Palette::DARK.bg) > 150.0);
+        assert!(lum(Palette::LIGHT.input_bg) < lum(Palette::LIGHT.bg));
+    }
+}
