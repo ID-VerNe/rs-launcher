@@ -103,18 +103,22 @@ impl UiState {
         if settings_autostart_toggle_rect_w(win_w).contains(x, y) {
             return Some(SettingsHit::AutostartToggle);
         }
+        // Disabled steppers (already at min/max) are not hit-testable so clicking them is a
+        // no-op and never emits a redundant `UpdateSettings` command.
+        let cols = self.grid_cols();
         let (cm, _, cp) = settings_grid_stepper_rects_w(false, win_w);
-        if cm.contains(x, y) {
+        if cm.contains(x, y) && cols > crate::model::MIN_GRID_COLS {
             return Some(SettingsHit::GridCols(-1));
         }
-        if cp.contains(x, y) {
+        if cp.contains(x, y) && cols < crate::model::MAX_GRID_COLS {
             return Some(SettingsHit::GridCols(1));
         }
+        let rows = self.grid_rows();
         let (rm, _, rp) = settings_grid_stepper_rects_w(true, win_w);
-        if rm.contains(x, y) {
+        if rm.contains(x, y) && rows > crate::model::MIN_GRID_ROWS {
             return Some(SettingsHit::GridRows(-1));
         }
-        if rp.contains(x, y) {
+        if rp.contains(x, y) && rows < crate::model::MAX_GRID_ROWS {
             return Some(SettingsHit::GridRows(1));
         }
         if !self.is_admin && settings_admin_btn_rect_w(win_w).contains(x, y) {
@@ -821,5 +825,93 @@ mod tests {
         // Hovering outside rows (e.g. search bar) keeps the last selection.
         s.handle_hover(20, 10);
         assert_eq!(s.list_sel, 1);
+    }
+
+    #[test]
+    fn stepper_buttons_are_inert_at_grid_limits() {
+        let mut s = UiState::default();
+        s.open_settings();
+
+        // Cols: click minus until MIN_GRID_COLS, then verify minus is disabled (not hit-testable,
+        // click yields no command so no redundant UpdateSettings is emitted).
+        while s.grid_cols() > crate::model::MIN_GRID_COLS {
+            let win_w = s.window_size().0;
+            let (cols_minus, _, _) = settings_grid_stepper_rects_w(false, win_w);
+            let cmd = s.handle_click(cols_minus.left + 5, cols_minus.top + 5);
+            assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+        }
+        let win_w = s.window_size().0;
+        let (cols_minus, _, cols_plus) = settings_grid_stepper_rects_w(false, win_w);
+        assert_eq!(
+            s.hit_test_settings(cols_minus.left + 5, cols_minus.top + 5),
+            None
+        );
+        assert_eq!(
+            s.handle_click(cols_minus.left + 5, cols_minus.top + 5),
+            UiCommand::None
+        );
+        // Plus stays active at the lower bound.
+        assert_eq!(
+            s.hit_test_settings(cols_plus.left + 5, cols_plus.top + 5),
+            Some(SettingsHit::GridCols(1))
+        );
+
+        while s.grid_cols() < crate::model::MAX_GRID_COLS {
+            let win_w = s.window_size().0;
+            let (_, _, cols_plus) = settings_grid_stepper_rects_w(false, win_w);
+            let cmd = s.handle_click(cols_plus.left + 5, cols_plus.top + 5);
+            assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+        }
+        let win_w = s.window_size().0;
+        let (_, _, cols_plus) = settings_grid_stepper_rects_w(false, win_w);
+        assert_eq!(
+            s.hit_test_settings(cols_plus.left + 5, cols_plus.top + 5),
+            None
+        );
+        assert_eq!(
+            s.handle_click(cols_plus.left + 5, cols_plus.top + 5),
+            UiCommand::None
+        );
+
+        // Rows: same guards for minus at MIN_GRID_ROWS and plus at MAX_GRID_ROWS.
+        while s.grid_rows() > crate::model::MIN_GRID_ROWS {
+            let win_w = s.window_size().0;
+            let (rows_minus, _, _) = settings_grid_stepper_rects_w(true, win_w);
+            let cmd = s.handle_click(rows_minus.left + 5, rows_minus.top + 5);
+            assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+        }
+        let win_w = s.window_size().0;
+        let (rows_minus, _, _) = settings_grid_stepper_rects_w(true, win_w);
+        assert_eq!(s.hit_test_settings(rows_minus.left + 5, rows_minus.top + 5), None);
+        assert_eq!(s.handle_click(rows_minus.left + 5, rows_minus.top + 5), UiCommand::None);
+
+        while s.grid_rows() < crate::model::MAX_GRID_ROWS {
+            let win_w = s.window_size().0;
+            let (_, _, rows_plus) = settings_grid_stepper_rects_w(true, win_w);
+            let cmd = s.handle_click(rows_plus.left + 5, rows_plus.top + 5);
+            assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+        }
+        let win_w = s.window_size().0;
+        let (_, _, rows_plus) = settings_grid_stepper_rects_w(true, win_w);
+        assert_eq!(s.hit_test_settings(rows_plus.left + 5, rows_plus.top + 5), None);
+        assert_eq!(s.handle_click(rows_plus.left + 5, rows_plus.top + 5), UiCommand::None);
+    }
+
+    #[test]
+    fn add_tabs_and_url_form_geometry_stays_inside_window() {
+        use crate::ui_state::layout::{
+            add_tab_rect, url_title_input_w, url_value_input_w, ADD_TAB_W, OUTER_PAD, WIN_W,
+        };
+        // Widest tab label 「添加文件/文件夹」 must keep comfortable horizontal padding.
+        const { assert!(ADD_TAB_W >= 124) };
+        let last = add_tab_rect(AddTab::Files);
+        assert!(last.right <= WIN_W - OUTER_PAD);
+
+        // URL inputs mirror the 32px label column on the right edge for any window width.
+        for w in [WIN_W, 816, 1208] {
+            assert_eq!(url_title_input_w(w).right, w - 32);
+            assert_eq!(url_value_input_w(w).right, w - 32);
+            assert_eq!(url_title_input_w(w).left, 112);
+        }
     }
 }

@@ -32,11 +32,15 @@ pub const F_COUNT: usize = 6;
 
 /// Creates the ClearType UI fonts scaled to the monitor DPI factor.
 ///
+/// Sizes are logical pixels (em height at 100% DPI, scaled by `scale`), not typographic
+/// points. Smallest body/caption size is 11 logical px; `F_SUB` is 12, `F_NAME` 13,
+/// `F_INPUT` 15, `F_TITLE` 16. `F_ICON` is Segoe MDL2 Assets glyphs.
+///
 /// # Safety
 /// Caller must eventually release the returned GDI font handles via `destroy_fonts`.
 pub unsafe fn create_fonts(scale: f32) -> [isize; F_COUNT] {
-    let mk = |size_pt: i32, weight: i32, face: &str| -> isize {
-        let h = -((size_pt as f32 * scale).round() as i32);
+    let mk = |size_px: i32, weight: i32, face: &str| -> isize {
+        let h = -((size_px as f32 * scale).round() as i32);
         let wface = crate::win_shell::to_wide(face);
         CreateFontW(
             h,
@@ -60,8 +64,8 @@ pub unsafe fn create_fonts(scale: f32) -> [isize; F_COUNT] {
         mk(16, FW_SEMIBOLD as i32, ui), // F_TITLE
         mk(15, FW_NORMAL as i32, ui),   // F_INPUT
         mk(13, FW_MEDIUM as i32, ui),   // F_NAME
-        mk(11, FW_NORMAL as i32, ui),   // F_SUB
-        mk(10, FW_NORMAL as i32, ui),   // F_SMALL
+        mk(12, FW_NORMAL as i32, ui),   // F_SUB
+        mk(11, FW_NORMAL as i32, ui),   // F_SMALL
         mk(15, FW_NORMAL as i32, "Segoe MDL2 Assets"), // F_ICON
     ]
 }
@@ -326,6 +330,38 @@ pub(crate) unsafe fn draw_caret(
     fill_rect_gdi(dc, x_px, cy, x_px + cw, cy + ch, ctx.pal.accent);
 }
 
+/// Resolves `(fill, foreground, border)` for a button-like control.
+///
+/// States are mutually exclusive in priority order: disabled → primary → selected (active
+/// tab / chosen option, accent-filled) → neutral. Neutral controls sit on `panel_bg`, so
+/// their hover fill is `control_hover` and their outline is `btn_border` (the card `border`
+/// is too close to `panel_bg` to read as a control edge).
+fn button_colors(
+    pal: &Palette,
+    primary: bool,
+    active: bool,
+    enabled: bool,
+    hovered: bool,
+) -> (Rgb, Rgb, Option<Rgb>) {
+    if !enabled {
+        (pal.panel_bg, pal.faint, Some(pal.border))
+    } else if primary {
+        (
+            if hovered { pal.accent_hover } else { pal.accent },
+            pal.accent_text,
+            None,
+        )
+    } else if active {
+        (pal.accent, pal.accent_text, None)
+    } else {
+        (
+            if hovered { pal.control_hover } else { pal.panel_bg },
+            pal.text,
+            Some(pal.btn_border),
+        )
+    }
+}
+
 pub(crate) unsafe fn draw_button(
     dc: HDC,
     g: *mut GpGraphics,
@@ -335,22 +371,23 @@ pub(crate) unsafe fn draw_button(
     primary: bool,
     active: bool,
 ) {
-    let hovered = ctx.hovered(r);
-    let (bg, fg, border) = if primary {
-        (
-            if hovered { ctx.pal.accent_hover } else { ctx.pal.accent },
-            ctx.pal.accent_text,
-            None,
-        )
-    } else if active {
-        (ctx.pal.accent, ctx.pal.accent_text, None)
-    } else {
-        (
-            if hovered { ctx.pal.hover } else { ctx.pal.panel_bg },
-            ctx.pal.text,
-            Some(ctx.pal.border),
-        )
-    };
+    draw_button_ex(dc, g, ctx, r, label, primary, active, true);
+}
+
+/// Like `draw_button`, with an explicit `enabled` flag. A disabled control keeps the neutral
+/// fill, shows `faint` text for the label and never reacts to hover.
+pub(crate) unsafe fn draw_button_ex(
+    dc: HDC,
+    g: *mut GpGraphics,
+    ctx: &PaintCtx<'_>,
+    r: Rect,
+    label: &str,
+    primary: bool,
+    active: bool,
+    enabled: bool,
+) {
+    let hovered = enabled && ctx.hovered(r);
+    let (bg, fg, border) = button_colors(ctx.pal, primary, active, enabled, hovered);
     fill_round(g, ctx, r, RADIUS_ITEM, bg);
     if let Some(bc) = border {
         stroke_round(g, ctx, r, RADIUS_ITEM, bc, 1.0, false);
@@ -361,6 +398,33 @@ pub(crate) unsafe fn draw_button(
         fg,
         ctx.rect(r),
         label,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
+}
+
+/// Compact neutral button carrying a Segoe MDL2 Assets glyph (used by the grid-size
+/// stepper). `enabled = false` renders the disabled style (faint glyph, card outline, no
+/// hover feedback) and must mirror the hit-test boundary in `ui_state`.
+pub(crate) unsafe fn draw_glyph_button(
+    dc: HDC,
+    g: *mut GpGraphics,
+    ctx: &PaintCtx<'_>,
+    r: Rect,
+    glyph: &str,
+    enabled: bool,
+) {
+    let hovered = enabled && ctx.hovered(r);
+    let (bg, fg, border) = button_colors(ctx.pal, false, false, enabled, hovered);
+    fill_round(g, ctx, r, RADIUS_ITEM, bg);
+    if let Some(bc) = border {
+        stroke_round(g, ctx, r, RADIUS_ITEM, bc, 1.0, false);
+    }
+    draw_text(
+        dc,
+        ctx.fonts[F_ICON],
+        fg,
+        ctx.rect(r),
+        glyph,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
 }
@@ -424,7 +488,7 @@ pub(crate) unsafe fn draw_search_bar(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx
     if show_clear {
         let clear_r = ui_state::search_clear_btn_rect_for(win_w);
         if ctx.hovered(clear_r) {
-            fill_round(g, ctx, clear_r, RADIUS_ITEM, ctx.pal.hover);
+            fill_round(g, ctx, clear_r, RADIUS_ITEM, ctx.pal.control_hover);
         }
         draw_text(
             dc,
@@ -529,7 +593,7 @@ pub(crate) unsafe fn draw_footer(
     if show_gear {
         let gear_r = ui_state::gear_btn_rect_for_size(win_w, win_h);
         if ctx.hovered(gear_r) {
-            fill_round(g, ctx, gear_r, RADIUS_ITEM, ctx.pal.hover);
+            fill_round(g, ctx, gear_r, RADIUS_ITEM, ctx.pal.control_hover);
         }
         draw_text(
             dc,
@@ -566,8 +630,9 @@ pub(crate) unsafe fn draw_scrollbar(
     let max_scroll = (total_rows - visible_rows).max(1);
     let thumb_y = track_top
         + ((track_h - thumb_h) as f32 * scroll_row as f32 / max_scroll as f32).round() as i32;
-    let bar = Rect::new(right_x - 6, thumb_y, right_x - 2, thumb_y + thumb_h);
-    fill_round(g, ctx, bar, 2, ctx.pal.dashed);
+    // 6px-wide pill thumb in `scrollbar` (>= 3:1 against `bg`) so it stays visible on both themes.
+    let bar = Rect::new(right_x - 8, thumb_y, right_x - 2, thumb_y + thumb_h);
+    fill_round(g, ctx, bar, 3, ctx.pal.scrollbar);
 }
 
 pub(crate) unsafe fn draw_back_button(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {

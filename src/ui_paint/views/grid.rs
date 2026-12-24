@@ -11,7 +11,7 @@ use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
-    F_SUB, F_TITLE, centered_square_rect, draw_footer, draw_item_icon, draw_scrollbar,
+    F_ICON, F_SUB, centered_square_rect, draw_footer, draw_item_icon, draw_scrollbar,
     draw_search_bar, draw_text, fill_round, resolve_icon_src, stroke_round,
 };
 use crate::ui_state::{self, GRID_PAD, RADIUS_ITEM, Rect};
@@ -85,12 +85,14 @@ unsafe fn draw_add_tile(
     }
     stroke_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.dashed, 1.2, true);
     let plus_r = Rect::new(cell.left, cell.top + 10, cell.right, cell.top + 44);
+    // E710 = MDL2 "Add": a geometric plus (15px) that optically centers better than the
+    // YaHei "+" glyph, whose ink was only ~10x7px.
     draw_text(
         dc,
-        ctx.fonts[F_TITLE],
+        ctx.fonts[F_ICON],
         ctx.pal.dim,
         ctx.rect(plus_r),
-        "+",
+        "\u{E710}",
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
     let label_r = Rect::new(cell.left + 4, cell.top + 46, cell.right - 4, cell.bottom - 4);

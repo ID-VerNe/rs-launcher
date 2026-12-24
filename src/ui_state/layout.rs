@@ -73,9 +73,9 @@ pub const SUB_HEADER_H: i32 = 38;
 pub const BACK_BTN_RECT: Rect =
     Rect::new(OUTER_PAD, SUB_HEADER_Y + 2, OUTER_PAD + 76, SUB_HEADER_Y + SUB_HEADER_H - 2);
 
-// AddView tabs
+// AddView tabs (width fits the longest label 「添加文件/文件夹」 with ~10px side padding)
 pub const ADD_TAB_START_X: i32 = OUTER_PAD + 92;
-pub const ADD_TAB_W: i32 = 112;
+pub const ADD_TAB_W: i32 = 128;
 pub const ADD_TAB_H: i32 = 34;
 pub const ADD_TAB_GAP: i32 = 10;
 
@@ -85,9 +85,10 @@ pub const ADD_SW_ORIGIN_Y: i32 = 68;
 pub const ADD_SW_CELL_H: i32 = 88;
 pub const ADD_PORTABLE_BTN: Rect = Rect::new(OUTER_PAD, WIN_H - 54, OUTER_PAD + 244, WIN_H - 18);
 
-// AddView -> Url form
-pub const URL_TITLE_INPUT: Rect = Rect::new(112, 114, WIN_W - 60, 154);
-pub const URL_VALUE_INPUT: Rect = Rect::new(112, 182, WIN_W - 60, 222);
+// AddView -> Url form (right edge = win_w - 32, mirroring the 32px label column on the left)
+pub const URL_FORM_PAD_R: i32 = 32;
+pub const URL_TITLE_INPUT: Rect = Rect::new(112, 114, WIN_W - URL_FORM_PAD_R, 154);
+pub const URL_VALUE_INPUT: Rect = Rect::new(112, 182, WIN_W - URL_FORM_PAD_R, 222);
 pub const URL_SUBMIT_BTN: Rect = Rect::new(112, 268, 248, 308);
 
 // AddView -> Files picker buttons
@@ -250,11 +251,11 @@ pub const fn add_portable_btn_h(win_h: i32) -> Rect {
 }
 
 pub const fn url_title_input_w(win_w: i32) -> Rect {
-    Rect::new(112, 114, win_w - 60, 154)
+    Rect::new(112, 114, win_w - URL_FORM_PAD_R, 154)
 }
 
 pub const fn url_value_input_w(win_w: i32) -> Rect {
-    Rect::new(112, 182, win_w - 60, 222)
+    Rect::new(112, 182, win_w - URL_FORM_PAD_R, 222)
 }
 
 pub const fn add_tab_rect(tab: AddTab) -> Rect {

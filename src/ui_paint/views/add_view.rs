@@ -243,7 +243,7 @@ unsafe fn draw_files_tab(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     draw_button(dc, g, ctx, PICK_FOLDER_BTN, "选择文件夹", false, false);
 
     let (win_w, _) = ctx.state.window_size();
-    let hint_r = Rect::new(112, 206, win_w - 60, 260);
+    let hint_r = Rect::new(112, 206, win_w - ui_state::URL_FORM_PAD_R, 260);
     draw_text(
         dc,
         ctx.fonts[F_SUB],

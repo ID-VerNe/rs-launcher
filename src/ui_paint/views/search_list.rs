@@ -133,9 +133,9 @@ unsafe fn draw_empty_state(
             ctx,
             r,
             RADIUS_ITEM,
-            if hovered { ctx.pal.hover } else { ctx.pal.panel_bg },
+            if hovered { ctx.pal.control_hover } else { ctx.pal.panel_bg },
         );
-        stroke_round(g, ctx, r, RADIUS_ITEM, ctx.pal.border, 1.0, false);
+        stroke_round(g, ctx, r, RADIUS_ITEM, ctx.pal.btn_border, 1.0, false);
         draw_text(
             dc,
             ctx.fonts[F_SMALL],
@@ -203,9 +203,11 @@ unsafe fn draw_row(
     if is_sel {
         let (pin_r, reveal_r) = ui_state::list_quick_btn_rects_w(vr, win_w);
         let pinned = ctx.state.is_target_pinned(&r.target);
+        // E840 = tilted pushpin (clearer at 15px than the horizontal E718), E8B7 = folder
+        // (reads as "reveal in folder" next to the file badge; E838 looked like a copy icon).
         let buttons = [
-            (show_pin, pin_r, "\u{E718}", pinned),
-            (show_reveal, reveal_r, "\u{E838}", false),
+            (show_pin, pin_r, "\u{E840}", pinned),
+            (show_reveal, reveal_r, "\u{E8B7}", false),
         ];
         for (show, br, glyph, active) in buttons {
             if !show {
@@ -217,7 +219,7 @@ unsafe fn draw_row(
                     ctx,
                     br,
                     concentric_radius(RADIUS_ITEM, 2),
-                    if active { ctx.pal.accent } else { ctx.pal.hover },
+                    if active { ctx.pal.accent } else { ctx.pal.row_btn_hover },
                 );
             }
             draw_text(

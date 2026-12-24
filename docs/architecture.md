@@ -16,9 +16,9 @@
 | `everything_mgr` | `src/everything_mgr.rs` | Everything 可执行文件发现、静默生成 `Everything.ini`（`run_as_admin=1`、`ipc=1`、`check_for_updates_on_startup=0`）、`is_process_elevated()` 判断、可选 `embed-everything` 特性解包，以及静默启动（随主进程提权，否则回退 `runas`）。 |
 | `icon_cache` | `src/icon_cache.rs` | 磁盘持久化的 32 位 BGRA（`IC32`）图标缓存，位于 `%LOCALAPPDATA%\rs-launcher\icon_cache\`；跳过 alpha 全零的旧式遮罩图标以避免白框渲染。 |
 | `favicon` | `src/favicon.rs` | 内置 64×64 PNG favicon（Google/Google AI、百度、百度翻译、GitHub，来自 `assets/favicons/`），GDI+ 流解码为 `HICON`，以及对自定义域名经系统 `curl.exe` 的异步抓取。 |
-| `theme` | `src/theme.rs` | 配色系统 `Palette`（`LIGHT`、`DARK`）、`to_colorref` / `to_argb` 转换、`resolve(ThemeMode)` 及读取 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme` 的系统主题检测。 |
+| `theme` | `src/theme.rs` | 配色系统 `Palette`（`LIGHT`、`DARK`），按表面语义区分 `hover` / `control_hover` / `row_btn_hover` 与 `border` / `btn_border` / `field_border` / `dashed` / `scrollbar`（见 §7.1），`to_colorref` / `to_argb` 转换、`resolve(ThemeMode)` 及读取 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme` 的系统主题检测。 |
 | `ui_state` | `src/ui_state/`（`mod.rs`、`layout.rs`、`types.rs`、`grid.rs`、`input.rs`、`text_edit.rs`、`presentation.rs`） | 无 Win32 窗口依赖的状态机与几何模块：`layout.rs` 集中维护圆角常量（`WIN_RADIUS = 14`、`RADIUS_PANEL = 10`、`RADIUS_ITEM = 8`、`RADIUS_BADGE = 6`、`concentric_radius`）与矩形计算（含搜索框清除按钮 `search_clear_btn_rect_for`、最近搜索 chip `recent_chip_rect`、`RECENT_MAX = 4`），窗口尺寸由 `grid_cols × grid_rows` 推导（`window_size()`），可见行数由 `list_visible_rows()` / `add_sw_visible_rows()` 决定；另含命中测试、滚动/分页、键盘导航、文本编辑与 URL 输入就地校验。`presentation.rs` 以纯函数承载 SearchList 的全部面向用户文案：结果副标题 `result_subtitle()`（虚拟项描述回车动作而非泄露 `calc:`/`cmd:`/`ms-settings:` 内部协议）、空态 `search_empty_copy()`、随选中行/悬停/`?` 模式变化的页脚提示 `search_list_footer_hint()`，以及快捷按钮与动作面板可用性判定 `result_can_pin()` / `result_can_reveal()` / `result_supports_action_panel()`（虚拟项与 URL 行不提供文件类操作）。`UiState::recent_searches` 由宿主在启动与每次 `show_window_at_grid` 时从 `db.recent_searches(RECENT_MAX)` 回填，在空态渲染为可点击回填的最近搜索 chip（`recent_chips_visible()` / `apply_query()`）。 |
-| `ui_paint` | `src/ui_paint/`（`mod.rs`、`primitives.rs`、`views/{grid,search_list,action_panel,add_view,settings}.rs`） | 纯 `windows-sys` GDI/GDI+ 双缓冲渲染器：`primitives.rs` 提供 `create_fonts`/`destroy_fonts`（DPI 缩放 ClearType 字体）、`DrawIconEx` 图标绘制、圆角矩形/虚线格/徽章绘制，`views/` 渲染全部 5 个视图（网格、搜索结果列表、动作面板、添加视图、设置）。 |
+| `ui_paint` | `src/ui_paint/`（`mod.rs`、`primitives.rs`、`views/{grid,search_list,action_panel,add_view,settings}.rs`） | 纯 `windows-sys` GDI/GDI+ 双缓冲渲染器：`primitives.rs` 提供 `create_fonts`/`destroy_fonts`（逻辑像素字号、DPI 缩放 ClearType 字体）、`button_colors` 统一按钮状态解析、`draw_button` / `draw_button_ex` / `draw_glyph_button`、`DrawIconEx` 图标绘制、圆角矩形/虚线格/徽章绘制与 6px 滚动条，`views/` 渲染全部 5 个视图（网格、搜索结果列表、动作面板、添加视图、设置）。 |
 | `app` | `src/app/`（`mod.rs`、`commands.rs`、`hotkey.rs`、`tray_menu.rs`、`win_util.rs`） | 宿主逻辑：`commands.rs` 处理 `UiCommand`（含更新动作 `UpdateAction` / `UpdateSettings` 与启动时更新检查），`hotkey.rs` 全局热键与双击 `Ctrl`，`tray_menu.rs` 系统托盘菜单，`win_util.rs` Win32 辅助。 |
 | `main` | `src/main.rs` | `#![windows_subsystem = "windows"]` 宿主进程：单实例（`CreateMutexW` + `FindWindowW` 找到旧窗口后 `PostMessageW(WM_SHOW_EXISTING)` 唤起）、无边框圆角弹窗、DPI 计算、系统托盘、拖放、消息分发循环。 |
 
@@ -148,13 +148,35 @@ PRAGMA foreign_keys = ON;
 
 该设计减少了系统级副作用和卸载残留风险；代价是主程序自身需要管理员权限运行，且在未安装或未运行 Everything 的机器上，搜索范围限于用户固定的快捷方式及开始菜单/桌面目录中的常见启动项，不包含全盘任意文件。
 
-## 7. UI 几何与圆角规范
+## 7. UI 几何、圆角与配色规范
 
-`src/ui_state/layout.rs` 集中维护逻辑像素常量，窗口尺寸由 `UiState::window_size()` 从 `grid_cols × grid_rows` 推导，`src/ui_paint/` 按监视器 DPI 缩放绘制，避免硬编码分散数值：
+`src/ui_state/layout.rs` 集中维护逻辑像素常量，窗口尺寸由 `UiState::window_size()` 从 `grid_cols × grid_rows` 推导（`Settings` / `ActionPanel` / `AddView` 以 `(WIN_W, WIN_H)` 为最小尺寸），`src/ui_paint/` 按监视器 DPI 缩放绘制，避免硬编码分散数值：
 
 - `WIN_RADIUS = 14`：外框圆角
 - `RADIUS_PANEL = 10`：顶部搜索框与二级面板圆角（`SEARCH_RADIUS` 复用此常量）
 - `RADIUS_ITEM = 8`：网格选中格、虚线添加格、列表选中行与按钮圆角
 - `RADIUS_BADGE = 6`：小徽章与快捷按钮圆角（含 `calc:` / `cmd:` / `ms-settings:` 专用 Segoe MDL2 Assets 徽章）
 - `concentric_radius(outer, pad)`：按 `max(outer - pad, 4)` 计算同心内圆角
+- `ADD_TAB_W = 128`：添加视图 3 个标签页的宽度，给最长标签「添加文件/文件夹」留出约 16px 两侧内边距；URL 表单右边距 `URL_FORM_PAD_R = 32`，与左侧 32px 标签列镜像对齐；设置页标题与 `ADD_TAB_START_X = 108` 共线
+- 字号（`primitives::create_fonts`）以逻辑像素计、由 DPI 缩放：`F_SMALL 11`、`F_SUB 12`、`F_NAME 13`、`F_INPUT 15`、`F_ICON 15`（Segoe MDL2 Assets）、`F_TITLE 16`；正文/说明文字不小于 11 逻辑像素
+- 图标字形统一用 Segoe MDL2 Assets：齿轮 `E713`、清除 `E711`、搜索 `E721`；设置页步进器 `E738`（减）/ `E710`（加）通过 `draw_glyph_button` 以 `F_ICON` 居中绘制，到达网格上下界时切到禁用态（`faint` 字形 + 卡片描边、不响应悬停，命中测试返回 `None` 不再发出 `UpdateSettings`）；网格 `+ 添加` 格同样使用 `E710`；搜索列表快捷按钮固定用 `E840`（图钉）、定位用 `E8B7`（文件夹）
+- 滚动条：位于 `win_w - 12 .. win_w - 6`，宽 6px、圆角 3px 的滑块，颜色 `pal.scrollbar`
 - 文本垂直居中统一采用 `DT_VCENTER | DT_SINGLELINE`；浅色/深色对比度及状态反馈（加载态、空结果、URL 校验错误、Everything 在线/离线状态、更新状态行）由 `ui_state` 状态字段驱动。
+
+### 7.1 配色语义与无障碍对比度（`src/theme.rs`）
+
+调色板按用途区分悬停/描边强度，单元测试 `light_and_dark_meet_wcag_aa_contrast` 以数值锁定：
+
+| token | 用途 | 约束 |
+| --- | --- | --- |
+| `hover` | 直接位于 `bg` 上的大目标悬停（网格格、动作面板行、添加格、返回按钮、拖拽源） | 对 `bg` ≥ 1.12:1 |
+| `control_hover` | 位于 `panel_bg` / `input_bg` 上的紧凑控件悬停（中性按钮、标签页、最近搜索 chip、清除按钮、齿轮） | 对 `panel_bg` ≥ 1.15:1、对 `input_bg` ≥ 1.05:1 |
+| `row_btn_hover` | 选中列表行（`list_sel`）上的快捷按钮悬停 | 对 `list_sel` ≥ 1.15:1 |
+| `btn_border` | 中性按钮 / 标签页 / chip 描边 | 对 `panel_bg` ≥ 1.85:1、对 `control_hover` ≥ 1.55:1 |
+| `field_border` | 输入框描边 | 对 `field_bg` ≥ 2.3:1 |
+| `dashed` | `+ 添加` 格虚线、拖拽占位 | 对 `bg` ≥ 3:1；对 `hover` ≥ 2.5:1、对 `panel_bg` ≥ 2.8:1 |
+| `scrollbar` | 滚动条滑块 | 对 `bg` ≥ 3:1 |
+| `icon_muted` | 选中行快捷按钮图标 | 对 `list_sel` / `row_btn_hover` / `hover` ≥ 3:1 |
+| 文本 token（`text` / `dim` / `faint` / `danger`） | `bg` / `panel_bg` / `list_sel` / `hover` / `control_hover` / `row_btn_hover` / `field_bg` / `input_bg` | WCAG AA ≥ 4.5:1 |
+
+按钮状态由 `primitives::button_colors(pal, primary, active, enabled, hovered)` 按 **disabled → primary → active（强调色填充的选中态）→ neutral** 的互斥优先级解析：禁用态只保留中性填充 + `faint` 文案 + `border` 描边，绝不使用强调色填充，避免把「不可用」误画成「已选中」。

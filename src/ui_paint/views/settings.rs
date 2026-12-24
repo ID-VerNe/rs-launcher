@@ -10,15 +10,19 @@ use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 use crate::model::{HotkeyMode, ThemeMode};
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
-    F_NAME, F_SMALL, F_TITLE, draw_back_button, draw_button, draw_footer, draw_text, fill_circle,
-    fill_round, stroke_round,
+    F_NAME, F_SMALL, F_TITLE, draw_back_button, draw_button, draw_footer, draw_glyph_button,
+    draw_text, fill_circle, fill_round, stroke_round,
 };
 use crate::ui_state::{self, RADIUS_ITEM, RADIUS_PANEL, Rect};
+
+/// Segoe MDL2 Assets: `Remove` (minus) and `Add` (plus) used by the grid-size stepper.
+const GLYPH_MINUS: &str = "\u{E738}";
+const GLYPH_PLUS: &str = "\u{E710}";
 
 pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     draw_back_button(dc, g, ctx);
     let title_r = Rect::new(
-        104,
+        ui_state::ADD_TAB_START_X,
         ui_state::SUB_HEADER_Y,
         300,
         ui_state::SUB_HEADER_Y + ui_state::SUB_HEADER_H,
@@ -99,9 +103,9 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         let (minus_r, val_r, plus_r) = ui_state::settings_grid_stepper_rects_w(is_rows, win_w);
         let lbl_r = Rect::new(minus_r.left - 24, minus_r.top, minus_r.left - 4, minus_r.bottom);
         draw_text(dc, ctx.fonts[F_SMALL], ctx.pal.dim, ctx.rect(lbl_r), label, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        draw_button(dc, g, ctx, minus_r, "-", false, value <= min_v);
+        draw_glyph_button(dc, g, ctx, minus_r, GLYPH_MINUS, value > min_v);
         draw_text(dc, ctx.fonts[F_NAME], ctx.pal.text, ctx.rect(val_r), &value.to_string(), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        draw_button(dc, g, ctx, plus_r, "+", false, value >= max_v);
+        draw_glyph_button(dc, g, ctx, plus_r, GLYPH_PLUS, value < max_v);
     };
     draw_stepper(false, "列", ctx.state.grid_cols(), crate::model::MIN_GRID_COLS, crate::model::MAX_GRID_COLS);
     draw_stepper(true, "行", ctx.state.grid_rows(), crate::model::MIN_GRID_ROWS, crate::model::MAX_GRID_ROWS);
