@@ -12,6 +12,7 @@ AppVersion={#AppVersion}
 DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 PrivilegesRequired=lowest
+CloseApplications=yes
 OutputDir=..\dist
 OutputBaseFilename=rs-launcher-setup-{#AppVersion}
 Compression=lzma2/max
@@ -36,3 +37,21 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "启动 {#AppName}"; Flags: nowait postinstall skipifsilent shellexec
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Result := '';
+  Exec(
+    ExpandConstant('{sys}\taskkill.exe'),
+    '/F /IM {#AppExeName}',
+    '',
+    SW_HIDE,
+    ewWaitUntilTerminated,
+    ResultCode
+  );
+  // Wait briefly for the OS to release the single-instance mutex and executable lock.
+  Sleep(300);
+end;
