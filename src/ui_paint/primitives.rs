@@ -466,12 +466,18 @@ pub(crate) unsafe fn draw_footer(
         div_y + 1,
         ctx.pal.divider,
     );
-    let hint_r = Rect::new(
-        ui_state::OUTER_PAD,
-        content_bottom + 2,
-        win_w - 56,
-        win_h - 2,
-    );
+    // Persistent 「新版本」 chip on the grid footer while an update awaits action, so the
+    // update stays visible between toasts. SearchList/Settings footers stay chip-free.
+    let chip = if show_gear && ctx.state.view == ViewMode::Grid && ctx.state.update_pending() {
+        Some(ui_state::update_chip_rect_for_size(win_w, win_h))
+    } else {
+        None
+    };
+    let hint_right = match chip {
+        Some(c) => c.left - 8,
+        None => win_w - 56,
+    };
+    let hint_r = Rect::new(ui_state::OUTER_PAD, content_bottom + 2, hint_right, win_h - 2);
     draw_text(
         dc,
         ctx.fonts[F_SMALL],
@@ -494,6 +500,10 @@ pub(crate) unsafe fn draw_footer(
             "\u{E713}",
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
+    }
+
+    if let Some(c) = chip {
+        draw_button(dc, g, ctx, c, "新版本", true, false);
     }
 }
 
@@ -540,7 +550,10 @@ pub(crate) unsafe fn draw_back_button(dc: HDC, g: *mut GpGraphics, ctx: &PaintCt
 
 pub(crate) unsafe fn draw_toast(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>, msg: &str) {
     let (win_w, win_h) = ctx.state.window_size();
-    let w = (text_width(dc, ctx.fonts[F_SMALL], msg) as f32 / ctx.scale).ceil() as i32 + 28;
+    let raw_w = (text_width(dc, ctx.fonts[F_SMALL], msg) as f32 / ctx.scale).ceil() as i32 + 28;
+    // Clamp so long messages (e.g. updater errors) stay inside the window; the text then
+    // ellipsizes instead of being clipped off-screen.
+    let w = raw_w.clamp(0, win_w - 24);
     let r = Rect::new(
         (win_w - w) / 2,
         win_h - 46,
@@ -554,6 +567,6 @@ pub(crate) unsafe fn draw_toast(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>,
         ctx.pal.bg,
         ctx.rect(r),
         msg,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 }

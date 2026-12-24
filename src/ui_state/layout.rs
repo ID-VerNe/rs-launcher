@@ -93,6 +93,13 @@ pub const SETTINGS_ROW_GAP: i32 = 6;
 // Footer gear button (default bottom-right)
 pub const GEAR_BTN_RECT: Rect = Rect::new(WIN_W - 44, WIN_H - 35, WIN_W - 12, WIN_H - 3);
 
+// 「新版本」 chip in the grid footer, left of the gear button. Shown only while an update
+// awaits user action (see `UiState::update_pending`), so a pending update is persistently
+// visible instead of only during the transient toast.
+pub const UPDATE_CHIP_W: i32 = 76;
+pub const UPDATE_CHIP_H: i32 = 22;
+pub const UPDATE_CHIP_GAP: i32 = 8;
+
 // ── Dynamic grid window size helpers ─────────────────────────────────────────────────────────────
 
 pub const fn grid_win_w(cols: usize) -> i32 {
@@ -105,6 +112,13 @@ pub const fn grid_win_h(rows: usize) -> i32 {
 
 pub const fn gear_btn_rect_for_size(win_w: i32, win_h: i32) -> Rect {
     Rect::new(win_w - 44, win_h - 35, win_w - 12, win_h - 3)
+}
+
+pub const fn update_chip_rect_for_size(win_w: i32, win_h: i32) -> Rect {
+    let gear = gear_btn_rect_for_size(win_w, win_h);
+    let right = gear.left - UPDATE_CHIP_GAP;
+    let top = gear.top + (gear.height() - UPDATE_CHIP_H) / 2;
+    Rect::new(right - UPDATE_CHIP_W, top, right, top + UPDATE_CHIP_H)
 }
 
 // ── Geometry primitive ───────────────────────────────────────────────────────────────────────────

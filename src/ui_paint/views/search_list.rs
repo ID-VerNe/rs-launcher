@@ -25,7 +25,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             ctx.fonts[F_NAME],
             ctx.pal.dim,
             ctx.rect(empty_r),
-            "无匹配结果，可按 ? 用 Google AI 搜索",
+            "无匹配的本地结果，请换个关键词试试",
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
         draw_footer(dc, g, ctx, "Esc 返回", true);

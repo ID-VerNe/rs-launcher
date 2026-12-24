@@ -212,6 +212,23 @@ impl UiState {
         self.view = ViewMode::Settings;
     }
 
+    /// True when the updater has news awaiting a user action: an update is available for
+    /// download, or a verified installer is ready to install. Drives the persistent 「新版本」
+    /// chip on the Grid footer so a pending update stays visible between toasts and across
+    /// window hide/show cycles.
+    pub fn update_pending(&self) -> bool {
+        matches!(
+            self.update_status,
+            crate::updater::UpdateStatus::Available(_) | crate::updater::UpdateStatus::Ready { .. }
+        )
+    }
+
+    /// Grid footer chip rect. Meaningful only when `update_pending()` is true.
+    pub fn update_chip_rect(&self) -> Rect {
+        let (win_w, win_h) = self.window_size();
+        update_chip_rect_for_size(win_w, win_h)
+    }
+
     pub fn open_action_panel_for(&mut self, target: SearchResult) -> UiCommand {
         self.prev_view_before_action = if self.view == ViewMode::ActionPanel {
             self.prev_view_before_action
@@ -288,6 +305,56 @@ mod tests {
             score: 100,
             use_count: 0,
         }
+    }
+
+    fn mk_update_info(version: &str) -> crate::updater::UpdateInfo {
+        crate::updater::UpdateInfo {
+            version: version.to_string(),
+            html_url: "https://github.com/x/y/releases/latest".to_string(),
+            installer_name: "rs-launcher-setup.exe".to_string(),
+            installer_url: "https://example.com/rs-launcher-setup.exe".to_string(),
+            installer_sha256: None,
+            notes: String::new(),
+        }
+    }
+
+    #[test]
+    fn update_chip_pends_only_on_available_or_ready_and_opens_settings() {
+        let mut s = UiState::default();
+        assert!(!s.update_pending());
+
+        s.update_status = crate::updater::UpdateStatus::Checking;
+        assert!(!s.update_pending());
+        s.update_status = crate::updater::UpdateStatus::UpToDate;
+        assert!(!s.update_pending());
+        s.update_status = crate::updater::UpdateStatus::Downloading(mk_update_info("9.9.9"));
+        assert!(!s.update_pending());
+        s.update_status = crate::updater::UpdateStatus::Failed("boom".into());
+        assert!(!s.update_pending());
+
+        s.update_status = crate::updater::UpdateStatus::Available(mk_update_info("9.9.9"));
+        assert!(s.update_pending());
+        let chip = s.update_chip_rect();
+        let (w, h) = s.window_size();
+        let gear = gear_btn_rect_for_size(w, h);
+        assert_eq!(chip.right, gear.left - UPDATE_CHIP_GAP);
+        assert!(chip.left >= OUTER_PAD);
+        assert!(chip.top >= h - FOOTER_H);
+        assert!(chip.bottom <= h);
+
+        s.handle_click(chip.left + 4, chip.top + 4);
+        assert_eq!(s.view, ViewMode::Settings);
+
+        s.update_status = crate::updater::UpdateStatus::Ready {
+            info: mk_update_info("9.9.9"),
+            installer_path: std::path::PathBuf::from(r"C:\updates\rs-launcher-setup.exe"),
+        };
+        assert!(s.update_pending());
+
+        // Without a pending update the same spot is inert and stays on the grid.
+        let mut s2 = UiState::default();
+        s2.handle_click(chip.left + 4, chip.top + 4);
+        assert_eq!(s2.view, ViewMode::Grid);
     }
 
     #[test]

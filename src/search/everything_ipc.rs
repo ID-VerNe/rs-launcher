@@ -585,6 +585,9 @@ mod tests {
 
     #[test]
     fn default_timeout_is_generous_for_large_indices() {
-        assert!(DEFAULT_EVERYTHING_TIMEOUT_MS >= 1500);
+        // Compile-time guard: large NTFS indices must not falsely time out, so lowering
+        // DEFAULT_EVERYTHING_TIMEOUT_MS below 1500 fails this const block at compile time.
+        // A runtime assert here would be constant-valued (clippy::assertions_on_constants).
+        const { assert!(DEFAULT_EVERYTHING_TIMEOUT_MS >= 1500) };
     }
 }

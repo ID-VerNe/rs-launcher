@@ -36,6 +36,10 @@ pub unsafe fn add_tray_icon(hwnd: HWND) {
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY;
     let hi = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null());
+    // MAKEINTRESOURCE(1): resource ID as pointer value; app.rc declares the icon as 1.
+    // std::ptr::dangling::<u16>() is 2, which would miss resource 1 and fall through
+    // to the IDI_APPLICATION fallback below.
+    #[allow(clippy::manual_dangling_ptr)]
     let custom = LoadIconW(hi, 1usize as *const u16);
     nid.hIcon = if !custom.is_null() {
         custom

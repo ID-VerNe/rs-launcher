@@ -170,6 +170,10 @@ impl UiState {
             self.open_settings();
             return UiCommand::None;
         }
+        if self.update_pending() && self.update_chip_rect().contains(x, y) {
+            self.open_settings();
+            return UiCommand::None;
+        }
         match self.hit_test_grid(x, y) {
             Some(GridHit::Shortcut(idx)) => {
                 self.grid_sel = idx;
@@ -186,6 +190,12 @@ impl UiState {
     }
 
     fn handle_click_list(&mut self, x: i32, y: i32) -> UiCommand {
+        // Footer gear opens Settings, mirroring handle_click_grid's gear hit test.
+        let (w, h) = self.window_size();
+        if gear_btn_rect_for_size(w, h).contains(x, y) {
+            self.open_settings();
+            return UiCommand::None;
+        }
         if let Some((idx, btn)) = self.hit_test_list_quick_btn(x, y) {
             let r = &self.results[idx];
             return match btn {
@@ -671,5 +681,45 @@ impl UiState {
             self.view = ViewMode::Grid;
         }
         UiCommand::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_notes_result() -> SearchResult {
+        SearchResult {
+            id: None,
+            name: "Notes".to_string(),
+            target: r"C:\Notes.txt".to_string(),
+            kind: ShortcutKind::File,
+            source: ResultSource::Everything,
+            score: 100,
+            use_count: 0,
+        }
+    }
+
+    #[test]
+    fn search_list_gear_click_opens_settings() {
+        let mut s = UiState::default();
+        s.view = ViewMode::SearchList;
+        s.results = vec![mk_notes_result()];
+        let (w, h) = s.window_size();
+        let gear = gear_btn_rect_for_size(w, h);
+        let cmd = s.handle_click(gear.left + 5, gear.top + 5);
+        assert_eq!(cmd, UiCommand::None);
+        assert_eq!(s.view, ViewMode::Settings);
+    }
+
+    #[test]
+    fn search_list_row_click_still_launches_with_gear_wired() {
+        let mut s = UiState::default();
+        s.view = ViewMode::SearchList;
+        s.results = vec![mk_notes_result()];
+        let row = list_row_rect_w(0, s.window_size().0);
+        let cmd = s.handle_click(row.left + 10, row.top + 10);
+        assert!(matches!(cmd, UiCommand::Launch { .. }));
+        assert_eq!(s.view, ViewMode::SearchList);
     }
 }

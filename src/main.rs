@@ -109,9 +109,15 @@ impl App {
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
+        self.show_toast_for(msg, 1800);
+    }
+
+    /// Toast with a custom lifetime. Updater news uses 3000 ms because its version strings
+    /// (yyyy.MMdd.HHmmss tags) are longer than the glanceable one-liners other toasts carry.
+    pub fn show_toast_for(&mut self, msg: impl Into<String>, ms: u32) {
         self.ui.status_toast = Some(msg.into());
         unsafe {
-            SetTimer(self.hwnd, TIMER_TOAST, 1800, None);
+            SetTimer(self.hwnd, TIMER_TOAST, ms, None);
         }
         self.invalidate();
     }
@@ -319,6 +325,11 @@ fn main() {
 
         let hi = GetModuleHandleW(null());
         let cls = cls_name;
+        // MAKEINTRESOURCE(1): LoadIconW reads small pointer values as resource IDs, and
+        // app.rc declares the app icon as resource 1. std::ptr::dangling::<u16>() is 2
+        // (alignment-based, verified), so clippy's suggestion would load resource 2,
+        // miss, and return NULL — silently dropping the custom icon.
+        #[allow(clippy::manual_dangling_ptr)]
         let app_icon = LoadIconW(hi, 1usize as *const u16);
         RegisterClassW(&WNDCLASSW {
             style: CS_DBLCLKS,
@@ -870,16 +881,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (status, manual) =
                 *Box::from_raw(lparam as *mut (launcher::updater::UpdateStatus, bool));
             App::with(|app| {
+                // Deliberate policy: automatic checks toast only actionable news
+                // (Available/Ready, per 「有更新就给一个显示」); manual checks also confirm
+                // UpToDate and surface errors. The persistent 「新版本」 grid footer chip
+                // (draw_footer, gated by UiState::update_pending) keeps a pending update
+                // visible even when this toast is missed or the window was hidden.
                 let toast = match &status {
-                    launcher::updater::UpdateStatus::Available(info) => {
-                        Some(format!("发现新版本 v{}，可在设置中更新", info.version))
-                    }
+                    launcher::updater::UpdateStatus::Available(info) => Some(format!(
+                        "发现新版本 v{}，可在设置中更新",
+                        info.version
+                    )),
                     launcher::updater::UpdateStatus::UpToDate if manual => {
                         Some("已是最新版本".to_string())
                     }
-                    launcher::updater::UpdateStatus::Ready { info, .. } => {
-                        Some(format!("v{} 已下载校验，点击重启安装", info.version))
-                    }
+                    launcher::updater::UpdateStatus::Ready { info, .. } => Some(format!(
+                        "v{} 已下载校验，可在设置中重启安装",
+                        info.version
+                    )),
                     launcher::updater::UpdateStatus::Failed(msg) if manual => {
                         Some(format!("更新失败：{msg}"))
                     }
@@ -887,7 +905,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 };
                 app.ui.update_status = status;
                 if let Some(msg) = toast {
-                    app.show_toast(msg);
+                    app.show_toast_for(msg, 3000);
                 } else {
                     app.invalidate();
                 }

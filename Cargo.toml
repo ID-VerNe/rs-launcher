@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 [features]
 default = []
 # When enabled, embeds vendor/everything/{Everything.exe,License.txt} into launcher.exe and
-# extracts them into %APPDATA%\rs-launcher\everything on first run.
+# extracts them into %LOCALAPPDATA%\rs-launcher\everything on first run.
 embed-everything = []
 
 [dependencies]
@@ -69,7 +69,6 @@ tabs_in_doc_comments = "allow"
 doc_lazy_continuation = "allow"
 unnecessary_fold = "allow"
 filter_map_bool_then = "allow"
-chunks_exact_to_as_chunks = "allow"
 manual_checked_ops = "allow"
 if_same_then_else = "allow"
 vec_box = "allow"
