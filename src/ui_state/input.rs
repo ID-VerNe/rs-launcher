@@ -5,10 +5,13 @@ use crate::model::{HotkeyMode, ResultSource, SearchResult, ShortcutKind, ThemeMo
 use super::layout::{
     BACK_BTN_RECT, PICK_FILE_BTN, PICK_FOLDER_BTN, URL_SUBMIT_BTN, action_row_rect,
     add_portable_btn_h, add_sw_cell_rect, add_tab_rect, gear_btn_rect_for_size,
-    list_quick_btn_rects_w, list_row_rect_w, settings_admin_btn_rect_w,
-    settings_autostart_toggle_rect_w,
+    list_quick_btn_rects_w, list_row_rect_w, recent_chip_rect, search_bar_rect,
+    settings_admin_btn_rect_w, settings_autostart_toggle_rect_w,
     settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_theme_btn_rect_w,
     settings_update_btn_rect_w, url_title_input_w, url_value_input_w,
+};
+use super::presentation::{
+    result_can_pin, result_can_reveal, result_supports_action_panel,
 };
 use super::types::{
     ActionItem, AddTab, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand, UrlField, ViewMode,
@@ -42,10 +45,11 @@ impl UiState {
         }
         let (win_w, _) = self.window_size();
         let vr = self.list_sel - self.list_scroll;
+        let r = &self.results[self.list_sel];
         let (pin, reveal) = list_quick_btn_rects_w(vr, win_w);
-        if pin.contains(x, y) {
+        if pin.contains(x, y) && result_can_pin(r) {
             Some((self.list_sel, ListQuickBtn::Pin))
-        } else if reveal.contains(x, y) {
+        } else if reveal.contains(x, y) && result_can_reveal(r) {
             Some((self.list_sel, ListQuickBtn::Reveal))
         } else {
             None
@@ -187,6 +191,13 @@ impl UiState {
             self.open_settings();
             return UiCommand::None;
         }
+        // Clicking the (empty) search bar opens the search view with an empty query, which
+        // shows a short trigger cheatsheet plus clickable recent searches.
+        if search_bar_rect().contains(x, y) {
+            self.view = ViewMode::SearchList;
+            self.hover_pos = None;
+            return UiCommand::None;
+        }
         match self.hit_test_grid(x, y) {
             Some(GridHit::Shortcut(idx)) => {
                 self.grid_sel = idx;
@@ -208,6 +219,19 @@ impl UiState {
         if gear_btn_rect_for_size(w, h).contains(x, y) {
             self.open_settings();
             return UiCommand::None;
+        }
+        if !self.query.is_empty() && self.search_clear_btn_rect().contains(x, y) {
+            return self.clear_search_to_grid();
+        }
+        if self.recent_chips_visible() {
+            // `recent_chips_visible` implies `results.is_empty()`; clicking a chip reruns it.
+            let n = self.visible_recent_count();
+            for i in 0..n {
+                if recent_chip_rect(i, n, w).contains(x, y) {
+                    let q = self.recent_searches[i].clone();
+                    return self.apply_query(q);
+                }
+            }
         }
         if let Some((idx, btn)) = self.hit_test_list_quick_btn(x, y) {
             let r = &self.results[idx];
@@ -495,6 +519,11 @@ impl UiState {
                 }
             }
             Key::Char(c) if !c.is_control() => {
+                // Leading whitespace on an empty grid is ignored instead of opening SearchList
+                // with a blank query (which would otherwise look like a "no results" state).
+                if c.is_whitespace() && self.query.is_empty() {
+                    return UiCommand::None;
+                }
                 let mut buf = [0u8; 4];
                 self.query_edit.insert_str(&mut self.query, c.encode_utf8(&mut buf), 120);
                 self.view = ViewMode::SearchList;
@@ -508,15 +537,7 @@ impl UiState {
 
     fn handle_key_list(&mut self, key: Key) -> UiCommand {
         match key {
-            Key::Escape => {
-                self.query.clear();
-                self.query_edit = super::TextEdit::new();
-                self.results.clear();
-                self.list_sel = 0;
-                self.list_scroll = 0;
-                self.view = ViewMode::Grid;
-                UiCommand::QueryChanged(String::new())
-            }
+            Key::Escape => self.clear_search_to_grid(),
             Key::Up => {
                 if self.list_sel > 0 {
                     self.list_sel -= 1;
@@ -548,9 +569,15 @@ impl UiState {
                     shortcut_id: r.id,
                 }
             }),
-            Key::Right | Key::Tab => {
+            // Tab is the only ActionPanel trigger; → stays a plain caret key (see `on_key_down`).
+            // Virtual rows (calc/cmd/settings/URL) have no meaningful file actions, so Tab is inert.
+            Key::Tab => {
                 if let Some(r) = self.results.get(self.list_sel).cloned() {
-                    self.open_action_panel_for(r)
+                    if result_supports_action_panel(&r) {
+                        self.open_action_panel_for(r)
+                    } else {
+                        UiCommand::None
+                    }
                 } else {
                     UiCommand::None
                 }

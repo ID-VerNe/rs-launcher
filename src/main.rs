@@ -360,6 +360,7 @@ fn main() {
         if let Ok(list) = db.list_shortcuts() {
             ui.set_shortcuts(list);
         }
+        ui.set_recent_searches(db.recent_searches(ui_state::RECENT_MAX).unwrap_or_default());
 
         let hi = GetModuleHandleW(null());
         let cls = cls_name;
@@ -482,6 +483,11 @@ pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
         app.ui.reset_for_show();
         app.ui.everything_running = search::is_everything_running();
         app.reload_shortcuts();
+        app.ui.set_recent_searches(
+            app.db
+                .recent_searches(ui_state::RECENT_MAX)
+                .unwrap_or_default(),
+        );
         app.ensure_visible_icons();
         app.visible = true;
         app.shown_at = Some(Instant::now());
@@ -687,7 +693,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
     // In SearchList:
     // - VK_LEFT always edits the caret / selection.
     // - VK_RIGHT edits when Shift is held OR caret is before the end of the query;
-    //   at the end without Shift it falls through to open ActionPanel.
+    //   at the end without Shift it is a no-op (Tab is the only ActionPanel trigger).
     // - Shift+Home/End extend selection; bare Home/End fall through to jump list start/end.
     if matches!(vk, VK_LEFT | VK_RIGHT | VK_HOME | VK_END)
         && App::with(|app| match app.ui.view {
@@ -755,15 +761,20 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
         _ => return,
     };
     if ctrl && vk == VK_RETURN {
-        if let Some(target) = App::with(|app| {
-            if app.ui.view != ViewMode::SearchList {
-                return None;
+        // Ctrl+Enter reveals the selected result in Explorer. Only real filesystem targets can be
+        // revealed; for virtual/URL rows the shortcut is swallowed instead of launching.
+        if App::with(|app| app.ui.view == ViewMode::SearchList).unwrap_or(false) {
+            let target = App::with(|app| {
+                app.ui
+                    .results
+                    .get(app.ui.list_sel)
+                    .filter(|r| ui_state::result_can_reveal(r))
+                    .map(|r| r.target.clone())
+            })
+            .flatten();
+            if let Some(target) = target {
+                app::commands::spawn_reveal_target(hwnd, target);
             }
-            app.ui.results.get(app.ui.list_sel).map(|r| r.target.clone())
-        })
-        .flatten()
-        {
-            app::commands::spawn_reveal_target(hwnd, target);
             return;
         }
     }

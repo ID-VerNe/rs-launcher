@@ -6,44 +6,49 @@
 //! - `?gh <query>` / `？gh <query>` -> GitHub
 //! - `?fy <query>` / `？fy <query>` -> Baidu Translate (en2zh)
 //! - `? <query>` / `？ <query>`     -> Google AI Search (`udm=50`, default!)
+//!
+//! Keyword prefixes (`gg`/`bd`/`gh`/`fy`) must be followed by whitespace or end of input, so
+//! words such as `?ghost` fall through to the default Google AI search instead of being
+//! misread as `?gh ost`.
 
 use crate::model::{ResultSource, SearchResult, ShortcutKind};
 
 struct WebEngine {
-    prefixes: &'static [&'static str],
+    /// Keyword between the `?` trigger and the query; `""` is the default engine that accepts
+    /// any remainder. Longer keywords are listed first.
+    keyword: &'static str,
     url_base: &'static str,
     home_url: &'static str,
     label: &'static str,
 }
 
-/// Ordered longest-prefix-first so `?gg`/`?bd`/`?gh`/`?fy` always match before `?`.
 const WEB_ENGINES: &[WebEngine] = &[
     WebEngine {
-        prefixes: &["?gg ", "？gg ", "?gg", "？gg"],
+        keyword: "gg",
         url_base: "https://www.google.com/search?q=",
         home_url: "https://www.google.com/",
         label: "Google",
     },
     WebEngine {
-        prefixes: &["?bd ", "？bd ", "?bd", "？bd"],
+        keyword: "bd",
         url_base: "https://www.baidu.com/s?wd=",
         home_url: "https://www.baidu.com/",
         label: "百度",
     },
     WebEngine {
-        prefixes: &["?gh ", "？gh ", "?gh", "？gh"],
+        keyword: "gh",
         url_base: "https://github.com/search?q=",
         home_url: "https://github.com/",
         label: "GitHub",
     },
     WebEngine {
-        prefixes: &["?fy ", "？fy ", "?fy", "？fy"],
+        keyword: "fy",
         url_base: "https://fanyi.baidu.com/mtpe-individual/transText?lang=en2zh&query=",
         home_url: "https://fanyi.baidu.com/",
         label: "翻译",
     },
     WebEngine {
-        prefixes: &["? ", "？ ", "?", "？"],
+        keyword: "",
         url_base: "https://www.google.com/search?udm=50&q=",
         home_url: "https://www.google.com/search?udm=50",
         label: "Google AI",
@@ -83,21 +88,33 @@ fn hex_upper(n: u8) -> char {
 /// Parses a quick online search command (if `input` starts with `?` / `？`).
 pub fn parse_web_search(input: &str) -> Option<WebSearchHit> {
     let trimmed = input.trim_start();
+    // Everything after the `?` / `？` trigger; `None` when the trigger itself is absent.
+    let after_trigger = trimmed
+        .strip_prefix('?')
+        .or_else(|| trimmed.strip_prefix('？'))?;
     for engine in WEB_ENGINES {
-        for &prefix in engine.prefixes {
-            if let Some(rest) = trimmed.strip_prefix(prefix) {
-                let q = rest.trim();
-                let url = if q.is_empty() {
-                    engine.home_url.to_string()
-                } else {
-                    format!("{}{}", engine.url_base, encode_query_component(q))
-                };
-                return Some(WebSearchHit {
-                    label: engine.label,
-                    query: q.to_string(),
-                    url,
-                });
+        let rest = if engine.keyword.is_empty() {
+            Some(after_trigger)
+        } else {
+            match after_trigger.strip_prefix(engine.keyword) {
+                // A keyword engine only matches when the keyword stands alone (`?gh` -> home)
+                // or is separated from the query by whitespace (`?gh rusqlite`).
+                Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => Some(rest),
+                _ => None,
             }
+        };
+        if let Some(rest) = rest {
+            let q = rest.trim();
+            let url = if q.is_empty() {
+                engine.home_url.to_string()
+            } else {
+                format!("{}{}", engine.url_base, encode_query_component(q))
+            };
+            return Some(WebSearchHit {
+                label: engine.label,
+                query: q.to_string(),
+                url,
+            });
         }
     }
     None
@@ -191,7 +208,14 @@ pub fn parse_direct_url(input: &str) -> Option<WebSearchHit> {
 /// Converts a `WebSearchHit` into a top-ranked `SearchResult` row.
 pub fn to_search_result(hit: WebSearchHit) -> SearchResult {
     let name = if hit.label == "打开网址" {
-        format!("打开网址：{}", hit.url)
+        // Drop the scheme so the title reads like a human address ("打开网址：github.com").
+        let shown = hit
+            .url
+            .strip_prefix("https://")
+            .or_else(|| hit.url.strip_prefix("http://"))
+            .unwrap_or(&hit.url)
+            .trim_end_matches('/');
+        format!("打开网址：{shown}")
     } else if hit.query.is_empty() {
         format!("{} 搜索：输入关键词后回车", hit.label)
     } else {
@@ -253,6 +277,55 @@ mod tests {
         assert_eq!(empty.label, "Google AI");
         assert_eq!(empty.query, "");
         assert_eq!(empty.url, "https://www.google.com/search?udm=50");
+        let empty_full = parse_web_search("？").unwrap();
+        assert_eq!(empty_full.label, "Google AI");
+        assert_eq!(empty_full.query, "");
+    }
+
+    #[test]
+    fn keyword_prefixes_need_whitespace_or_end_of_query() {
+        // Standalone keyword -> engine home page hint.
+        let gh_home = parse_web_search("?gh").unwrap();
+        assert_eq!(gh_home.label, "GitHub");
+        assert_eq!(gh_home.query, "");
+        assert_eq!(gh_home.url, "https://github.com/");
+        let bd_home = parse_web_search("？bd").unwrap();
+        assert_eq!(bd_home.label, "百度");
+        assert_eq!(bd_home.url, "https://www.baidu.com/");
+        let fy_home = parse_web_search("?fy").unwrap();
+        assert_eq!(fy_home.label, "翻译");
+        assert_eq!(fy_home.url, "https://fanyi.baidu.com/");
+
+        // Words that merely start with a keyword must fall through to the default engine
+        // instead of being sliced into e.g. `?gh` + "ost".
+        for (input, query) in [
+            ("?ghost", "ghost"),
+            ("?gh-pages", "gh-pages"),
+            ("?bdays", "bdays"),
+            ("?ggwp", "ggwp"),
+            ("?fyi", "fyi"),
+            ("？ghost", "ghost"),
+        ] {
+            let hit = parse_web_search(input).unwrap();
+            assert_eq!(hit.label, "Google AI", "input {input}");
+            assert_eq!(hit.query, query, "input {input}");
+            assert_eq!(
+                hit.url,
+                format!("https://www.google.com/search?udm=50&q={query}"),
+                "input {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn direct_url_rows_hide_scheme_in_title() {
+        let hit = parse_direct_url("github.com").unwrap();
+        let row = to_search_result(hit);
+        assert_eq!(row.name, "打开网址：github.com");
+        assert_eq!(row.target, "https://github.com");
+
+        let local = parse_direct_url("localhost:3000").unwrap();
+        assert_eq!(to_search_result(local).name, "打开网址：localhost:3000");
     }
 
     #[test]

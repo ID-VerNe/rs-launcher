@@ -7,15 +7,22 @@
 - **零外部 UI 框架**：基于 `windows-sys 0.61.2` + GDI/GDI+ 双缓冲绘制，ClearType 文本渲染；Win11 用 DWM 圆角，旧系统回退 `CreateRoundRectRgn`；单实例互斥体 `Local\rs-launcher-single-instance`，重复启动通过 `WM_SHOW_EXISTING` 唤醒已有窗口；系统托盘与无边框圆角弹窗。
 - **两阶段搜索**：每次按键先在 UI 线程同步得出命令模式、计算器、Windows 设置项与本地结果（同时在列表底部提示「正在搜索更多结果…」）；Everything IPC 经 `30 ms` 去抖后交给单一搜索线程（`Mutex<SearchSlot>` + `Condvar` 槽位，连续按键自动合并；已被新击键取代的作业直接跳过、不占 IPC，过期结果按序号丢弃）。全盘结果到达后就地刷新列表并保持当前选中项。输入命令或表达式时因此不会被 IPC 超时拖慢。
 - **即时输入模式**：
-  - **计算器**：纯 Rust 递归下降解析（`+ - * / %`、括号、小数、一元正负号，无 `eval` 与子进程），合法表达式置顶为一行结果，回车复制结果到剪贴板；非表达式、除零、溢出静默跳过。
-  - **命令模式**：`>` 或 `$` 前缀执行命令，回车经系统外壳运行并隐藏窗口；命令为空时给出提示行并保持窗口。
+  - **计算器**：纯 Rust 递归下降解析（`+ - * / %`、括号、小数、一元正负号，无 `eval` 与子进程），合法表达式置顶为一行结果，副标题写明「回车复制计算结果」，回车复制结果到剪贴板（窗口不关闭，底部弹出「已复制计算结果」）；非表达式、除零、溢出静默跳过。
+  - **命令模式**：`>` 或 `$` 前缀执行命令，回车经系统外壳运行并隐藏窗口；命令为空时给出「输入命令后回车」提示行并保持窗口。
+  - **快捷网络搜索**：`?` / `？` 触发在线搜索——`? 关键词` 走 Google AI（`udm=50`，默认），`?gg` 谷歌、`?bd` 百度、`?gh` GitHub、`?fy` 百度翻译；关键词前缀必须后接空格或直接结尾（`?gh` 单独输入为 GitHub 首页，`?ghost` 这类单词回落到默认 Google AI 而不是被切成 `?gh` + `ost`）。直接输入域名/URL 或 `https://…` 置顶为「打开网址：github.com」。
   - **Windows 设置快捷项**：内置常用 `ms-settings:` 页面清单，支持中文名、英文与拼音关键字。
 - **可选 Everything IPC 加速与回退**：检测到 `EVERYTHING_TASKBAR_NOTIFICATION` 窗口时用 `WM_COPYDATA` 查询全盘（`3000 ms` 超时保护、不拉起子进程、32 条 LRU + `15 s` TTL 查询缓存）；未运行时后台自动尝试启动同目录 `everything\Everything.exe`、已提取的内嵌副本或系统安装版本（`-startup`），均不存在则只使用本地结果。
 - **分级排序与垃圾路径过滤**：结果严格按 `Shortcut`（固定项，结合使用次数与匹配分）> `InstalledApp`（已安装应用与设置项）> `Everything`（文件/文件夹）排序，匹配分依次为完全匹配 1000、前缀 800、词首 600、子串 400、路径词 250、路径子串 200，叠加溢出安全的 `ln(1+use_count)*18`（上限 120）与 14 天半衰期的 `60/(1+age_days/14)`（上限 60）加权；过滤 `\winsxs\`、`\windowsapps\`、`\windows\recent\`、`\windows\prefetch\`、`\crashdumps\`、`\wer\reportarchive\`、`\$recycle.bin\` 等噪声目录。
 - **SQLite 本地持久化**：基于 `rusqlite`（`bundled`）保存在 `%LOCALAPPDATA%\rs-launcher\launcher.db`（WAL 模式，`PRAGMA user_version = 2`），记录快捷方式、使用次数、最近使用时间、网格坐标、设置项与搜索历史（上限 200 条、大小写不敏感去重）。旧版 `%APPDATA%\rs-launcher\` 数据在首次启动时做一次非破坏性拷贝，原文件保留。
 - **图标缓存与网址图标**：`icon_cache\` 下磁盘缓存 32 位 BGRA 图标（`IC32`，跳过全透明遮罩的旧缓存以免白框）；内置 Google、百度、百度翻译、GitHub 的 64×64 favicon，其他域名用系统 `curl.exe` 异步取回并按域名缓存。
 - **网格自由布局**：拖拽快捷方式到任意空格或与已有项互换位置，坐标以 `grid_col` / `grid_row` 持久化；`+ 添加` 常驻右下角槽位；右键菜单支持更换自定义图标（`.ico`/`.exe`/`.dll`）。
-- **完整键盘与鼠标操作**：方向键/Tab/Enter/Esc 导航，输入框支持 `Ctrl+A/C/X/V`、`Ctrl+←/→` 按词移动、`Ctrl+Backspace` 删词、`Delete` 前向删除、`Ctrl+Enter` 在资源管理器中显示目标；输入法（IME / Unicode 代理对）搜索与候选框跟随光标；`WM_DROPFILES` 拖入文件或文件夹直接添加。
+- **完整键盘与鼠标操作**：方向键/Tab/Enter/Esc 导航，输入框支持 `Ctrl+A/C/X/V`、`Ctrl+←/→` 按词移动、`Ctrl+Backspace` 删词、`Delete` 前向删除、`Ctrl+Enter` 在资源管理器中显示目标（仅真实文件目标）；输入法（IME / Unicode 代理对）搜索与候选框跟随光标；`WM_DROPFILES` 拖入文件或文件夹直接添加。
+- **搜索体验细节**：
+  - 结果行副标题只展示人性化文案：算术行「回车复制计算结果」、命令行「回车运行命令」、设置项「Windows 设置」、网址/搜索行「回车在浏览器中打开」，不再泄露 `calc:` / `cmd:` / `ms-settings:` 内部协议，也不重复显示网址标题。
+  - 搜索框占位文案一次列全入口（「搜索应用、文件，输入网址、算式或 > 命令，? 在线搜索」）；有查询时右侧出现 `×` 清除按钮（回到首页网格）。
+  - 页脚提示随场景变化：输入 `?` 时显示引擎速查（`? 谷歌AI  ?gg 谷歌  ?bd 百度  ?gh GitHub  ?fy 翻译`），选中算术/命令/设置行时把「↵ 打开」换成对应动作；鼠标悬停在选中行的固定/定位快捷按钮上时显示「点击固定到主面板 / 点击取消固定 / 点击在资源管理器中显示」。
+  - 快捷按钮与 `Tab` 动作面板只对真实本地目标生效：算术、命令模式、设置项与网址行不显示无意义的「打开所在位置」等文件操作，`→` 不再误触发动作面板（仅 `Tab`）。
+  - 空态更友好：仅空白字符不会进入空白搜索；空查询页显示「输入关键词开始搜索 + 支持算式、> 命令、? 在线搜索」；无匹配时显示「没有找到「关键词」」并提示在搜索框最前面加 `?` 即可在线搜索；在有历史记录时以可点击的「最近搜索」chip 回填查询（最多 4 条）。点击首页空搜索框即可进入该页面浏览最近搜索。
 - **主题与自启**：浅色（默认）/ 深色 / 跟随系统（读取 `AppsUseLightTheme`）；通过 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 配置当前用户开机自启。
 - **自动更新**：检查 GitHub Releases 的 `update.json`，SHA-256 校验后静默下载，安装时以 `/VERYSILENT` 参数无交互升级。
 
@@ -26,7 +33,7 @@
 | 视图状态 | 对应界面 | 说明 |
 | --- | --- | --- |
 | `Grid` | 首页快捷网格 | 顶部圆角搜索框 + 快捷网格（列 4–12，默认 7；可见行随窗口高度）+ `+ 添加` 虚线格 + 右下角设置齿轮；底部提示「↑↓←→ 选择　↵ 打开　Tab 更多操作　拖动排序　右键管理」 |
-| `SearchList` | 搜索结果列表 | 图标 + 名称 + 路径列表（可见行按窗口高度动态计算，默认 6 行），选中行右侧显示固定（Pin）与打开所在位置快捷按钮；无结果时显示提示 |
+| `SearchList` | 搜索结果列表 | 图标 + 名称 + 副标题（文件显示路径，虚拟项显示回车动作）列表（可见行按窗口高度动态计算，默认 6 行）；选中行右侧按目标类型显示固定（Pin）与打开所在位置快捷按钮；空态显示提示与最近搜索 chip；页脚提示随选中行/悬停/`?` 模式变化 |
 | `ActionPanel` | 动作与预览双栏 | 左侧 8 项操作菜单（打开、打开方式、以管理员身份运行、打开文件所在位置、复制完整文件路径、复制、剪切、属性），右侧大图标与文件元数据预览（名称、类型、位置、大小、修改时间） |
 | `AddView(AddTab::Software)` | 添加软件 | 顶部 `< 返回` 与 3 个标签页；网格展示扫描到的已安装应用（扫描中显示「正在扫描已安装软件...」），已添加项带绿色对勾徽章，底部提供 `+ 添加本地软件` 文件选择按钮 |
 | `AddView(AddTab::Url)` | 添加网址 | 名称与网址两个输入框、就地格式校验提示（支持 `http://`、`https://` 或裸域名自动补全 `https://`，留空名称默认使用域名）与添加按钮 |
@@ -145,9 +152,9 @@ d:\projects\launcher
     ├── favicon.rs          # GDI+ favicon 解码、内置图标与异步抓取
     ├── theme.rs            # Light / Dark / System 调色板
     ├── app\                # 应用状态与命令分发：commands.rs、hotkey.rs、tray_menu.rs、win_util.rs
-    ├── search\             # mod.rs 聚合、everything_ipc.rs、scanner.rs、ranking.rs、
+    ├── search\             # mod.rs 聚合、everything_ipc.rs、scanner.rs、ranking.rs、web.rs、
     │                       # calc.rs、run_cmd.rs、win_settings.rs
-    ├── ui_state\           # 无头状态机：types.rs、layout.rs、grid.rs、input.rs、text_edit.rs
+    ├── ui_state\           # 无头状态机：types.rs、layout.rs、grid.rs、input.rs、text_edit.rs、presentation.rs
     ├── ui_paint\           # GDI/GDI+ 双缓冲绘制：primitives.rs + views\{grid,search_list,action_panel,add_view,settings}.rs
     ├── updater\            # GitHub Releases 更新：feed.rs、download.rs、state.rs、types.rs
     └── win_shell\          # shell.rs、format.rs、clipboard.rs、autostart.rs

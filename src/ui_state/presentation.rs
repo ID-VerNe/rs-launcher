@@ -1,0 +1,374 @@
+//! Pure, headless presentation helpers for the SearchList view.
+//!
+//! Keeps user-facing copy (row subtitles, empty-state text, footer hints, quick-button
+//! availability) out of the GDI renderer so every wording rule is unit-testable.
+
+use crate::model::{SearchResult, ShortcutKind};
+
+use super::layout::RECENT_MAX;
+use super::UiState;
+
+/// Targets synthesized by the launcher itself (calculator, command mode, Windows Settings).
+/// They have no filesystem location and must never leak their internal scheme into the UI.
+pub fn is_virtual_target(target: &str) -> bool {
+    target.starts_with("calc:") || target.starts_with("cmd:") || target.starts_with("ms-settings:")
+}
+
+/// True for web links (pinned URL shortcuts, omnibox URLs and `?` search rows).
+pub fn is_url_target(kind: ShortcutKind, target: &str) -> bool {
+    if kind == ShortcutKind::Url {
+        return true;
+    }
+    let lower = target.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// Rows produced by the `?` / omnibox prefix parsers: their `name` already states the action
+/// ("打开网址：…" / "Google 搜索：…"), so the raw URL adds nothing for a human reader.
+pub fn is_web_query_row(r: &SearchResult) -> bool {
+    is_url_target(r.kind, &r.target)
+        && (r.name.starts_with("打开网址：") || r.name.contains(" 搜索："))
+}
+
+/// The pin quick button applies to persisted-able targets (files, apps, folders, URLs).
+pub fn result_can_pin(r: &SearchResult) -> bool {
+    !is_virtual_target(&r.target)
+}
+
+/// The "reveal in Explorer" quick button only makes sense for real filesystem targets.
+pub fn result_can_reveal(r: &SearchResult) -> bool {
+    !is_virtual_target(&r.target) && !is_url_target(r.kind, &r.target)
+}
+
+/// The ActionPanel's 8 actions (open with / run as admin / reveal / copy path / cut / properties)
+/// are file-centric and meaningless for calculator, command-mode, settings and URL rows.
+pub fn result_supports_action_panel(r: &SearchResult) -> bool {
+    !is_virtual_target(&r.target) && !is_url_target(r.kind, &r.target)
+}
+
+/// Secondary line drawn under a result's title. Virtual rows describe what Enter does instead
+/// of exposing `calc:` / `cmd:` / `ms-settings:`; filesystem rows keep showing their path.
+pub fn result_subtitle(r: &SearchResult) -> String {
+    if r.target.starts_with("calc:") {
+        return "回车复制计算结果".to_string();
+    }
+    if r.target == "cmd:" {
+        return "输入命令后回车".to_string();
+    }
+    if r.target.starts_with("cmd:") {
+        return "回车运行命令".to_string();
+    }
+    if r.target.starts_with("ms-settings:") {
+        return "Windows 设置".to_string();
+    }
+    if is_web_query_row(r) {
+        return "回车在浏览器中打开".to_string();
+    }
+    r.target.clone()
+}
+
+/// Title + optional guidance line for the SearchList empty state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchEmptyCopy {
+    pub title: String,
+    pub subtitle: String,
+}
+
+/// Copy for the empty SearchList. `subtitle` is empty while a search is still in flight.
+pub fn search_empty_copy(state: &UiState) -> SearchEmptyCopy {
+    if state.search_pending {
+        return SearchEmptyCopy {
+            title: "正在搜索…".to_string(),
+            subtitle: String::new(),
+        };
+    }
+    if state.query.trim().is_empty() {
+        return SearchEmptyCopy {
+            title: "输入关键词开始搜索".to_string(),
+            subtitle: "支持算式、> 命令、? 在线搜索".to_string(),
+        };
+    }
+    let q = state.query.trim();
+    let subtitle = if state.everything_running {
+        "在搜索框最前面加 ? 可在线搜索".to_string()
+    } else {
+        "Everything 未运行，只搜了应用和快捷方式；加 ? 可在线搜索".to_string()
+    };
+    SearchEmptyCopy {
+        title: format!("没有找到「{q}」"),
+        subtitle,
+    }
+}
+
+/// Footer hint for the SearchList view, contextual to what the user is looking at.
+pub fn search_list_footer_hint(state: &UiState) -> String {
+    if state.results.is_empty() {
+        return "Esc 返回".to_string();
+    }
+    let (win_w, _) = state.window_size();
+    // Hovering a quick button on the selected row explains what it does before the click.
+    if let (Some((hx, hy)), Some(vr)) = (state.hover_pos, state.selected_visible_row()) {
+        let r = &state.results[state.list_sel];
+        let (pin_r, reveal_r) = super::layout::list_quick_btn_rects_w(vr, win_w);
+        if result_can_pin(r) && pin_r.contains(hx, hy) {
+            return if state.is_target_pinned(&r.target) {
+                "点击取消固定".to_string()
+            } else {
+                "点击固定到主面板".to_string()
+            };
+        }
+        if result_can_reveal(r) && reveal_r.contains(hx, hy) {
+            return "点击在资源管理器中显示".to_string();
+        }
+    }
+    // While typing a `?` web query, teach the other engine prefixes in place.
+    let trimmed = state.query.trim_start();
+    if trimmed.starts_with('?') || trimmed.starts_with('？') {
+        return "? 谷歌AI   ?gg 谷歌   ?bd 百度   ?gh GitHub   ?fy 翻译   Esc 返回".to_string();
+    }
+    let Some(r) = state.results.get(state.list_sel) else {
+        return "Esc 返回".to_string();
+    };
+    if r.target.starts_with("calc:") {
+        return "↵ 复制计算结果   Esc 返回".to_string();
+    }
+    if r.target == "cmd:" {
+        return "输入命令后回车   Esc 返回".to_string();
+    }
+    if r.target.starts_with("cmd:") {
+        return "↵ 运行命令   Esc 返回".to_string();
+    }
+    if r.target.starts_with("ms-settings:") {
+        return "↑↓ 选择   ↵ 打开设置   Esc 返回".to_string();
+    }
+    if result_supports_action_panel(r) {
+        "↑↓ 选择   ↵ 打开   Tab 更多操作   Esc 返回".to_string()
+    } else {
+        "↑↓ 选择   ↵ 打开   Esc 返回".to_string()
+    }
+}
+
+impl UiState {
+    /// Recent-search chips appear in the empty state when history exists and nothing is pending.
+    pub fn recent_chips_visible(&self) -> bool {
+        self.results.is_empty() && !self.search_pending && !self.recent_searches.is_empty()
+    }
+
+    /// Number of recent-search chips currently rendered.
+    pub fn visible_recent_count(&self) -> usize {
+        self.recent_searches.len().min(RECENT_MAX)
+    }
+
+    /// View-row index (0..list_visible_rows) of the selected result, if it is on screen.
+    pub fn selected_visible_row(&self) -> Option<usize> {
+        if self.list_sel >= self.results.len() || self.list_sel < self.list_scroll {
+            return None;
+        }
+        let vr = self.list_sel - self.list_scroll;
+        (vr < self.list_visible_rows()).then_some(vr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ResultSource, ShortcutKind};
+    use crate::ui_state::{list_quick_btn_rects_w, Key, UiCommand, ViewMode};
+
+    fn row(name: &str, target: &str, kind: ShortcutKind, source: ResultSource) -> SearchResult {
+        SearchResult {
+            id: None,
+            name: name.to_string(),
+            target: target.to_string(),
+            kind,
+            source,
+            score: 100,
+            use_count: 0,
+        }
+    }
+
+    fn calc_row() -> SearchResult {
+        row("= 3", "calc:3", ShortcutKind::File, ResultSource::Shortcut)
+    }
+
+    fn web_row() -> SearchResult {
+        row(
+            "Google 搜索：rust",
+            "https://www.google.com/search?q=rust",
+            ShortcutKind::Url,
+            ResultSource::Shortcut,
+        )
+    }
+
+    fn file_row() -> SearchResult {
+        row("notes.txt", r"C:\notes.txt", ShortcutKind::File, ResultSource::Everything)
+    }
+
+    #[test]
+    fn virtual_rows_describe_enter_action_instead_of_schemes() {
+        let calc = calc_row();
+        assert_eq!(result_subtitle(&calc), "回车复制计算结果");
+        assert!(!result_can_pin(&calc));
+        assert!(!result_can_reveal(&calc));
+        assert!(!result_supports_action_panel(&calc));
+        assert!(!result_subtitle(&calc).contains("calc:"));
+
+        let cmd_empty = row("命令模式：输入命令或路径后回车", "cmd:", ShortcutKind::App, ResultSource::Shortcut);
+        assert_eq!(result_subtitle(&cmd_empty), "输入命令后回车");
+        assert!(!result_can_pin(&cmd_empty));
+
+        let cmd = row("运行命令：ipconfig /all", "cmd:ipconfig /all", ShortcutKind::App, ResultSource::Shortcut);
+        assert_eq!(result_subtitle(&cmd), "回车运行命令");
+        assert!(!result_subtitle(&cmd).contains("cmd:"));
+        assert!(!result_supports_action_panel(&cmd));
+
+        let settings = row("显示设置", "ms-settings:display", ShortcutKind::App, ResultSource::InstalledApp);
+        assert_eq!(result_subtitle(&settings), "Windows 设置");
+        assert!(!result_subtitle(&settings).contains("ms-settings:"));
+        assert!(!result_can_pin(&settings));
+        assert!(!result_supports_action_panel(&settings));
+
+        let web = web_row();
+        assert_eq!(result_subtitle(&web), "回车在浏览器中打开");
+        assert!(result_can_pin(&web));
+        assert!(!result_can_reveal(&web));
+        assert!(!result_supports_action_panel(&web));
+
+        let direct = row("打开网址：github.com", "https://github.com", ShortcutKind::Url, ResultSource::Shortcut);
+        assert_eq!(result_subtitle(&direct), "回车在浏览器中打开");
+
+        // A user-pinned bookmark keeps its URL visible as the subtitle.
+        let bookmark = row("GitHub", "https://github.com", ShortcutKind::Url, ResultSource::Shortcut);
+        assert_eq!(result_subtitle(&bookmark), "https://github.com");
+
+        let file = file_row();
+        assert_eq!(result_subtitle(&file), r"C:\notes.txt");
+        assert!(result_can_pin(&file));
+        assert!(result_can_reveal(&file));
+        assert!(result_supports_action_panel(&file));
+    }
+
+    #[test]
+    fn empty_state_copy_covers_blank_pending_no_match_and_offline() {
+        let mut s = UiState::default();
+        s.view = ViewMode::SearchList;
+
+        let blank = search_empty_copy(&s);
+        assert_eq!(blank.title, "输入关键词开始搜索");
+        assert_eq!(blank.subtitle, "支持算式、> 命令、? 在线搜索");
+
+        s.query = "   ".into();
+        assert_eq!(search_empty_copy(&s), blank);
+
+        s.query = "qqzzxxjj".into();
+        s.search_pending = true;
+        let pending = search_empty_copy(&s);
+        assert_eq!(pending.title, "正在搜索…");
+        assert!(pending.subtitle.is_empty());
+
+        s.search_pending = false;
+        s.everything_running = true;
+        let no_match = search_empty_copy(&s);
+        assert_eq!(no_match.title, "没有找到「qqzzxxjj」");
+        assert_eq!(no_match.subtitle, "在搜索框最前面加 ? 可在线搜索");
+
+        s.everything_running = false;
+        let offline = search_empty_copy(&s);
+        assert_eq!(offline.title, "没有找到「qqzzxxjj」");
+        assert!(offline.subtitle.contains("Everything 未运行"));
+        assert!(offline.subtitle.contains('?'));
+    }
+
+    #[test]
+    fn footer_hint_context_switches_with_selection_hover_and_mode() {
+        let mut s = UiState::default();
+        s.view = ViewMode::SearchList;
+        s.query = "readme".into();
+        s.results = vec![file_row()];
+        assert_eq!(
+            search_list_footer_hint(&s),
+            "↑↓ 选择   ↵ 打开   Tab 更多操作   Esc 返回"
+        );
+
+        // Hovering the quick buttons explains them before the click.
+        let (pin_r, reveal_r) = list_quick_btn_rects_w(0, s.window_size().0);
+        s.hover_pos = Some((pin_r.left + 2, pin_r.top + 2));
+        assert_eq!(search_list_footer_hint(&s), "点击固定到主面板");
+        s.shortcuts.push(crate::model::Shortcut {
+            id: 1,
+            name: "notes.txt".into(),
+            target: r"C:\notes.txt".into(),
+            kind: ShortcutKind::File,
+            icon_path: None,
+            sort_order: 0,
+            grid_col: None,
+            grid_row: None,
+            use_count: 0,
+            last_used: None,
+            created_at: 0,
+        });
+        assert_eq!(search_list_footer_hint(&s), "点击取消固定");
+        s.hover_pos = Some((reveal_r.left + 2, reveal_r.top + 2));
+        assert_eq!(search_list_footer_hint(&s), "点击在资源管理器中显示");
+        s.hover_pos = None;
+
+        // Selection-dependent verbs for virtual rows.
+        s.query = "1+2".into();
+        s.results = vec![calc_row()];
+        assert_eq!(search_list_footer_hint(&s), "↵ 复制计算结果   Esc 返回");
+
+        s.query = "> ipconfig".into();
+        s.results = vec![row("运行命令：ipconfig", "cmd:ipconfig", ShortcutKind::App, ResultSource::Shortcut)];
+        assert_eq!(search_list_footer_hint(&s), "↵ 运行命令   Esc 返回");
+
+        s.query = ">".into();
+        s.results = vec![row("命令模式：输入命令或路径后回车", "cmd:", ShortcutKind::App, ResultSource::Shortcut)];
+        assert_eq!(search_list_footer_hint(&s), "输入命令后回车   Esc 返回");
+
+        s.query = "display".into();
+        s.results = vec![row("显示设置", "ms-settings:display", ShortcutKind::App, ResultSource::InstalledApp)];
+        assert_eq!(search_list_footer_hint(&s), "↑↓ 选择   ↵ 打开设置   Esc 返回");
+
+        // URL rows have no meaningful Tab action panel, so the hint drops it.
+        s.query = "?gg rust".into();
+        s.results = vec![web_row()];
+        let web_hint = search_list_footer_hint(&s);
+        assert!(web_hint.starts_with("? 谷歌AI"));
+        for engine in ["?gg 谷歌", "?bd 百度", "?gh GitHub", "?fy 翻译"] {
+            assert!(web_hint.contains(engine), "missing {engine}");
+        }
+        assert!(!web_hint.contains("Tab"));
+
+        s.query = "github.com".into();
+        s.results = vec![row("打开网址：github.com", "https://github.com", ShortcutKind::Url, ResultSource::Shortcut)];
+        assert_eq!(search_list_footer_hint(&s), "↑↓ 选择   ↵ 打开   Esc 返回");
+
+        // Empty list always falls back to the exit hint.
+        s.results.clear();
+        assert_eq!(search_list_footer_hint(&s), "Esc 返回");
+    }
+
+    #[test]
+    fn virtual_and_url_rows_are_inert_for_action_panel_and_reveal() {
+        let mut s = UiState::default();
+        s.view = ViewMode::SearchList;
+        s.query = "1+2".into();
+        s.results = vec![calc_row()];
+        assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
+        assert_eq!(s.view, ViewMode::SearchList);
+        let (pin, reveal) = list_quick_btn_rects_w(0, s.window_size().0);
+        assert_eq!(s.hit_test_list_quick_btn(pin.left + 2, pin.top + 2), None);
+        assert_eq!(s.hit_test_list_quick_btn(reveal.left + 2, reveal.top + 2), None);
+        assert_eq!(s.selected_visible_row(), Some(0));
+
+        s.query = "?gg rust".into();
+        s.results = vec![web_row()];
+        assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
+        assert_eq!(s.hit_test_list_quick_btn(pin.left + 2, pin.top + 2), Some((0, crate::ui_state::ListQuickBtn::Pin)));
+        assert_eq!(s.hit_test_list_quick_btn(reveal.left + 2, reveal.top + 2), None);
+
+        // Off-screen selection has no visible row.
+        s.list_scroll = 1;
+        assert_eq!(s.selected_visible_row(), None);
+    }
+}

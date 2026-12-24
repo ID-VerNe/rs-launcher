@@ -50,6 +50,15 @@ pub const QUICK_BTN_SIZE: i32 = 28;
 pub const QUICK_BTN_GAP: i32 = 6;
 pub const QUICK_BTN_MARGIN_R: i32 = 12;
 
+// Recent-search chips shown in the SearchList empty state (blank query → open the search box
+// from the grid, or after a query that matched nothing).
+pub const RECENT_MAX: usize = 4;
+pub const RECENT_CHIP_W: i32 = 148;
+pub const RECENT_CHIP_H: i32 = 26;
+pub const RECENT_CHIP_GAP: i32 = 8;
+pub const RECENT_LABEL_Y: i32 = CONTENT_Y + 124;
+pub const RECENT_CHIPS_Y: i32 = CONTENT_Y + 150;
+
 // Action panel (dual-pane)
 pub const ACTION_LEFT_W: i32 = 280;
 pub const ACTION_LEFT_X: i32 = OUTER_PAD;
@@ -160,6 +169,31 @@ impl Rect {
 
 pub const fn search_bar_rect() -> Rect {
     Rect::new(SEARCH_X, SEARCH_Y, SEARCH_X + SEARCH_W, SEARCH_Y + SEARCH_H)
+}
+
+/// In-search-bar clear (×) button, shown while the SearchList has a non-empty query.
+pub const fn search_clear_btn_rect_for(win_w: i32) -> Rect {
+    Rect::new(
+        win_w - OUTER_PAD - 40,
+        SEARCH_Y + 6,
+        win_w - OUTER_PAD - 6,
+        SEARCH_Y + SEARCH_H - 6,
+    )
+}
+
+/// Rect of the `index`-th recent-search chip (row centered horizontally inside `win_w`).
+pub const fn recent_chip_rect(index: usize, count: usize, win_w: i32) -> Rect {
+    let count = if count == 0 {
+        1
+    } else if count > RECENT_MAX {
+        RECENT_MAX
+    } else {
+        count
+    };
+    let total = count as i32 * RECENT_CHIP_W + (count as i32 - 1) * RECENT_CHIP_GAP;
+    let x0 = (win_w - total) / 2;
+    let x = x0 + index as i32 * (RECENT_CHIP_W + RECENT_CHIP_GAP);
+    Rect::new(x, RECENT_CHIPS_Y, x + RECENT_CHIP_W, RECENT_CHIPS_Y + RECENT_CHIP_H)
 }
 
 pub const fn grid_cell_rect(visible_row: usize, col: usize) -> Rect {

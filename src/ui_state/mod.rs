@@ -5,10 +5,12 @@
 mod grid;
 mod input;
 pub mod layout;
+mod presentation;
 pub mod text_edit;
 pub mod types;
 
 pub use layout::*;
+pub use presentation::*;
 pub use text_edit::TextEdit;
 pub use types::*;
 
@@ -25,6 +27,9 @@ pub struct UiState {
     pub grid_sel: usize,
     pub grid_scroll_row: usize,
     pub results: Vec<SearchResult>,
+    /// Most recent successful search queries (newest first), shown as clickable chips in the
+    /// SearchList empty state so users can rerun a past search instead of retyping it.
+    pub recent_searches: Vec<String>,
     pub list_sel: usize,
     pub list_scroll: usize,
     pub action_sel: usize,
@@ -71,6 +76,7 @@ impl UiState {
             grid_sel: 0,
             grid_scroll_row: 0,
             results: Vec::new(),
+            recent_searches: Vec::new(),
             list_sel: 0,
             list_scroll: 0,
             action_sel: 0,
@@ -206,6 +212,52 @@ impl UiState {
         self.results = results;
         self.list_sel = 0;
         self.list_scroll = 0;
+    }
+
+    /// Stores recent search history (newest first); blanks are ignored and the list is capped
+    /// at [`RECENT_MAX`].
+    pub fn set_recent_searches(&mut self, recent: Vec<String>) {
+        self.recent_searches = recent
+            .into_iter()
+            .filter(|q| !q.trim().is_empty())
+            .take(RECENT_MAX)
+            .collect();
+    }
+
+    /// Recent searches currently shown as chips (never more than [`RECENT_MAX`]).
+    pub fn visible_recent_searches(&self) -> &[String] {
+        &self.recent_searches[..self.visible_recent_count()]
+    }
+
+    /// Rect of the search-box clear (×) button for the current window size.
+    pub fn search_clear_btn_rect(&self) -> Rect {
+        search_clear_btn_rect_for(self.window_size().0)
+    }
+
+    /// Fills the search box with `q` (e.g. a recent-search chip), moves the caret to the end and
+    /// enters the SearchList view. The caller forwards the returned `QueryChanged`.
+    pub fn apply_query(&mut self, q: String) -> UiCommand {
+        self.query_edit = TextEdit {
+            cursor: q.chars().count(),
+            anchor: None,
+        };
+        self.query = q;
+        self.view = ViewMode::SearchList;
+        self.results.clear();
+        self.list_sel = 0;
+        self.list_scroll = 0;
+        UiCommand::QueryChanged(self.query.clone())
+    }
+
+    /// Clears the query and returns to the Grid (Escape in SearchList, or the × button).
+    pub fn clear_search_to_grid(&mut self) -> UiCommand {
+        self.query.clear();
+        self.query_edit = TextEdit::new();
+        self.results.clear();
+        self.list_sel = 0;
+        self.list_scroll = 0;
+        self.view = ViewMode::Grid;
+        UiCommand::QueryChanged(String::new())
     }
 
     /// Replaces the list with a late-arriving phase-2 (Everything) batch without losing the
@@ -615,7 +667,12 @@ mod tests {
         s.handle_key(Key::Down);
         assert_eq!(s.list_sel, 1);
 
-        let cmd = s.handle_key(Key::Right);
+        // → is a plain caret key in SearchList now: it must not open the ActionPanel.
+        let right = s.handle_key(Key::Right);
+        assert_eq!(right, UiCommand::None);
+        assert_eq!(s.view, ViewMode::SearchList);
+
+        let cmd = s.handle_key(Key::Tab);
         assert_eq!(s.view, ViewMode::ActionPanel);
         assert_eq!(
             cmd,
@@ -791,5 +848,116 @@ mod tests {
         let gear = gear_btn_rect_for_size(w1, h1);
         s.handle_click(gear.left + 5, gear.top + 5);
         assert_eq!(s.view, ViewMode::Settings);
+    }
+
+    #[test]
+    fn leading_whitespace_on_grid_does_not_open_a_blank_search() {
+        let mut s = UiState::default();
+        let cmd = s.handle_key(Key::Char(' '));
+        assert_eq!(cmd, UiCommand::None);
+        assert_eq!(s.view, ViewMode::Grid);
+        assert!(s.query.is_empty());
+
+        // Whitespace after a real character is still accepted.
+        s.handle_key(Key::Char('a'));
+        s.handle_key(Key::Char(' '));
+        assert_eq!(s.query, "a ");
+        assert_eq!(s.view, ViewMode::SearchList);
+    }
+
+    #[test]
+    fn clicking_search_bar_on_grid_browses_blank_search_and_esc_returns() {
+        let mut s = UiState::default();
+        let bar = search_bar_rect();
+        let cmd = s.handle_click(bar.left + 30, bar.top + 20);
+        assert_eq!(cmd, UiCommand::None);
+        assert_eq!(s.view, ViewMode::SearchList);
+        assert!(s.query.is_empty());
+        // Clicking the bar must not be mistaken for a shortcut launch.
+        assert!(!matches!(cmd, UiCommand::Launch { .. }));
+
+        s.handle_key(Key::Char('r'));
+        assert_eq!(s.query, "r");
+        let esc = s.handle_key(Key::Escape);
+        assert_eq!(esc, UiCommand::QueryChanged(String::new()));
+        assert_eq!(s.view, ViewMode::Grid);
+        assert!(s.query.is_empty());
+    }
+
+    #[test]
+    fn clear_button_clears_query_and_returns_to_grid() {
+        let mut s = UiState::default();
+        s.handle_key(Key::Char('r'));
+        s.handle_key(Key::Char('e'));
+        s.set_results(vec![mk_result("readme", r"C:\readme.txt", ResultSource::Everything)]);
+        let clear = s.search_clear_btn_rect();
+        assert!(clear.right <= s.window_size().0 - OUTER_PAD);
+        let cmd = s.handle_click(clear.left + 4, clear.top + 4);
+        assert_eq!(cmd, UiCommand::QueryChanged(String::new()));
+        assert_eq!(s.view, ViewMode::Grid);
+        assert!(s.query.is_empty());
+        assert!(s.results.is_empty());
+        assert_eq!(s.query_edit, TextEdit::new());
+    }
+
+    #[test]
+    fn recent_searches_render_as_chips_only_when_empty_and_click_backfills() {
+        let mut s = UiState::default();
+        s.set_recent_searches(vec![
+            "readme".into(),
+            "  ".into(),
+            "?gg rust".into(),
+            "notepad".into(),
+            "a".into(),
+            "b".into(),
+        ]);
+        assert_eq!(
+            s.visible_recent_searches(),
+            &["readme".to_string(), "?gg rust".to_string(), "notepad".to_string(), "a".to_string()]
+        );
+        assert_eq!(s.visible_recent_count(), 4);
+        assert!(s.recent_chips_visible());
+
+        // Pending searches and non-empty result lists hide the chips.
+        s.search_pending = true;
+        assert!(!s.recent_chips_visible());
+        s.search_pending = false;
+        s.results = vec![mk_result("readme", r"C:\readme.txt", ResultSource::Everything)];
+        assert!(!s.recent_chips_visible());
+        s.results.clear();
+        assert!(s.recent_chips_visible());
+
+        s.view = ViewMode::SearchList;
+        s.query = "qqzzxxjj".into();
+        let win_w = s.window_size().0;
+        let chip1 = recent_chip_rect(1, 4, win_w);
+        let cmd = s.handle_click(chip1.left + 10, chip1.top + 10);
+        assert_eq!(cmd, UiCommand::QueryChanged("?gg rust".into()));
+        assert_eq!(s.query, "?gg rust");
+        assert_eq!(s.view, ViewMode::SearchList);
+        assert_eq!(s.query_edit.cursor, "?gg rust".chars().count());
+        // Clicking the empty area around the chips does nothing.
+        let empty = s.handle_click(4, 300);
+        assert_eq!(empty, UiCommand::None);
+        assert_eq!(s.query, "?gg rust");
+    }
+
+    #[test]
+    fn blank_query_empty_state_offers_help_and_recent_chips() {
+        let mut s = UiState::default();
+        s.handle_click(search_bar_rect().left + 20, search_bar_rect().top + 20);
+        assert_eq!(s.view, ViewMode::SearchList);
+        let copy = search_empty_copy(&s);
+        assert_eq!(copy.title, "输入关键词开始搜索");
+        assert!(!s.recent_chips_visible());
+
+        s.set_recent_searches(vec!["readme".into()]);
+        assert!(s.recent_chips_visible());
+        let n = s.visible_recent_count();
+        let chip = recent_chip_rect(0, n, s.window_size().0);
+        // Typing into a blank search box continues normally.
+        s.handle_key(Key::Char('n'));
+        assert_eq!(s.query, "n");
+        let _ = chip;
     }
 }

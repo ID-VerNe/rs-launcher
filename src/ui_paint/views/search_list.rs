@@ -10,7 +10,7 @@ use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
     F_ICON, F_NAME, F_SMALL, draw_footer, draw_item_icon, draw_scrollbar, draw_search_bar,
-    draw_text, fill_round,
+    draw_text, fill_round, stroke_round,
 };
 use crate::ui_state::{self, RADIUS_ITEM, Rect, concentric_radius};
 
@@ -19,29 +19,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
 
     let (win_w, win_h) = ctx.state.window_size();
     if ctx.state.results.is_empty() {
-        let empty_r = Rect::new(
-            ui_state::OUTER_PAD,
-            ui_state::CONTENT_Y + 40,
-            win_w - ui_state::OUTER_PAD,
-            ui_state::CONTENT_Y + 120,
-        );
-        let msg = if ctx.state.search_pending {
-            // Phase 2 (Everything) is still in flight: show progress instead of flashing a
-            // premature "no matches" message for a query that is about to get hits.
-            "正在搜索…"
-        } else if ctx.state.everything_running {
-            "无匹配的本地结果，请换个关键词试试"
-        } else {
-            "无匹配结果（Everything 未运行，仅搜索快捷方式与已安装应用）"
-        };
-        draw_text(
-            dc,
-            ctx.fonts[F_NAME],
-            ctx.pal.dim,
-            ctx.rect(empty_r),
-            msg,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
+        draw_empty_state(dc, g, ctx, win_w);
         draw_footer(dc, g, ctx, "Esc 返回", true);
         return;
     }
@@ -66,13 +44,8 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         ctx.state.results.len(),
     );
 
-    draw_footer(
-        dc,
-        g,
-        ctx,
-        "↑↓ 选择   ↵ 打开   Tab 更多操作   Esc 返回",
-        true,
-    );
+    let hint = ui_state::search_list_footer_hint(ctx.state);
+    draw_footer(dc, g, ctx, &hint, true);
 
     if ctx.state.search_pending {
         // Subtle progress cue on the right side of the footer while the full-disk phase is
@@ -91,6 +64,85 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             ctx.rect(pending_r),
             "正在搜索更多结果…",
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+    }
+}
+
+/// Empty SearchList: a title + guidance line, followed by clickable recent-search chips.
+unsafe fn draw_empty_state(
+    dc: HDC,
+    g: *mut GpGraphics,
+    ctx: &PaintCtx<'_>,
+    win_w: i32,
+) {
+    let copy = ui_state::search_empty_copy(ctx.state);
+    let title_r = Rect::new(
+        ui_state::OUTER_PAD,
+        ui_state::CONTENT_Y + 40,
+        win_w - ui_state::OUTER_PAD,
+        ui_state::CONTENT_Y + 68,
+    );
+    draw_text(
+        dc,
+        ctx.fonts[F_NAME],
+        ctx.pal.dim,
+        ctx.rect(title_r),
+        &copy.title,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+    );
+    if !copy.subtitle.is_empty() {
+        let sub_r = Rect::new(
+            ui_state::OUTER_PAD,
+            ui_state::CONTENT_Y + 68,
+            win_w - ui_state::OUTER_PAD,
+            ui_state::CONTENT_Y + 92,
+        );
+        draw_text(
+            dc,
+            ctx.fonts[F_SMALL],
+            ctx.pal.faint,
+            ctx.rect(sub_r),
+            &copy.subtitle,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+    }
+    if !ctx.state.recent_chips_visible() {
+        return;
+    }
+    let label_r = Rect::new(
+        ui_state::OUTER_PAD,
+        ui_state::RECENT_LABEL_Y,
+        win_w - ui_state::OUTER_PAD,
+        ui_state::RECENT_LABEL_Y + 22,
+    );
+    draw_text(
+        dc,
+        ctx.fonts[F_SMALL],
+        ctx.pal.faint,
+        ctx.rect(label_r),
+        "最近搜索 · 点击回填",
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
+    let recents = ctx.state.visible_recent_searches();
+    let n = recents.len();
+    for (i, query) in recents.iter().enumerate() {
+        let r = ui_state::recent_chip_rect(i, n, win_w);
+        let hovered = ctx.hovered(r);
+        fill_round(
+            g,
+            ctx,
+            r,
+            RADIUS_ITEM,
+            if hovered { ctx.pal.hover } else { ctx.pal.panel_bg },
+        );
+        stroke_round(g, ctx, r, RADIUS_ITEM, ctx.pal.border, 1.0, false);
+        draw_text(
+            dc,
+            ctx.fonts[F_SMALL],
+            ctx.pal.dim,
+            ctx.rect(r.inset(10, 0)),
+            query,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     }
 }
@@ -124,7 +176,10 @@ unsafe fn draw_row(
     );
     draw_item_icon(dc, g, ctx, icon_r, &r.target, r.kind, &r.name, false);
 
-    let text_right = if is_sel { row.right - 84 } else { row.right - 16 };
+    let show_pin = ui_state::result_can_pin(r);
+    let show_reveal = ui_state::result_can_reveal(r);
+    let has_quick = is_sel && (show_pin || show_reveal);
+    let text_right = if has_quick { row.right - 84 } else { row.right - 16 };
     let title_r = Rect::new(row.left + 54, row.top + 6, text_right, row.top + 28);
     let path_r = Rect::new(row.left + 54, row.top + 28, text_right, row.bottom - 6);
     draw_text(
@@ -135,19 +190,27 @@ unsafe fn draw_row(
         &r.name,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
+    let subtitle = ui_state::result_subtitle(r);
     draw_text(
         dc,
         ctx.fonts[F_SMALL],
         ctx.pal.dim,
         ctx.rect(path_r),
-        &r.target,
+        &subtitle,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 
     if is_sel {
         let (pin_r, reveal_r) = ui_state::list_quick_btn_rects_w(vr, win_w);
         let pinned = ctx.state.is_target_pinned(&r.target);
-        for (br, glyph, active) in [(pin_r, "\u{E718}", pinned), (reveal_r, "\u{E838}", false)] {
+        let buttons = [
+            (show_pin, pin_r, "\u{E718}", pinned),
+            (show_reveal, reveal_r, "\u{E838}", false),
+        ];
+        for (show, br, glyph, active) in buttons {
+            if !show {
+                continue;
+            }
             if ctx.hovered(br) || active {
                 fill_round(
                     g,

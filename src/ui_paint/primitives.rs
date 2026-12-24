@@ -385,7 +385,14 @@ pub(crate) unsafe fn draw_search_bar(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
 
-    let text_r = Rect::new(bar.left + 42, bar.top, bar.right - 14, bar.bottom);
+    // The clear (×) button only appears while a search query is active.
+    let show_clear = !ctx.state.query.is_empty() && ctx.state.view == ViewMode::SearchList;
+    let text_r = Rect::new(
+        bar.left + 42,
+        bar.top,
+        bar.right - if show_clear { 48 } else { 14 },
+        bar.bottom,
+    );
     let rc = ctx.rect(text_r);
     if ctx.state.query.is_empty() {
         draw_text(
@@ -393,7 +400,7 @@ pub(crate) unsafe fn draw_search_bar(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx
             ctx.fonts[F_INPUT],
             ctx.pal.faint,
             rc,
-            "搜索应用、文件，输入网址或 ? 在线搜索",
+            "搜索应用、文件，输入网址、算式或 > 命令，? 在线搜索",
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         if ctx.state.caret_visible
@@ -411,6 +418,21 @@ pub(crate) unsafe fn draw_search_bar(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx
             &ctx.state.query_edit,
             ctx.state.view == ViewMode::SearchList,
             22,
+        );
+    }
+
+    if show_clear {
+        let clear_r = ui_state::search_clear_btn_rect_for(win_w);
+        if ctx.hovered(clear_r) {
+            fill_round(g, ctx, clear_r, RADIUS_ITEM, ctx.pal.hover);
+        }
+        draw_text(
+            dc,
+            ctx.fonts[F_ICON],
+            ctx.pal.dim,
+            ctx.rect(clear_r),
+            "\u{E711}",
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
     }
 }
