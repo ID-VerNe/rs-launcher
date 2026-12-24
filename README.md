@@ -5,12 +5,12 @@
 ## 功能特性
 
 - **零外部 UI 框架**：基于 `windows-sys 0.61.2` + GDI/GDI+ 双缓冲绘制，ClearType 文本渲染；Win11 用 DWM 圆角，旧系统回退 `CreateRoundRectRgn`；单实例互斥体 `Local\rs-launcher-single-instance`，重复启动通过 `WM_SHOW_EXISTING` 唤醒已有窗口；系统托盘与无边框圆角弹窗。
-- **两阶段搜索**：每次按键先在 UI 线程同步得出命令模式、计算器、Windows 设置项与本地结果；Everything IPC 经 `80 ms` 去抖后交给单一搜索线程（`Mutex<SearchSlot>` + `Condvar` 槽位，连续按键自动合并，过期结果按序号丢弃）。输入命令或表达式时因此不会被 IPC 超时拖慢。
+- **两阶段搜索**：每次按键先在 UI 线程同步得出命令模式、计算器、Windows 设置项与本地结果（同时在列表底部提示「正在搜索更多结果…」）；Everything IPC 经 `30 ms` 去抖后交给单一搜索线程（`Mutex<SearchSlot>` + `Condvar` 槽位，连续按键自动合并；已被新击键取代的作业直接跳过、不占 IPC，过期结果按序号丢弃）。全盘结果到达后就地刷新列表并保持当前选中项。输入命令或表达式时因此不会被 IPC 超时拖慢。
 - **即时输入模式**：
   - **计算器**：纯 Rust 递归下降解析（`+ - * / %`、括号、小数、一元正负号，无 `eval` 与子进程），合法表达式置顶为一行结果，回车复制结果到剪贴板；非表达式、除零、溢出静默跳过。
   - **命令模式**：`>` 或 `$` 前缀执行命令，回车经系统外壳运行并隐藏窗口；命令为空时给出提示行并保持窗口。
   - **Windows 设置快捷项**：内置常用 `ms-settings:` 页面清单，支持中文名、英文与拼音关键字。
-- **可选 Everything IPC 加速与回退**：检测到 `EVERYTHING_TASKBAR_NOTIFICATION` 窗口时用 `WM_COPYDATA` 查询全盘（`1500 ms` 超时保护、不拉起子进程、32 条 LRU + `15 s` TTL 查询缓存）；未运行时后台自动尝试启动同目录 `everything\Everything.exe`、已提取的内嵌副本或系统安装版本（`-startup`），均不存在则只使用本地结果。
+- **可选 Everything IPC 加速与回退**：检测到 `EVERYTHING_TASKBAR_NOTIFICATION` 窗口时用 `WM_COPYDATA` 查询全盘（`3000 ms` 超时保护、不拉起子进程、32 条 LRU + `15 s` TTL 查询缓存）；未运行时后台自动尝试启动同目录 `everything\Everything.exe`、已提取的内嵌副本或系统安装版本（`-startup`），均不存在则只使用本地结果。
 - **分级排序与垃圾路径过滤**：结果严格按 `Shortcut`（固定项，结合使用次数与匹配分）> `InstalledApp`（已安装应用与设置项）> `Everything`（文件/文件夹）排序，匹配分依次为完全匹配 1000、前缀 800、词首 600、子串 400、路径词 250、路径子串 200，叠加溢出安全的 `ln(1+use_count)*18`（上限 120）与 14 天半衰期的 `60/(1+age_days/14)`（上限 60）加权；过滤 `\winsxs\`、`\windowsapps\`、`\windows\recent\`、`\windows\prefetch\`、`\crashdumps\`、`\wer\reportarchive\`、`\$recycle.bin\` 等噪声目录。
 - **SQLite 本地持久化**：基于 `rusqlite`（`bundled`）保存在 `%LOCALAPPDATA%\rs-launcher\launcher.db`（WAL 模式，`PRAGMA user_version = 2`），记录快捷方式、使用次数、最近使用时间、网格坐标、设置项与搜索历史（上限 200 条、大小写不敏感去重）。旧版 `%APPDATA%\rs-launcher\` 数据在首次启动时做一次非破坏性拷贝，原文件保留。
 - **图标缓存与网址图标**：`icon_cache\` 下磁盘缓存 32 位 BGRA 图标（`IC32`，跳过全透明遮罩的旧缓存以免白框）；内置 Google、百度、百度翻译、GitHub 的 64×64 favicon，其他域名用系统 `curl.exe` 异步取回并按域名缓存。
@@ -44,13 +44,14 @@
 ## 搜索与线程模型
 
 - 输入变化时 UI 线程立即执行 `search_instant()`：命令模式命中即短路返回（不触发 Everything IPC），否则计算 Windows 设置项、快捷方式与已安装应用排序，并把计算器结果插入首行。
-- 非即时模式再经 `TIMER_SEARCH`（`80 ms`）去抖，把查询投递到唯一的搜索线程执行 Everything IPC 与合并排序，结果通过 `WM_SEARCH_DONE` 带回；序号不匹配的旧结果直接丢弃。
+- 非即时模式再经 `TIMER_SEARCH`（`30 ms`）去抖，把查询投递到唯一的搜索线程执行 Everything IPC 与合并排序，结果通过 `WM_SEARCH_DONE` 带回；序号不匹配的旧结果直接丢弃，仍在槽位里等待的过期作业会被工作线程直接跳过。全盘结果到达后由 `UiState::refresh_results()` 就地替换列表并保留选中项（目标仍在列表中则跟随），期间 `search_pending` 驱动「正在搜索…」/「正在搜索更多结果…」提示。
 - 开始菜单/桌面应用扫描在启动时后台执行一次（`spawn_apps_scan`），进入「添加软件」页且缓存为空时再触发一次，结果经 `WM_APPS_DONE` 回主线程，全程不阻塞消息循环。
 
 ## Everything IPC 说明
 
 - 通过 `FindWindowW("EVERYTHING_TASKBAR_NOTIFICATION", NULL)` 检测 Everything 是否运行。
-- 查询时创建临时回复窗口类 `RsLauncherEverythingReplyWindow`（普通隐藏窗口，非 `HWND_MESSAGE`，配 `PeekMessageW` 泵循环收消息），用 `SendMessageTimeoutW`（超时 `1500 ms`，带 `SMTO_ABORTIFHUNG`）发送 `WM_COPYDATA`（`dwData = 2`），从回复缓冲区（回复标记 `0x4C52_0001`）解析路径与目录/磁盘标志（`0x01` 目录、`0x02` 磁盘）。
+- 查询时创建临时回复窗口类 `RsLauncherEverythingReplyWindow`（普通隐藏窗口，非 `HWND_MESSAGE`，配 `PeekMessageW` 泵循环收消息），用 `SendMessageTimeoutW`（超时 `3000 ms`，带 `SMTO_ABORTIFHUNG`）发送 `WM_COPYDATA`（`dwData = 2`），从回复缓冲区（回复标记 `0x4C52_0001`）解析路径与目录/磁盘标志（`0x01` 目录、`0x02` 磁盘）。
+- 查询词原样发送，不追加 `!` 排除模式：系统垃圾目录已由 `Everything.ini` 的 `exclude_folders` 在索引层排除，结果返回后再由 `ranking::is_junk_path` 兜底过滤；实测给每次 IPC 追加 7 个 `!` 排除会让短查询从 ~0.10 s 恶化到 1.3–2.6 s。
 - Everything 未运行、超时或返回异常缓冲区时静默返回空列表，本地快捷方式与已安装应用的搜索和启动不受影响；查询结果按 LRU + TTL 缓存（仅缓存成功结果）。
 
 ## 数据目录与文件

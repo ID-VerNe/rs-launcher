@@ -42,6 +42,9 @@ pub struct UiState {
     pub url_error: Option<String>,
     pub settings: AppSettings,
     pub everything_running: bool,
+    /// `true` while phase 2 (Everything IPC) for the current query is still in flight, i.e. the
+    /// rendered `results` are the fast local phase-1 batch and a merged refresh will follow.
+    pub search_pending: bool,
     pub is_admin: bool,
     pub update_status: crate::updater::UpdateStatus,
     pub hover_pos: Option<(i32, i32)>,
@@ -85,6 +88,7 @@ impl UiState {
             url_error: None,
             settings,
             everything_running: false,
+            search_pending: false,
             is_admin: false,
             update_status: crate::updater::UpdateStatus::Idle,
             hover_pos: None,
@@ -152,6 +156,7 @@ impl UiState {
         self.results.clear();
         self.list_sel = 0;
         self.list_scroll = 0;
+        self.search_pending = false;
         self.action_sel = 0;
         self.action_target = None;
         self.action_meta = None;
@@ -201,6 +206,29 @@ impl UiState {
         self.results = results;
         self.list_sel = 0;
         self.list_scroll = 0;
+    }
+
+    /// Replaces the list with a late-arriving phase-2 (Everything) batch without losing the
+    /// user's cursor: when the previously selected target is still listed, selection follows it;
+    /// otherwise selection is clamped to the new length. Always clears [`Self::search_pending`].
+    pub fn refresh_results(&mut self, results: Vec<SearchResult>) {
+        let selected_target = self.results.get(self.list_sel).map(|r| r.target.clone());
+        self.results = results;
+        self.search_pending = false;
+        if self.results.is_empty() {
+            self.list_sel = 0;
+            self.list_scroll = 0;
+            return;
+        }
+        if let Some(target) = selected_target {
+            if let Some(idx) = self.results.iter().position(|r| r.target == target) {
+                self.list_sel = idx;
+                self.ensure_list_visible();
+                return;
+            }
+        }
+        self.list_sel = self.list_sel.min(self.results.len() - 1);
+        self.ensure_list_visible();
     }
 
     pub fn ensure_grid_visible(&mut self) {
@@ -522,6 +550,57 @@ mod tests {
         let cmd3 = s.handle_key(Key::Backspace);
         assert_eq!(s.view, ViewMode::Grid);
         assert_eq!(cmd3, UiCommand::QueryChanged(String::new()));
+    }
+
+    #[test]
+    fn refresh_results_keeps_selection_on_same_target_and_clears_pending() {
+        let mut s = UiState::default();
+        s.handle_key(Key::Char('r'));
+        s.set_results(vec![
+            mk_result("Alpha.txt", r"C:\Alpha.txt", ResultSource::Shortcut),
+            mk_result("Beta.txt", r"C:\Beta.txt", ResultSource::InstalledApp),
+            mk_result("Gamma.txt", r"C:\Gamma.txt", ResultSource::Everything),
+        ]);
+        s.search_pending = true;
+        s.handle_key(Key::Down);
+        s.handle_key(Key::Down);
+        assert_eq!(s.list_sel, 2);
+
+        // Phase-2 batch shifts the selected target to a new index: selection follows it.
+        s.refresh_results(vec![
+            mk_result("New0.txt", r"C:\New0.txt", ResultSource::Everything),
+            mk_result("Alpha.txt", r"C:\Alpha.txt", ResultSource::Shortcut),
+            mk_result("Gamma.txt", r"C:\Gamma.txt", ResultSource::Everything),
+            mk_result("Beta.txt", r"C:\Beta.txt", ResultSource::InstalledApp),
+        ]);
+        assert!(!s.search_pending);
+        assert_eq!(s.list_sel, 2);
+        assert_eq!(s.results[s.list_sel].target, r"C:\Gamma.txt");
+
+        // Target disappears and the list shrinks: selection clamps into the new range.
+        s.refresh_results(vec![
+            mk_result("Alpha.txt", r"C:\Alpha.txt", ResultSource::Shortcut),
+            mk_result("Beta.txt", r"C:\Beta.txt", ResultSource::InstalledApp),
+        ]);
+        assert_eq!(s.list_sel, 1);
+        assert_eq!(s.results[s.list_sel].target, r"C:\Beta.txt");
+
+        // Empty phase-2 batch resets cursor and scroll.
+        s.list_scroll = 1;
+        s.refresh_results(Vec::new());
+        assert_eq!(s.list_sel, 0);
+        assert_eq!(s.list_scroll, 0);
+        assert!(!s.search_pending);
+    }
+
+    #[test]
+    fn reset_for_show_clears_search_pending() {
+        let mut s = UiState::default();
+        s.handle_key(Key::Char('r'));
+        s.search_pending = true;
+        s.reset_for_show();
+        assert!(!s.search_pending);
+        assert_eq!(s.view, ViewMode::Grid);
     }
 
     #[test]

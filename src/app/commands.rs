@@ -27,6 +27,11 @@ use crate::{
 
 pub(crate) static UPDATE_CHECK_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Debounce before the Everything IPC phase starts. Kept short (a couple of timer ticks) so
+/// fast key bursts still coalesce into one IPC on the worker thread while the pause after the
+/// last keystroke adds as little as possible to the Everything round-trip.
+const SEARCH_DEBOUNCE_MS: u32 = 30;
+
 struct SearchJob {
     hwnd: isize,
     seq: u64,
@@ -56,6 +61,11 @@ fn search_worker() -> &'static Arc<(Mutex<SearchSlot>, Condvar)> {
                 guard.pending.take()
             };
             let Some(job) = job else { continue };
+            // The job was superseded by a newer keystroke while it sat in the slot: skip the
+            // Everything IPC entirely (the newer job is already queued behind it).
+            if job.seq != SEARCH_SEQ.load(Ordering::Relaxed) {
+                continue;
+            }
             let outcome = search::search_all_with_status(
                 &job.query,
                 &job.shortcuts,
@@ -116,10 +126,14 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
         UiCommand::None => {}
         UiCommand::HideWindow => hide_window(hwnd),
         UiCommand::QueryChanged(q) => {
+            // Every edit advances the generation. The debounced phase-2 job carries this
+            // generation, so a late Everything reply for an older prefix is dropped in
+            // `WM_SEARCH_DONE` instead of overwriting the freshly rendered list.
+            SEARCH_SEQ.fetch_add(1, Ordering::Relaxed);
             if q.trim().is_empty() {
-                SEARCH_SEQ.fetch_add(1, Ordering::Relaxed);
                 KillTimer(hwnd, TIMER_SEARCH);
                 App::with(|app| {
+                    app.ui.search_pending = false;
                     app.ui.results.clear();
                     app.invalidate();
                 });
@@ -133,17 +147,17 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                         app.ui.settings.max_results,
                     );
                     app.ui.set_results(instant);
+                    app.ui.search_pending = !skip;
                     app.ensure_visible_icons();
                     app.invalidate();
                     skip
                 })
                 .unwrap_or(false);
                 if skip_everything {
-                    SEARCH_SEQ.fetch_add(1, Ordering::Relaxed);
                     KillTimer(hwnd, TIMER_SEARCH);
                 } else {
-                    // Phase 2: debounce Everything IPC and merge full-disk hits when ready.
-                    SetTimer(hwnd, TIMER_SEARCH, 80, None);
+                    // Phase 2: short debounce, then the dedicated worker runs Everything IPC.
+                    SetTimer(hwnd, TIMER_SEARCH, SEARCH_DEBOUNCE_MS, None);
                 }
             }
         }
@@ -351,6 +365,9 @@ pub unsafe fn spawn_apps_scan(hwnd: HWND) {
 }
 
 /// Enqueues a search job onto the single dedicated worker thread, coalescing stale queries.
+///
+/// The job carries the generation advanced by the last `QueryChanged`, so `WM_SEARCH_DONE`
+/// can recognise (and discard) replies for prefixes the user has already moved past.
 pub unsafe fn spawn_search(hwnd: HWND) {
     let params = App::with(|app| {
         let q = app.ui.query.clone();
@@ -369,7 +386,7 @@ pub unsafe fn spawn_search(hwnd: HWND) {
     let Some((query, shortcuts, installed, max_results)) = params else {
         return;
     };
-    let seq = SEARCH_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    let seq = SEARCH_SEQ.load(Ordering::Relaxed);
     let worker = search_worker();
     let (lock, cv) = &**worker;
     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());

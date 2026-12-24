@@ -51,7 +51,7 @@ pub fn search_all(
 /// and scanned installed apps). Returns `(results, skip_everything)`.
 ///
 /// Designed to run synchronously on the UI thread immediately on each keystroke so instant
-/// commands and expressions never block on the `80 ms` debounce or Everything IPC timeout.
+/// commands and expressions never block on the `30 ms` debounce or Everything IPC timeout.
 pub fn search_instant(
     query: &str,
     shortcuts: &[Shortcut],
@@ -158,9 +158,13 @@ pub fn search_all_with_status(
         };
     }
 
+    // Over-fetch so post-filtering noisy paths (`ranking::is_junk_path`) still leaves enough
+    // Everything hits to fill `max_results`. Everything's IPC answer time is practically
+    // independent of the requested count (measured 50 vs 800: within noise), and the extra
+    // headroom matters when Everything runs from an unmanaged index without `exclude_folders`.
     let (raw_hits, everything_running, everything_timed_out) = match query_everything_status(
         trimmed,
-        max_results.saturating_mul(2),
+        max_results.saturating_mul(4),
         DEFAULT_EVERYTHING_TIMEOUT_MS,
     ) {
         IpcQueryOutcome::Ok(hits) => (hits, true, false),

@@ -26,7 +26,7 @@
 
 主 UI 线程维护 `thread_local! static APP: RefCell<Option<App>>`，所有 GDI/GDI+ 绘制、SQLite 连接读写和 `UiState` 变更均在 UI 线程完成，避免跨线程共享句柄或锁竞争。
 
-搜索分两段执行：`search_instant`（命令模式、算术、设置项、快捷方式、已安装应用）在 UI 线程按键时同步执行，即时命令与表达式不会被 `80 ms` 防抖或 Everything IPC 超时阻塞；Everything IPC 阶段经防抖后派发到专门的搜索工作线程（合并连续击键），完成后经 `PostMessageW` 回投 UI 线程。
+搜索分两段执行：`search_instant`（命令模式、算术、设置项、快捷方式、已安装应用）在 UI 线程按键时同步执行，即时命令与表达式不会被 `30 ms` 防抖或 Everything IPC 超时阻塞；其余查询同时把 `UiState::search_pending` 置真（渲染「正在搜索…」/「正在搜索更多结果…」进度提示），Everything IPC 阶段经防抖后派发到专门的搜索工作线程（合并连续击键；已被新击键取代的槽位作业直接跳过不发 IPC），完成后经 `PostMessageW(WM_SEARCH_DONE)` 回投 UI 线程。`SEARCH_SEQ` 在每次 `QueryChanged` 与 `show_window_at_grid` 时递增，工作线程发出的作业携带当时的代号：序号过期的回复在 `WM_SEARCH_DONE` 被丢弃，命中的才调用 `UiState::refresh_results()` 就地替换列表并保留当前选中目标（目标不在新列表中时收敛到合法范围）并清除 `search_pending`。
 
 耗时操作派发到后台 `std::thread::spawn` 线程，完成后通过 `PostMessageW` 向主窗口发送自定义消息：
 
@@ -44,7 +44,7 @@
 
 定时器 ID：
 
-- `TIMER_SEARCH = 1`：输入防抖后触发异步搜索
+- `TIMER_SEARCH = 1`：输入防抖（`SEARCH_DEBOUNCE_MS = 30 ms`）后触发异步搜索
 - `TIMER_CARET = 2`：输入框光标闪烁
 - `TIMER_TOAST = 3`：`1800 ms` 自动清除底部状态提示
 
@@ -54,8 +54,8 @@
 
 1. **存活检测**：`is_everything_running()` 调用 `FindWindowW("EVERYTHING_TASKBAR_NOTIFICATION", NULL)`，返回窗口是否存在。
 2. **临时接收窗口**：每次查询前确保注册消息窗口类 `RsLauncherEverythingReplyWindow`，以普通隐藏窗口（**不是** `HWND_MESSAGE`，源码注释说明这样 Everything 的 `WM_COPYDATA` 回复才能可靠送达）创建接收窗口，并通过 `GWLP_USERDATA` 绑定 `ReplyCapture` 指针。
-3. **请求构造**：`build_everything_query_payload` 按小端序序列化 `EverythingIpcQueryHeader`（`reply_hwnd`、`reply_copydata_message = 0x4C52_0001`、`search_flags = 0`、`offset = 0`、`max_results`）及 NUL 结尾的 UTF-16 搜索词。
-4. **超时发送**：使用 `SendMessageTimeoutW` 发送 `WM_COPYDATA`（`dwData = EVERYTHING_IPC_COPYDATAQUERYW = 2`），标志位为 `SMTO_ABORTIFHUNG`，默认超时 `DEFAULT_EVERYTHING_TIMEOUT_MS = 1500` ms，为大容量 NTFS 索引留足余量，防止 Everything 窗口无响应阻塞工作线程。
+3. **请求构造**：`build_everything_query_payload` 按小端序序列化 `EverythingIpcQueryHeader`（`reply_hwnd`、`reply_copydata_message = 0x4C52_0001`、`search_flags = 0`、`offset = 0`、`max_results`）及 NUL 结尾的 UTF-16 搜索词。用户输入**原样发送**（`send_ipc_query(ipc_query, …)`），不追加 `!pattern` 排除——噪音系统目录由 `Everything.ini` 的 `exclude_folders` 在索引层排除、`ranking::is_junk_path` 做返回后兜底；实测给 IPC 追加 7 个 `!` 排除会把短查询从 ~0.10 s 拖慢到 1.3–2.6 s（`r` 1.3 s、`e` 2.6 s）。请求条数 `max_results` 对 Everything 应答耗时几乎无影响，`search_all_with_status` 以 `max_results * 4` 过取为后过滤留余量。
+4. **超时发送**：使用 `SendMessageTimeoutW` 发送 `WM_COPYDATA`（`dwData = EVERYTHING_IPC_COPYDATAQUERYW = 2`），标志位为 `SMTO_ABORTIFHUNG`，默认超时 `DEFAULT_EVERYTHING_TIMEOUT_MS = 3000` ms，为大容量 NTFS 索引留足余量，防止 Everything 窗口无响应阻塞工作线程。
 5. **消息泵与解析**：等待回复期间用 `PeekMessageW` + `PM_REMOVE` 循环泵送本线程消息；`reply_wnd_proc` 捕获匹配 `expected_msg` 的回复字节，随后销毁临时窗口，交由 `parse_everything_list_w` 进行边界检查解析，产出 `(full_path, is_dir)` 列表。`EVERYTHING_IPC_FOLDER (0x01)` 与 `EVERYTHING_IPC_DRIVE (0x02)` 视为目录。
 6. **查询缓存**：全局 `QueryCache` 为有界 LRU（`QUERY_CACHE_CAPACITY = 32` 条、`QUERY_CACHE_TTL = 15s`），只缓存 `Ok` 结果；`clear_query_cache()` 可清空。
 7. **过滤与回退**：对异常/截断缓冲区安全返回空或仅已校验条目；Everything 未运行或超时时返回空列表，上层仍正常返回本地 `Shortcut` 与 `InstalledApp` 结果。

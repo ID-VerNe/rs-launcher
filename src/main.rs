@@ -489,6 +489,10 @@ pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
         (app.px(lw), app.px(lh), app.px(ui_state::WIN_RADIUS))
     })
     .unwrap_or((ui_state::WIN_W, ui_state::WIN_H, ui_state::WIN_RADIUS));
+    // Reopening starts a fresh query session: drop any pending debounce and invalidate
+    // in-flight search jobs so their replies cannot land on the reset Grid view.
+    SEARCH_SEQ.fetch_add(1, Ordering::Relaxed);
+    KillTimer(hwnd, TIMER_SEARCH);
     let (sx, sy, cw, ch) = app::win_util::center_window_pos_clamped(w, h);
     SetWindowPos(hwnd, HWND_TOPMOST, sx, sy, cw, ch, SWP_SHOWWINDOW);
     app::win_util::apply_rounded_window(hwnd, cw, ch, r);
@@ -1165,7 +1169,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if seq == SEARCH_SEQ.load(Ordering::Relaxed) {
                 App::with(|app| {
                     app.ui.everything_running = ev_running;
-                    app.ui.set_results(hits);
+                    app.ui.refresh_results(hits);
                     app.ensure_visible_icons();
                     if ev_timed_out {
                         app.show_toast("Everything 响应超时，仅显示本地结果");

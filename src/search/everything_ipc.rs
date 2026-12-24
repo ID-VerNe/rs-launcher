@@ -256,25 +256,14 @@ fn pump_reply_messages(reply_hwnd: HWND, capture: *mut ReplyCapture, remaining: 
     }
 }
 
-/// Appends `!` exclusions for `ranking::SYSTEM_JUNK_PATTERNS` so Everything excludes noisy
-/// system directories (e.g. `$Recycle.Bin`, `WinSxS`) *before* applying `max_results`.
-/// Dev/build/cache directories are excluded at index level in `Everything.ini` (`exclude_folders`)
-/// and post-filtered by `ranking::is_junk_path` to avoid slow multi-pattern IPC queries.
-pub fn build_everything_search_query(query: &str) -> String {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let mut out = String::with_capacity(trimmed.len() + 128);
-    out.push_str(trimmed);
-    for pat in crate::search::ranking::SYSTEM_JUNK_PATTERNS {
-        out.push_str(" !");
-        out.push_str(pat);
-    }
-    out
-}
-
 /// Queries Everything over Win32 `WM_COPYDATA` and distinguishes `Ok`, `NotRunning`, and `Timeout`.
+///
+/// The user's query is sent verbatim: noisy system/dev directories are excluded at index level
+/// (`Everything.ini` `exclude_folders`, written by `everything_mgr::ensure_everything_config`) and
+/// post-filtered by `ranking::is_junk_path`. Appending `!pattern` exclusions to every IPC query
+/// was measured to be dramatically slower on short queries (Everything re-evaluates each `!` over
+/// the whole candidate set before it can fill `max_results`): e.g. `r` 1.3 s, `e` 2.6 s, `png`
+/// 0.24 s with exclusions vs ~0.10 s for every query without them.
 ///
 /// Successful (`Ok`) responses are cached in memory for a short TTL; timeouts and errors are not cached.
 pub fn query_everything_status(query: &str, max_results: usize, timeout_ms: u32) -> IpcQueryOutcome {
@@ -290,6 +279,18 @@ pub fn query_everything_status(query: &str, max_results: usize, timeout_ms: u32)
         }
     }
 
+    let outcome = send_ipc_query(trimmed, max_results, timeout_ms);
+    if let IpcQueryOutcome::Ok(hits) = &outcome {
+        if let Ok(mut cache) = global_cache().lock() {
+            cache.insert(trimmed, max_results, hits.clone(), Instant::now());
+        }
+    }
+    outcome
+}
+
+/// Sends a raw `EVERYTHING_IPC_COPYDATAQUERYW` payload carrying `ipc_query` verbatim (no cache)
+/// and waits for the `EVERYTHING_IPC_LISTW` reply.
+pub fn send_ipc_query(ipc_query: &str, max_results: usize, timeout_ms: u32) -> IpcQueryOutcome {
     let Some(everything_hwnd) = find_everything_hwnd() else {
         return IpcQueryOutcome::NotRunning;
     };
@@ -309,14 +310,13 @@ pub fn query_everything_status(query: &str, max_results: usize, timeout_ms: u32)
         );
     }
 
-    let ipc_query = build_everything_search_query(trimmed);
     let payload = build_everything_query_payload(
         reply_hwnd as usize as u32,
         EVERYTHING_IPC_REPLY_MSG,
         0,
         0,
         max_results.min(u32::MAX as usize) as u32,
-        &ipc_query,
+        ipc_query,
     );
 
     let cds = COPYDATASTRUCT {
@@ -355,13 +355,7 @@ pub fn query_everything_status(query: &str, max_results: usize, timeout_ms: u32)
     }
 
     match capture.bytes.as_deref() {
-        Some(bytes) => {
-            let hits = parse_everything_list_w(bytes);
-            if let Ok(mut cache) = global_cache().lock() {
-                cache.insert(trimmed, max_results, hits.clone(), Instant::now());
-            }
-            IpcQueryOutcome::Ok(hits)
-        }
+        Some(bytes) => IpcQueryOutcome::Ok(parse_everything_list_w(bytes)),
         None => IpcQueryOutcome::Timeout,
     }
 }
@@ -607,19 +601,6 @@ mod tests {
         // Expired after TTL
         assert_eq!(cache.get("alpha", 20, t0 + Duration::from_secs(11)), None);
         assert_eq!(cache.get("gamma", 20, t0 + Duration::from_secs(12)), None);
-    }
-
-    #[test]
-    fn build_everything_search_query_excludes_all_junk_patterns() {
-        assert_eq!(build_everything_search_query("   "), "");
-        let q = build_everything_search_query("  rea  ");
-        assert!(q.starts_with("rea "));
-        for pat in crate::search::ranking::SYSTEM_JUNK_PATTERNS {
-            assert!(
-                q.contains(&format!("!{pat}")),
-                "missing exclusion !{pat} in {q}"
-            );
-        }
     }
 
     #[test]
