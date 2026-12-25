@@ -40,6 +40,20 @@ impl std::fmt::Display for DbError {
     }
 }
 
+impl DbError {
+    /// Returns a concise Simplified Chinese message suitable for user-facing toasts.
+    /// Never exposes raw SQLite error codes, OS paths, or English Rust error strings.
+    pub fn user_message(&self) -> &'static str {
+        match self {
+            Self::DuplicateTarget(_) => "该快捷方式已存在",
+            Self::InvalidInput(_) => "输入内容无效，请检查名称和路径",
+            Self::NotFound(_) => "快捷方式不存在或已被移除",
+            Self::Io(_) => "读写本地数据失败",
+            Self::Sqlite(_) => "保存数据失败，请稍后重试",
+        }
+    }
+}
+
 impl std::error::Error for DbError {}
 
 impl From<rusqlite::Error> for DbError {
@@ -882,6 +896,54 @@ mod tests {
                 "other_query".to_string(),
                 "existing_query".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn db_error_user_message_maps_every_variant_to_concise_chinese() {
+        let cases: Vec<(DbError, &str)> = vec![
+            (
+                DbError::DuplicateTarget(r"C:\secret\app.exe".into()),
+                "该快捷方式已存在",
+            ),
+            (
+                DbError::InvalidInput("name cannot be empty".into()),
+                "输入内容无效，请检查名称和路径",
+            ),
+            (DbError::NotFound(42), "快捷方式不存在或已被移除"),
+            (
+                DbError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    r"C:\secret\launcher.db",
+                )),
+                "读写本地数据失败",
+            ),
+            (
+                DbError::Sqlite(rusqlite::Error::InvalidQuery),
+                "保存数据失败，请稍后重试",
+            ),
+        ];
+
+        for (err, expected) in cases {
+            let msg = err.user_message();
+            assert_eq!(msg, expected);
+            assert!(
+                !msg.is_ascii(),
+                "user_message must be localized Chinese, got: {msg}"
+            );
+            assert!(!msg.contains("SQLite"));
+            assert!(!msg.contains("IO error"));
+            assert!(!msg.contains("Invalid"));
+            assert!(!msg.contains("already exists"));
+            assert!(!msg.contains("not found"));
+            assert!(!msg.contains(r"C:\"));
+        }
+
+        // Display stays developer-facing English for diagnostics.
+        assert!(
+            DbError::DuplicateTarget("foo".into())
+                .to_string()
+                .contains("Shortcut target already exists")
         );
     }
 }

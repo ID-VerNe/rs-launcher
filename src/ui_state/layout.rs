@@ -100,6 +100,9 @@ pub const UPDATE_CHIP_W: i32 = 76;
 pub const UPDATE_CHIP_H: i32 = 22;
 pub const UPDATE_CHIP_GAP: i32 = 8;
 
+// Persistent warning badge in the footer when running on in-memory fallback storage.
+pub const TEMP_STORAGE_BADGE_W: i32 = 76;
+
 // ── Dynamic grid window size helpers ─────────────────────────────────────────────────────────────
 
 pub const fn grid_win_w(cols: usize) -> i32 {
@@ -119,6 +122,29 @@ pub const fn update_chip_rect_for_size(win_w: i32, win_h: i32) -> Rect {
     let right = gear.left - UPDATE_CHIP_GAP;
     let top = gear.top + (gear.height() - UPDATE_CHIP_H) / 2;
     Rect::new(right - UPDATE_CHIP_W, top, right, top + UPDATE_CHIP_H)
+}
+
+pub const fn temp_storage_badge_rect_for_size(
+    win_w: i32,
+    win_h: i32,
+    show_gear: bool,
+    has_update_chip: bool,
+) -> Rect {
+    let gear = gear_btn_rect_for_size(win_w, win_h);
+    let right = if has_update_chip {
+        update_chip_rect_for_size(win_w, win_h).left - UPDATE_CHIP_GAP
+    } else if show_gear {
+        gear.left - UPDATE_CHIP_GAP
+    } else {
+        win_w - OUTER_PAD
+    };
+    let top = gear.top + (gear.height() - UPDATE_CHIP_H) / 2;
+    Rect::new(
+        right - TEMP_STORAGE_BADGE_W,
+        top,
+        right,
+        top + UPDATE_CHIP_H,
+    )
 }
 
 // ── Geometry primitive ───────────────────────────────────────────────────────────────────────────

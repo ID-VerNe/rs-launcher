@@ -52,6 +52,9 @@ pub struct UiState {
     /// rendered `results` are the fast local phase-1 batch and a merged refresh will follow.
     pub search_pending: bool,
     pub is_admin: bool,
+    /// `true` when startup failed to open the on-disk SQLite database and fell back to an
+    /// in-memory database (changes will not persist after exit).
+    pub storage_temporary: bool,
     pub update_status: crate::updater::UpdateStatus,
     pub hover_pos: Option<(i32, i32)>,
     pub drag_src: Option<usize>,
@@ -97,6 +100,7 @@ impl UiState {
             everything_status: EverythingStatus::NotInstalled,
             search_pending: false,
             is_admin: false,
+            storage_temporary: false,
             update_status: crate::updater::UpdateStatus::Idle,
             hover_pos: None,
             drag_src: None,
@@ -1030,5 +1034,31 @@ mod tests {
         s.handle_key(Key::Char('n'));
         assert_eq!(s.query, "n");
         let _ = chip;
+    }
+
+    #[test]
+    fn storage_temporary_persists_across_reset_and_badge_avoids_footer_controls() {
+        let mut s = UiState::default();
+        assert!(!s.storage_temporary);
+        s.storage_temporary = true;
+        s.reset_for_show();
+        assert!(
+            s.storage_temporary,
+            "temporary-storage warning must persist across window reopen"
+        );
+
+        let (w, h) = s.window_size();
+        let gear = gear_btn_rect_for_size(w, h);
+        let chip = update_chip_rect_for_size(w, h);
+
+        let badge_with_chip = temp_storage_badge_rect_for_size(w, h, true, true);
+        assert!(badge_with_chip.right <= chip.left - UPDATE_CHIP_GAP);
+        assert_eq!(badge_with_chip.width(), TEMP_STORAGE_BADGE_W);
+
+        let badge_with_gear = temp_storage_badge_rect_for_size(w, h, true, false);
+        assert!(badge_with_gear.right <= gear.left - UPDATE_CHIP_GAP);
+
+        let badge_no_gear = temp_storage_badge_rect_for_size(w, h, false, false);
+        assert_eq!(badge_no_gear.right, w - OUTER_PAD);
     }
 }
