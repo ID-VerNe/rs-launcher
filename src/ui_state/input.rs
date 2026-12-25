@@ -20,7 +20,8 @@ use super::layout::{
 use super::presentation::{result_can_pin, result_can_reveal, result_supports_action_panel};
 use super::types::{
     ActionItem, AddTab, EditField, FilesBtn, GridHit, Key, ListQuickBtn, SettingsHit, SettingsRow,
-    UiCommand, UrlField, ViewMode, WebEngineAction, WebEngineField, WebEngineForm, WebEngineHit,
+    UiCommand, UrlField, ViewMode, WebEngineAction, WebEngineConfirm, WebEngineField,
+    WebEngineForm, WebEngineHit,
 };
 
 impl UiState {
@@ -401,7 +402,7 @@ impl UiState {
                 if self.recent_chips_visible() {
                     let n = self.visible_recent_count();
                     for i in 0..n {
-                        if recent_chip_rect(i, n, w).contains(x, y) {
+                        if recent_chip_rect(i, n, w, h).contains(x, y) {
                             return Some(HoverTarget::RecentChip(i));
                         }
                     }
@@ -551,7 +552,7 @@ impl UiState {
             // `recent_chips_visible` implies `results.is_empty()`; clicking a chip reruns it.
             let n = self.visible_recent_count();
             for i in 0..n {
-                if recent_chip_rect(i, n, w).contains(x, y) {
+                if recent_chip_rect(i, n, w, h).contains(x, y) {
                     let q = self.recent_searches[i].clone();
                     return self.apply_query(q);
                 }
@@ -767,6 +768,7 @@ impl UiState {
         // so returning with Esc/Back never resurrects the focus ring.
         self.settings_focus_visible = false;
         if BACK_BTN_RECT.contains(x, y) {
+            self.pending_web_engine_confirm = None;
             if self.web_engine_form.is_some() {
                 self.web_engine_form = None;
             } else {
@@ -780,20 +782,20 @@ impl UiState {
         };
         match hit {
             WebEngineHit::AddBtn => {
+                self.pending_web_engine_confirm = None;
                 self.web_engine_error = None;
                 self.web_engine_form = Some(WebEngineForm::new_empty());
                 UiCommand::None
             }
-            WebEngineHit::ResetBtn => {
-                self.web_engine_error = None;
-                UiCommand::ResetWebEngines
-            }
+            WebEngineHit::ResetBtn => self.trigger_web_engine_reset(),
             WebEngineHit::Row(idx) => {
+                self.pending_web_engine_confirm = None;
                 self.web_engine_sel = idx;
                 self.web_engine_error = None;
                 UiCommand::None
             }
             WebEngineHit::RowToggle(idx) => {
+                self.pending_web_engine_confirm = None;
                 self.web_engine_sel = idx;
                 self.web_engine_error = None;
                 if let Some(eng) = self.web_engines.get(idx)
@@ -815,17 +817,33 @@ impl UiState {
             }
             WebEngineHit::FormSave => self.submit_web_engine_form(),
             WebEngineHit::FormCancel => {
+                self.pending_web_engine_confirm = None;
                 self.web_engine_form = None;
                 UiCommand::None
             }
         }
     }
 
+    fn trigger_web_engine_reset(&mut self) -> UiCommand {
+        self.web_engine_error = None;
+        if self.pending_web_engine_confirm == Some(WebEngineConfirm::Reset) {
+            self.pending_web_engine_confirm = None;
+            UiCommand::ResetWebEngines
+        } else {
+            self.pending_web_engine_confirm = Some(WebEngineConfirm::Reset);
+            UiCommand::None
+        }
+    }
+
     fn trigger_web_engine_action(&mut self, action: WebEngineAction) -> UiCommand {
         self.web_engine_error = None;
         let Some(eng) = self.web_engines.get(self.web_engine_sel).cloned() else {
+            self.pending_web_engine_confirm = None;
             return UiCommand::None;
         };
+        if action != WebEngineAction::Delete {
+            self.pending_web_engine_confirm = None;
+        }
         match action {
             WebEngineAction::SetDefault => {
                 if eng.is_default {
@@ -871,10 +889,16 @@ impl UiState {
             }
             WebEngineAction::Delete => {
                 if eng.is_default {
+                    self.pending_web_engine_confirm = None;
                     self.web_engine_error = Some("不能删除当前默认搜索引擎".to_string());
                     UiCommand::None
-                } else {
+                } else if self.pending_web_engine_confirm == Some(WebEngineConfirm::Delete(eng.id))
+                {
+                    self.pending_web_engine_confirm = None;
                     UiCommand::DeleteWebEngine(eng.id)
+                } else {
+                    self.pending_web_engine_confirm = Some(WebEngineConfirm::Delete(eng.id));
+                    UiCommand::None
                 }
             }
         }
@@ -1156,9 +1180,50 @@ impl UiState {
                 UiCommand::None
             }
             Key::Enter => self.activate_list_item(self.list_sel),
-            // Tab is the only ActionPanel trigger; → stays a plain caret key (see `on_key_down`).
-            // Virtual rows (calc/cmd/settings/URL) have no meaningful file actions, so Tab is inert.
-            Key::Tab => {
+            Key::QuickLaunch(offset) => {
+                if offset >= 9 {
+                    return UiCommand::None;
+                }
+                let idx = self.list_scroll.saturating_add(offset);
+                if idx >= self.results.len() {
+                    return UiCommand::None;
+                }
+                if idx != self.list_sel {
+                    self.pending_confirm_target = None;
+                    self.list_sel = idx;
+                }
+                self.activate_list_item(idx)
+            }
+            Key::RunAsAdmin => {
+                if let Some(r) = self.results.get(self.list_sel)
+                    && result_supports_action_panel(r)
+                {
+                    self.pending_confirm_target = None;
+                    UiCommand::ExecuteAction {
+                        action: ActionItem::RunAsAdmin,
+                        target: r.target.clone(),
+                        kind: r.kind,
+                    }
+                } else {
+                    UiCommand::None
+                }
+            }
+            Key::CopyPath => {
+                if let Some(r) = self.results.get(self.list_sel)
+                    && result_supports_action_panel(r)
+                {
+                    UiCommand::ExecuteAction {
+                        action: ActionItem::CopyPath,
+                        target: r.target.clone(),
+                        kind: r.kind,
+                    }
+                } else {
+                    UiCommand::None
+                }
+            }
+            // Tab and Shift+Enter open ActionPanel; → stays a plain caret key (see `on_key_down`).
+            // Virtual rows (calc/cmd/settings/URL) have no meaningful file actions, so both are inert.
+            Key::Tab | Key::OpenActions => {
                 if let Some(r) = self.results.get(self.list_sel).cloned() {
                     if result_supports_action_panel(&r) {
                         self.open_action_panel_for(r)
@@ -1666,11 +1731,16 @@ impl UiState {
         }
         match key {
             Key::Escape => {
+                if self.pending_web_engine_confirm.is_some() {
+                    self.pending_web_engine_confirm = None;
+                    return UiCommand::None;
+                }
                 self.web_engine_error = None;
                 self.view = ViewMode::Settings;
                 UiCommand::None
             }
             Key::Up => {
+                self.pending_web_engine_confirm = None;
                 if self.web_engine_sel > 0 {
                     self.web_engine_sel -= 1;
                     self.ensure_web_engine_visible();
@@ -1678,6 +1748,7 @@ impl UiState {
                 UiCommand::None
             }
             Key::Down => {
+                self.pending_web_engine_confirm = None;
                 if self.web_engine_sel + 1 < self.web_engines.len() {
                     self.web_engine_sel += 1;
                     self.ensure_web_engine_visible();
@@ -1685,16 +1756,50 @@ impl UiState {
                 UiCommand::None
             }
             Key::Home => {
+                self.pending_web_engine_confirm = None;
                 self.web_engine_sel = 0;
                 self.ensure_web_engine_visible();
                 UiCommand::None
             }
             Key::End => {
+                self.pending_web_engine_confirm = None;
                 self.web_engine_sel = self.web_engines.len().saturating_sub(1);
                 self.ensure_web_engine_visible();
                 UiCommand::None
             }
-            Key::Enter => self.trigger_web_engine_action(WebEngineAction::Edit),
+            Key::MoveUp => self.trigger_web_engine_action(WebEngineAction::MoveUp),
+            Key::MoveDown => self.trigger_web_engine_action(WebEngineAction::MoveDown),
+            Key::Delete => self.trigger_web_engine_action(WebEngineAction::Delete),
+            Key::Char('n' | 'N' | '+') => {
+                self.pending_web_engine_confirm = None;
+                self.web_engine_error = None;
+                self.web_engine_form = Some(WebEngineForm::new_empty());
+                UiCommand::None
+            }
+            Key::Char(' ') => self.trigger_web_engine_action(WebEngineAction::ToggleEnabled),
+            Key::Char('d' | 'D') => self.trigger_web_engine_action(WebEngineAction::SetDefault),
+            Key::Char('r' | 'R') => self.trigger_web_engine_reset(),
+            Key::Enter => match self.pending_web_engine_confirm {
+                Some(WebEngineConfirm::Reset) => {
+                    self.pending_web_engine_confirm = None;
+                    self.web_engine_error = None;
+                    UiCommand::ResetWebEngines
+                }
+                Some(WebEngineConfirm::Delete(id)) => {
+                    self.pending_web_engine_confirm = None;
+                    if self
+                        .web_engines
+                        .get(self.web_engine_sel)
+                        .is_some_and(|e| e.id == id && !e.is_default)
+                    {
+                        self.web_engine_error = None;
+                        UiCommand::DeleteWebEngine(id)
+                    } else {
+                        UiCommand::None
+                    }
+                }
+                None => self.trigger_web_engine_action(WebEngineAction::Edit),
+            },
             _ => UiCommand::None,
         }
     }
@@ -1792,6 +1897,7 @@ enum HoverTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_state::web_engine_footer_hint;
 
     fn mk_notes_result() -> SearchResult {
         SearchResult {
@@ -1830,6 +1936,185 @@ mod tests {
         let cmd = s.handle_click(row.left + 10, row.top + 10);
         assert!(matches!(cmd, UiCommand::Launch { .. }));
         assert_eq!(s.view, ViewMode::SearchList);
+    }
+
+    fn mk_file_result(name: &str, target: &str) -> SearchResult {
+        SearchResult {
+            id: None,
+            name: name.to_string(),
+            target: target.to_string(),
+            kind: ShortcutKind::File,
+            source: ResultSource::Everything,
+            score: 100,
+            use_count: 0,
+        }
+    }
+
+    #[test]
+    fn quick_launch_respects_list_scroll_and_bounds() {
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![
+                mk_file_result("Row0", r"C:\row0.txt"),
+                mk_file_result("Row1", r"C:\row1.txt"),
+                mk_file_result("Row2", r"C:\row2.txt"),
+                mk_file_result("Row3", r"C:\row3.txt"),
+            ],
+            list_scroll: 2,
+            list_sel: 2,
+            ..Default::default()
+        };
+
+        // Offset 1 with list_scroll=2 launches results[3].
+        assert_eq!(
+            s.handle_key(Key::QuickLaunch(1)),
+            UiCommand::Launch {
+                target: r"C:\row3.txt".to_string(),
+                kind: ShortcutKind::File,
+                shortcut_id: None,
+            }
+        );
+        assert_eq!(s.list_sel, 3);
+
+        // Out-of-bounds offset (2 + 2 >= 4) is ignored without changing selection.
+        assert_eq!(s.handle_key(Key::QuickLaunch(2)), UiCommand::None);
+        assert_eq!(s.list_sel, 3);
+
+        // Offset >= 9 is always ignored.
+        assert_eq!(s.handle_key(Key::QuickLaunch(9)), UiCommand::None);
+        assert_eq!(s.list_sel, 3);
+    }
+
+    #[test]
+    fn quick_launch_requires_confirmation_for_destructive_sys_command() {
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![
+                mk_file_result("Notes", r"C:\Notes.txt"),
+                SearchResult {
+                    id: None,
+                    name: "关机".to_string(),
+                    target: "sys:shutdown".to_string(),
+                    kind: ShortcutKind::App,
+                    source: ResultSource::Everything,
+                    score: 100,
+                    use_count: 0,
+                },
+            ],
+            list_sel: 0,
+            ..Default::default()
+        };
+        s.settings.confirm_sys_commands = true;
+
+        // First Alt+2 arms confirmation and selects the destructive row.
+        assert_eq!(s.handle_key(Key::QuickLaunch(1)), UiCommand::None);
+        assert_eq!(s.list_sel, 1);
+        assert!(s.is_confirming_target("sys:shutdown"));
+
+        // Second Alt+2 confirms and emits Launch.
+        assert_eq!(
+            s.handle_key(Key::QuickLaunch(1)),
+            UiCommand::Launch {
+                target: "sys:shutdown".to_string(),
+                kind: ShortcutKind::App,
+                shortcut_id: None,
+            }
+        );
+        assert!(!s.is_confirming_target("sys:shutdown"));
+    }
+
+    #[test]
+    fn run_as_admin_and_copy_path_work_on_file_rows_and_ignore_virtual_and_url_rows() {
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![
+                mk_file_result("App", r"C:\Tools\app.exe"),
+                SearchResult {
+                    id: None,
+                    name: "= 42".to_string(),
+                    target: "calc:42".to_string(),
+                    kind: ShortcutKind::App,
+                    source: ResultSource::Everything,
+                    score: 100,
+                    use_count: 0,
+                },
+                SearchResult {
+                    id: None,
+                    name: "GitHub".to_string(),
+                    target: "https://github.com".to_string(),
+                    kind: ShortcutKind::Url,
+                    source: ResultSource::Shortcut,
+                    score: 90,
+                    use_count: 0,
+                },
+            ],
+            list_sel: 0,
+            ..Default::default()
+        };
+
+        // File row supports both RunAsAdmin and CopyPath.
+        assert_eq!(
+            s.handle_key(Key::RunAsAdmin),
+            UiCommand::ExecuteAction {
+                action: ActionItem::RunAsAdmin,
+                target: r"C:\Tools\app.exe".to_string(),
+                kind: ShortcutKind::File,
+            }
+        );
+        assert_eq!(
+            s.handle_key(Key::CopyPath),
+            UiCommand::ExecuteAction {
+                action: ActionItem::CopyPath,
+                target: r"C:\Tools\app.exe".to_string(),
+                kind: ShortcutKind::File,
+            }
+        );
+
+        // Virtual calc row swallows both shortcuts instead of launching.
+        s.list_sel = 1;
+        assert_eq!(s.handle_key(Key::RunAsAdmin), UiCommand::None);
+        assert_eq!(s.handle_key(Key::CopyPath), UiCommand::None);
+
+        // URL row swallows both shortcuts instead of launching.
+        s.list_sel = 2;
+        assert_eq!(s.handle_key(Key::RunAsAdmin), UiCommand::None);
+        assert_eq!(s.handle_key(Key::CopyPath), UiCommand::None);
+    }
+
+    #[test]
+    fn open_actions_opens_action_panel_for_files_and_ignores_virtual_rows() {
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![
+                mk_file_result("Notes", r"C:\Notes.txt"),
+                SearchResult {
+                    id: None,
+                    name: "Settings".to_string(),
+                    target: "ms-settings:display".to_string(),
+                    kind: ShortcutKind::App,
+                    source: ResultSource::Everything,
+                    score: 90,
+                    use_count: 0,
+                },
+            ],
+            list_sel: 1,
+            ..Default::default()
+        };
+
+        // Virtual row: Shift+Enter (Key::OpenActions) is swallowed and view stays SearchList.
+        assert_eq!(s.handle_key(Key::OpenActions), UiCommand::None);
+        assert_eq!(s.view, ViewMode::SearchList);
+
+        // File row: Shift+Enter opens ActionPanel and requests file metadata.
+        s.list_sel = 0;
+        assert_eq!(
+            s.handle_key(Key::OpenActions),
+            UiCommand::RequestFileMeta {
+                target: r"C:\Notes.txt".to_string(),
+                kind: ShortcutKind::File,
+            }
+        );
+        assert_eq!(s.view, ViewMode::ActionPanel);
     }
 
     #[test]
@@ -3068,19 +3353,192 @@ mod tests {
         );
         assert_eq!(s.web_engine_sel, 0);
 
-        // Select index 2 and click Delete.
+        // Select index 2 and click Delete: first click arms confirmation, second emits Delete.
         s.web_engine_sel = 2;
         let del_btn = web_engine_action_btn_rect_w(WebEngineAction::Delete, win_w, win_h);
         assert_eq!(
             s.handle_click(del_btn.left + 4, del_btn.top + 4),
+            UiCommand::None
+        );
+        assert_eq!(
+            s.pending_web_engine_confirm,
+            Some(WebEngineConfirm::Delete(s.web_engines[2].id))
+        );
+        assert!(s.is_selected_web_engine_confirming_delete());
+        assert_eq!(
+            s.handle_click(del_btn.left + 4, del_btn.top + 4),
             UiCommand::DeleteWebEngine(s.web_engines[2].id)
         );
+        assert_eq!(s.pending_web_engine_confirm, None);
 
-        // Click Reset to Defaults.
+        // Click Reset to Defaults: first click arms confirmation, second emits Reset.
         let reset_btn = web_engine_reset_btn_rect_w(win_w);
+        let add_btn = web_engine_add_btn_rect_w(win_w);
+        assert!(
+            add_btn.left - reset_btn.right >= 20,
+            "Reset and Add buttons must have wide separation"
+        );
+        assert_eq!(
+            s.handle_click(reset_btn.left + 4, reset_btn.top + 4),
+            UiCommand::None
+        );
+        assert_eq!(s.pending_web_engine_confirm, Some(WebEngineConfirm::Reset));
+        assert!(s.is_confirming_web_engine_reset());
         assert_eq!(
             s.handle_click(reset_btn.left + 4, reset_btn.top + 4),
             UiCommand::ResetWebEngines
+        );
+        assert_eq!(s.pending_web_engine_confirm, None);
+    }
+
+    #[test]
+    fn web_engines_destructive_confirmations_cancel_on_escape_row_change_and_other_actions() {
+        let mut s = UiState::default();
+        s.open_web_engines();
+
+        // Default engine (index 0) cannot be deleted or disabled and must never arm confirmation.
+        assert_eq!(s.handle_key(Key::Delete), UiCommand::None);
+        assert_eq!(s.pending_web_engine_confirm, None);
+        assert_eq!(
+            s.web_engine_error.as_deref(),
+            Some("不能删除当前默认搜索引擎")
+        );
+        assert_eq!(s.handle_key(Key::Char(' ')), UiCommand::None);
+        assert_eq!(s.pending_web_engine_confirm, None);
+        assert_eq!(
+            s.web_engine_error.as_deref(),
+            Some("不能停用当前默认搜索引擎")
+        );
+
+        // Move to index 1, arm Delete via Key::Delete, and cancel with Escape without leaving view.
+        s.handle_key(Key::Down);
+        assert_eq!(s.web_engine_sel, 1);
+        let id1 = s.web_engines[1].id;
+        assert_eq!(s.handle_key(Key::Delete), UiCommand::None);
+        assert_eq!(
+            s.pending_web_engine_confirm,
+            Some(WebEngineConfirm::Delete(id1))
+        );
+        assert!(web_engine_footer_hint(&s).contains("确认删除"));
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.pending_web_engine_confirm, None);
+        assert_eq!(s.view, ViewMode::WebEngines);
+
+        // Second Escape with no confirmation pending leaves WebEngines to Settings.
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Settings);
+
+        // Reopen (preserves previous selection at index 1), arm Delete, then cancel by moving selection.
+        s.open_web_engines();
+        assert_eq!(s.web_engine_sel, 1);
+        assert_eq!(s.handle_key(Key::Delete), UiCommand::None);
+        assert!(s.pending_web_engine_confirm.is_some());
+        assert_eq!(s.handle_key(Key::Down), UiCommand::None);
+        assert_eq!(s.web_engine_sel, 2);
+        assert_eq!(s.pending_web_engine_confirm, None);
+
+        // Arm Delete on index 2 and confirm with Enter.
+        let id2 = s.web_engines[2].id;
+        assert_eq!(s.handle_key(Key::Delete), UiCommand::None);
+        assert_eq!(
+            s.pending_web_engine_confirm,
+            Some(WebEngineConfirm::Delete(id2))
+        );
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::DeleteWebEngine(id2));
+        assert_eq!(s.pending_web_engine_confirm, None);
+        assert!(s.web_engine_form.is_none());
+
+        // Arm Reset via 'r', verify footer prompt, then cancel by opening Add form via 'n'.
+        assert_eq!(s.handle_key(Key::Char('r')), UiCommand::None);
+        assert_eq!(s.pending_web_engine_confirm, Some(WebEngineConfirm::Reset));
+        assert!(web_engine_footer_hint(&s).contains("确认恢复默认"));
+        assert_eq!(s.handle_key(Key::Char('n')), UiCommand::None);
+        assert_eq!(s.pending_web_engine_confirm, None);
+        assert!(s.web_engine_form.is_some());
+
+        // Close form, arm Reset via 'r', and confirm with Enter.
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert!(s.web_engine_form.is_none());
+        assert_eq!(s.handle_key(Key::Char('r')), UiCommand::None);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::ResetWebEngines);
+        assert_eq!(s.pending_web_engine_confirm, None);
+
+        // Arm Reset via 'r' and confirm with second 'r'.
+        assert_eq!(s.handle_key(Key::Char('r')), UiCommand::None);
+        assert_eq!(s.handle_key(Key::Char('r')), UiCommand::ResetWebEngines);
+        assert_eq!(s.pending_web_engine_confirm, None);
+    }
+
+    #[test]
+    fn web_engines_keyboard_shortcuts_cover_all_actions_and_bounds() {
+        let mut s = UiState::default();
+        s.open_web_engines();
+
+        // Default footer hint lists keyboard shortcuts.
+        let hint = web_engine_footer_hint(&s);
+        assert!(hint.contains("N 添加"));
+        assert!(hint.contains("Space 启停"));
+        assert!(hint.contains("Del 删除"));
+        assert!(hint.contains("R 重置"));
+
+        // MoveUp at index 0 is a no-op; MoveDown at last index is a no-op.
+        assert_eq!(s.web_engine_sel, 0);
+        assert_eq!(s.handle_key(Key::MoveUp), UiCommand::None);
+        s.handle_key(Key::End);
+        assert_eq!(s.web_engine_sel, s.web_engines.len() - 1);
+        assert_eq!(s.handle_key(Key::MoveDown), UiCommand::None);
+
+        // '+' opens add form, Escape closes it.
+        assert_eq!(s.handle_key(Key::Char('+')), UiCommand::None);
+        assert!(s.web_engine_form.is_some());
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert!(s.web_engine_form.is_none());
+
+        // Select index 1: Space toggles enabled, 'd' sets default, MoveUp/MoveDown reorder.
+        s.handle_key(Key::Home);
+        s.handle_key(Key::Down);
+        let id1 = s.web_engines[1].id;
+        assert_eq!(
+            s.handle_key(Key::Char(' ')),
+            UiCommand::ToggleWebEngineEnabled {
+                id: id1,
+                enabled: false,
+            }
+        );
+        assert_eq!(
+            s.handle_key(Key::Char('d')),
+            UiCommand::SetDefaultWebEngine(id1)
+        );
+        let expected_up = vec![
+            s.web_engines[1].id,
+            s.web_engines[0].id,
+            s.web_engines[2].id,
+            s.web_engines[3].id,
+            s.web_engines[4].id,
+        ];
+        assert_eq!(
+            s.handle_key(Key::MoveUp),
+            UiCommand::ReorderWebEngines(expected_up)
+        );
+        assert_eq!(s.web_engine_sel, 0);
+        let expected_down = vec![
+            s.web_engines[1].id,
+            s.web_engines[0].id,
+            s.web_engines[2].id,
+            s.web_engines[3].id,
+            s.web_engines[4].id,
+        ];
+        assert_eq!(
+            s.handle_key(Key::MoveDown),
+            UiCommand::ReorderWebEngines(expected_down)
+        );
+        assert_eq!(s.web_engine_sel, 1);
+
+        // Enter with no confirmation pending opens edit form for selected row.
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert_eq!(
+            s.web_engine_form.as_ref().and_then(|f| f.editing_id),
+            Some(s.web_engines[1].id)
         );
     }
 

@@ -80,6 +80,8 @@ pub struct UiState {
     pub web_engine_scroll: usize,
     pub web_engine_form: Option<WebEngineForm>,
     pub web_engine_error: Option<String>,
+    /// Destructive WebEngines action (`Delete(id)` or `Reset`) awaiting a second trigger.
+    pub pending_web_engine_confirm: Option<WebEngineConfirm>,
     /// `true` while phase 2 (Everything IPC) for the current query is still in flight, i.e. the
     /// rendered `results` are the fast local phase-1 batch and a merged refresh will follow.
     pub search_pending: bool,
@@ -156,6 +158,7 @@ impl UiState {
             web_engine_scroll: 0,
             web_engine_form: None,
             web_engine_error: None,
+            pending_web_engine_confirm: None,
             search_pending: false,
             is_admin: false,
             storage_temporary: false,
@@ -274,6 +277,7 @@ impl UiState {
 
     pub fn set_web_engines(&mut self, engines: Vec<WebEngine>) {
         self.web_engines = engines;
+        self.pending_web_engine_confirm = None;
         if self.web_engines.is_empty() {
             self.web_engine_sel = 0;
             self.web_engine_scroll = 0;
@@ -281,6 +285,16 @@ impl UiState {
             self.web_engine_sel = self.web_engine_sel.min(self.web_engines.len() - 1);
             self.ensure_web_engine_visible();
         }
+    }
+
+    pub fn is_confirming_web_engine_reset(&self) -> bool {
+        self.pending_web_engine_confirm == Some(WebEngineConfirm::Reset)
+    }
+
+    pub fn is_selected_web_engine_confirming_delete(&self) -> bool {
+        self.web_engines.get(self.web_engine_sel).is_some_and(|e| {
+            self.pending_web_engine_confirm == Some(WebEngineConfirm::Delete(e.id))
+        })
     }
 
     pub fn ensure_web_engine_visible(&mut self) {
@@ -297,6 +311,7 @@ impl UiState {
         self.hover_pos = None;
         self.web_engine_form = None;
         self.web_engine_error = None;
+        self.pending_web_engine_confirm = None;
         if !self.web_engines.is_empty() {
             self.web_engine_sel = self.web_engine_sel.min(self.web_engines.len() - 1);
         } else {
@@ -340,6 +355,7 @@ impl UiState {
         self.clear_edit_shortcut();
         self.web_engine_form = None;
         self.web_engine_error = None;
+        self.pending_web_engine_confirm = None;
         self.hover_pos = None;
         self.drag_src = None;
         self.drag_drop_cell = None;
@@ -537,6 +553,7 @@ impl UiState {
         self.settings_grid_axis_rows = false;
         self.settings_scroll = 0;
         self.pending_confirm_target = None;
+        self.pending_web_engine_confirm = None;
         self.view = ViewMode::Settings;
     }
 
@@ -1240,8 +1257,8 @@ mod tests {
 
         s.view = ViewMode::SearchList;
         s.query = "qqzzxxjj".into();
-        let win_w = s.window_size().0;
-        let chip1 = recent_chip_rect(1, 4, win_w);
+        let (win_w, win_h) = s.window_size();
+        let chip1 = recent_chip_rect(1, 4, win_w, win_h);
         let cmd = s.handle_click(chip1.left + 10, chip1.top + 10);
         assert_eq!(cmd, UiCommand::QueryChanged("?gg rust".into()));
         assert_eq!(s.query, "?gg rust");
@@ -1251,6 +1268,40 @@ mod tests {
         let empty = s.handle_click(4, 300);
         assert_eq!(empty, UiCommand::None);
         assert_eq!(s.query, "?gg rust");
+    }
+
+    #[test]
+    fn narrow_4x2_recent_chips_match_hover_and_click_hit_tests_above_footer() {
+        let mut s = UiState::default();
+        s.settings.grid_cols = 4;
+        s.settings.grid_rows = 2;
+        s.view = ViewMode::SearchList;
+        s.set_recent_searches(vec![
+            "alpha".into(),
+            "beta".into(),
+            "gamma".into(),
+            "delta".into(),
+        ]);
+
+        let (win_w, win_h) = s.window_size();
+        assert_eq!((win_w, win_h), (424, 280));
+        let footer_top = win_h - FOOTER_H;
+
+        for (i, expected) in ["alpha", "beta", "gamma", "delta"].iter().enumerate() {
+            s.results.clear();
+            s.query.clear();
+            let chip = recent_chip_rect(i, 4, win_w, win_h);
+            assert!(chip.left >= OUTER_PAD);
+            assert!(chip.right <= win_w - OUTER_PAD);
+            assert!(chip.bottom <= footer_top - RECENT_FOOTER_MARGIN);
+
+            let cx = chip.left + chip.width() / 2;
+            let cy = chip.top + chip.height() / 2;
+            s.hover_pos = None;
+            assert!(s.handle_hover(cx, cy));
+            let cmd = s.handle_click(cx, cy);
+            assert_eq!(cmd, UiCommand::QueryChanged((*expected).to_string()));
+        }
     }
 
     #[test]
@@ -1266,7 +1317,8 @@ mod tests {
         s.set_recent_searches(vec!["readme".into()]);
         assert!(s.recent_chips_visible());
         let n = s.visible_recent_count();
-        let chip = recent_chip_rect(0, n, s.window_size().0);
+        let (win_w, win_h) = s.window_size();
+        let chip = recent_chip_rect(0, n, win_w, win_h);
         // Typing into a blank search box continues normally.
         s.handle_key(Key::Char('n'));
         assert_eq!(s.query, "n");
