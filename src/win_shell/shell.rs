@@ -93,32 +93,52 @@ pub fn run_as_admin(target: &str) {
     shell_execute(0, "runas", target, None, None, SW_SHOWNORMAL);
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RevealAction {
+    OpenDir(String),
+    SelectFile(String),
+    None,
+}
+
+fn resolve_reveal_action(target: &str) -> RevealAction {
+    let p = Path::new(target);
+    if p.is_dir() {
+        RevealAction::OpenDir(target.to_string())
+    } else if p.exists() {
+        RevealAction::SelectFile(target.to_string())
+    } else if let Some(parent) = p.parent().and_then(|d| d.to_str()) {
+        if !parent.is_empty() && Path::new(parent).exists() {
+            RevealAction::OpenDir(parent.to_string())
+        } else {
+            RevealAction::None
+        }
+    } else {
+        RevealAction::None
+    }
+}
+
 /// Reveals the target in File Explorer (`SHOpenFolderAndSelectItems` for files, direct folder
 /// open for directories) without raw command-line string interpolation.
 /// Returns `true` when the target or its parent directory exists and Explorer launches successfully.
 pub fn reveal_in_explorer(target: &str) -> bool {
-    let p = Path::new(target);
-    if p.is_dir() {
-        shell_execute(0, "open", target, None, None, SW_SHOWNORMAL) > 32
-    } else if p.exists() {
-        let _com = ComGuard::init_sta();
-        let target_w = to_wide(target);
-        unsafe {
-            let pidl = ILCreateFromPathW(target_w.as_ptr());
-            if pidl.is_null() {
-                return false;
+    match resolve_reveal_action(target) {
+        RevealAction::OpenDir(dir) => {
+            shell_execute(0, "open", &dir, None, None, SW_SHOWNORMAL) > 32
+        }
+        RevealAction::SelectFile(file) => {
+            let _com = ComGuard::init_sta();
+            let target_w = to_wide(&file);
+            unsafe {
+                let pidl = ILCreateFromPathW(target_w.as_ptr());
+                if pidl.is_null() {
+                    return false;
+                }
+                let hr = SHOpenFolderAndSelectItems(pidl, 0, null(), 0);
+                ILFree(pidl);
+                hr >= 0
             }
-            let hr = SHOpenFolderAndSelectItems(pidl, 0, null(), 0);
-            ILFree(pidl);
-            hr >= 0
         }
-    } else if let Some(parent) = p.parent().and_then(|d| d.to_str()) {
-        if !parent.is_empty() && Path::new(parent).exists() {
-            return shell_execute(0, "open", parent, None, None, SW_SHOWNORMAL) > 32;
-        }
-        false
-    } else {
-        false
+        RevealAction::None => false,
     }
 }
 
@@ -169,6 +189,10 @@ fn filetime_to_string(ft: FILETIME) -> String {
     #[cfg(not(windows))]
     let _ = ft;
     String::new()
+}
+
+fn combine_file_size(high: u32, low: u32) -> u64 {
+    ((high as u64) << 32) | (low as u64)
 }
 
 /// Collects metadata for the ActionPanel preview pane.
@@ -222,7 +246,7 @@ pub fn get_file_meta(target: &str, kind: ShortcutKind) -> FileMeta {
     let size_bytes = if is_dir {
         0
     } else {
-        ((data.nFileSizeHigh as u64) << 32) | (data.nFileSizeLow as u64)
+        combine_file_size(data.nFileSizeHigh, data.nFileSizeLow)
     };
     let size_text = if is_dir {
         "-".to_string()
@@ -328,15 +352,19 @@ pub fn destroy_hicon(hicon: isize) {
 // File & folder picker dialogs
 // ============================================================================
 
-/// Opens a Win32 file picker dialog (`GetOpenFileNameW`).
-/// When `exe_filter` is true, defaults to executable files (`*.exe;*.lnk;*.bat;*.cmd`).
-pub fn pick_file_dialog(hwnd: isize, exe_filter: bool) -> Option<String> {
+fn file_dialog_filter_utf16(exe_filter: bool) -> Vec<u16> {
     let filter_str = if exe_filter {
         "可执行文件 (*.exe;*.lnk;*.bat;*.cmd)\0*.exe;*.lnk;*.bat;*.cmd\0所有文件 (*.*)\0*.*\0\0"
     } else {
         "所有文件 (*.*)\0*.*\0\0"
     };
-    let filter_w: Vec<u16> = filter_str.encode_utf16().collect();
+    filter_str.encode_utf16().collect()
+}
+
+/// Opens a Win32 file picker dialog (`GetOpenFileNameW`).
+/// When `exe_filter` is true, defaults to executable files (`*.exe;*.lnk;*.bat;*.cmd`).
+pub fn pick_file_dialog(hwnd: isize, exe_filter: bool) -> Option<String> {
+    let filter_w = file_dialog_filter_utf16(exe_filter);
     let mut file_buf = vec![0u16; MAX_PATH as usize * 2];
 
     unsafe {
@@ -440,5 +468,97 @@ mod tests {
         assert_eq!(missing_meta.file_type, "EXE文件");
         assert_eq!(missing_meta.modified_text, "文件不存在");
         assert_eq!(missing_meta.size_text, "-");
+
+        // Path without parent falls back to target for `location`, and missing Folder sets `is_dir`.
+        let bare = "rs_launcher_missing_without_parent.txt";
+        let bare_meta = get_file_meta(bare, ShortcutKind::File);
+        assert_eq!(bare_meta.location, bare);
+        assert_eq!(bare_meta.modified_text, "文件不存在");
+        assert!(!bare_meta.is_dir);
+
+        let missing_dir = unique_temp_path("missing_dir", "");
+        let missing_dir_meta = get_file_meta(missing_dir.to_str().unwrap(), ShortcutKind::Folder);
+        assert!(missing_dir_meta.is_dir);
+        assert_eq!(missing_dir_meta.file_type, "文件夹");
+        assert_eq!(missing_dir_meta.modified_text, "文件不存在");
+        assert_eq!(missing_dir_meta.size_text, "-");
+    }
+
+    #[test]
+    fn combine_file_size_combines_high_and_low_words() {
+        assert_eq!(combine_file_size(0, 0), 0);
+        assert_eq!(combine_file_size(0, u32::MAX), u32::MAX as u64);
+        assert_eq!(combine_file_size(1, 0), 1u64 << 32);
+        assert_eq!(combine_file_size(2, 512), (2u64 << 32) + 512);
+        assert_eq!(combine_file_size(u32::MAX, u32::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn resolve_reveal_action_covers_all_four_branches() {
+        let root_dir = unique_temp_path("reveal_root", "");
+        fs::create_dir_all(&root_dir).unwrap();
+        let root_str = root_dir.to_str().unwrap();
+
+        // 1. Existing directory -> OpenDir(target)
+        assert_eq!(
+            resolve_reveal_action(root_str),
+            RevealAction::OpenDir(root_str.to_string())
+        );
+
+        // 2. Existing file -> SelectFile(target)
+        let existing_file = root_dir.join("sample.txt");
+        fs::write(&existing_file, b"ok").unwrap();
+        let file_str = existing_file.to_str().unwrap();
+        assert_eq!(
+            resolve_reveal_action(file_str),
+            RevealAction::SelectFile(file_str.to_string())
+        );
+
+        // 3. Missing file with existing parent -> OpenDir(parent)
+        let missing_in_root = root_dir.join("missing_child.txt");
+        assert_eq!(
+            resolve_reveal_action(missing_in_root.to_str().unwrap()),
+            RevealAction::OpenDir(root_str.to_string())
+        );
+
+        // 4. Missing file with missing parent -> None
+        let missing_nested = root_dir.join("no_such_subdir").join("missing.txt");
+        assert_eq!(
+            resolve_reveal_action(missing_nested.to_str().unwrap()),
+            RevealAction::None
+        );
+        assert_eq!(resolve_reveal_action(""), RevealAction::None);
+
+        let _ = fs::remove_file(&existing_file);
+        let _ = fs::remove_dir(&root_dir);
+    }
+
+    #[test]
+    fn file_dialog_filter_utf16_double_nul_and_pairs() {
+        let exe_filter = file_dialog_filter_utf16(true);
+        assert!(exe_filter.len() >= 2);
+        assert_eq!(&exe_filter[exe_filter.len() - 2..], &[0, 0]);
+        let exe_parts: Vec<String> = exe_filter[..exe_filter.len() - 2]
+            .split(|&u| u == 0)
+            .map(String::from_utf16_lossy)
+            .collect();
+        assert_eq!(
+            exe_parts,
+            vec![
+                "可执行文件 (*.exe;*.lnk;*.bat;*.cmd)",
+                "*.exe;*.lnk;*.bat;*.cmd",
+                "所有文件 (*.*)",
+                "*.*",
+            ]
+        );
+
+        let all_filter = file_dialog_filter_utf16(false);
+        assert!(all_filter.len() >= 2);
+        assert_eq!(&all_filter[all_filter.len() - 2..], &[0, 0]);
+        let all_parts: Vec<String> = all_filter[..all_filter.len() - 2]
+            .split(|&u| u == 0)
+            .map(String::from_utf16_lossy)
+            .collect();
+        assert_eq!(all_parts, vec!["所有文件 (*.*)", "*.*"]);
     }
 }

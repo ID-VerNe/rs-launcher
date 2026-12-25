@@ -55,16 +55,34 @@ impl Index<usize> for Fonts {
 }
 
 impl Fonts {
-    unsafe fn optical_dy_for(&self, dc: HDC, font: isize) -> i32 {
+    #[cfg(test)]
+    pub(crate) fn from_handles(handles: [isize; F_COUNT]) -> Self {
+        Self {
+            handles,
+            optical_dy: [const { Cell::new(None) }; F_COUNT],
+        }
+    }
+
+    pub(crate) fn clear_optical_cache(&mut self) {
+        for dy in &mut self.optical_dy {
+            dy.set(None);
+        }
+    }
+
+    pub(crate) fn optical_dy_with(&self, font: isize, measure: impl FnOnce() -> i32) -> i32 {
         if let Some(idx) = self.handles.iter().position(|&h| h == font && h != 0) {
             if let Some(dy) = self.optical_dy[idx].get() {
                 return dy;
             }
-            let dy = measure_optical_center_dy(dc, font);
+            let dy = measure();
             self.optical_dy[idx].set(Some(dy));
             return dy;
         }
-        measure_optical_center_dy(dc, font)
+        measure()
+    }
+
+    unsafe fn optical_dy_for(&self, dc: HDC, font: isize) -> i32 {
+        self.optical_dy_with(font, || measure_optical_center_dy(dc, font))
     }
 }
 
@@ -145,13 +163,13 @@ pub unsafe fn create_fonts(scale: f32) -> Fonts {
 /// # Safety
 /// Every non-zero handle in `fonts` must be a valid GDI font handle owned by the caller.
 pub unsafe fn destroy_fonts(fonts: &mut Fonts) {
-    for (f, dy) in fonts.handles.iter_mut().zip(fonts.optical_dy.iter_mut()) {
+    for f in &mut fonts.handles {
         if *f != 0 {
             DeleteObject(*f as _);
             *f = 0;
         }
-        dy.set(None);
     }
+    fonts.clear_optical_cache();
 }
 
 pub(crate) const fn centered_square_rect(outer: Rect, top_offset: i32, size: i32) -> Rect {
@@ -178,9 +196,13 @@ pub(crate) unsafe fn fill_rect_gdi(dc: HDC, l: i32, t: i32, r: i32, b: i32, c: R
     }
 }
 
-unsafe fn make_round_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> *mut GpPath {
+fn clamp_round_radius(w: f32, h: f32, r: f32) -> f32 {
     let max_r = (w.min(h) / 2.0).max(0.5);
-    let r = r.clamp(0.5, max_r);
+    r.clamp(0.5, max_r)
+}
+
+unsafe fn make_round_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> *mut GpPath {
+    let r = clamp_round_radius(w, h, r);
     let d = r * 2.0;
     let mut path: *mut GpPath = null_mut();
     if GdipCreatePath(FillModeAlternate, &mut path) != 0 || path.is_null() {
@@ -811,6 +833,28 @@ pub(crate) unsafe fn draw_footer(
     }
 }
 
+fn scrollbar_thumb_rect(
+    track_top: i32,
+    track_bottom: i32,
+    right_x: i32,
+    scroll_row: usize,
+    visible_rows: usize,
+    total_rows: usize,
+) -> Option<Rect> {
+    if total_rows <= visible_rows || track_bottom <= track_top {
+        return None;
+    }
+    let track_h = track_bottom - track_top;
+    let thumb_h = ((track_h as f32 * visible_rows as f32 / total_rows as f32).round() as i32)
+        .max(24)
+        .min(track_h);
+    let max_scroll = (total_rows - visible_rows).max(1);
+    let thumb_y = track_top
+        + ((track_h - thumb_h) as f32 * scroll_row as f32 / max_scroll as f32).round() as i32;
+    // 6px-wide pill thumb in `scrollbar` (>= 3:1 against `bg`) so it stays visible on both themes.
+    Some(Rect::new(right_x - 8, thumb_y, right_x - 2, thumb_y + thumb_h))
+}
+
 pub(crate) unsafe fn draw_scrollbar(
     g: *mut GpGraphics,
     ctx: &PaintCtx<'_>,
@@ -821,18 +865,16 @@ pub(crate) unsafe fn draw_scrollbar(
     visible_rows: usize,
     total_rows: usize,
 ) {
-    if total_rows <= visible_rows || track_bottom <= track_top {
+    let Some(bar) = scrollbar_thumb_rect(
+        track_top,
+        track_bottom,
+        right_x,
+        scroll_row,
+        visible_rows,
+        total_rows,
+    ) else {
         return;
-    }
-    let track_h = track_bottom - track_top;
-    let thumb_h = ((track_h as f32 * visible_rows as f32 / total_rows as f32).round() as i32)
-        .max(24)
-        .min(track_h);
-    let max_scroll = (total_rows - visible_rows).max(1);
-    let thumb_y = track_top
-        + ((track_h - thumb_h) as f32 * scroll_row as f32 / max_scroll as f32).round() as i32;
-    // 6px-wide pill thumb in `scrollbar` (>= 3:1 against `bg`) so it stays visible on both themes.
-    let bar = Rect::new(right_x - 8, thumb_y, right_x - 2, thumb_y + thumb_h);
+    };
     fill_round(g, ctx, bar, 3, ctx.pal.scrollbar);
 }
 
@@ -853,12 +895,16 @@ pub(crate) unsafe fn draw_back_button(dc: HDC, g: *mut GpGraphics, ctx: &PaintCt
     );
 }
 
+fn clamp_toast_width(text_width_px: i32, scale: f32, win_w: i32) -> i32 {
+    let raw_w = (text_width_px as f32 / scale).ceil() as i32 + 28;
+    raw_w.clamp(0, (win_w - 24).max(0))
+}
+
 pub(crate) unsafe fn draw_toast(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>, msg: &str) {
     let (win_w, win_h) = ctx.state.window_size();
-    let raw_w = (text_width(dc, ctx.fonts[F_SMALL], msg) as f32 / ctx.scale).ceil() as i32 + 28;
     // Clamp so long messages (e.g. updater errors) stay inside the window; the text then
     // ellipsizes instead of being clipped off-screen.
-    let w = raw_w.clamp(0, win_w - 24);
+    let w = clamp_toast_width(text_width(dc, ctx.fonts[F_SMALL], msg), ctx.scale, win_w);
     let r = Rect::new(
         (win_w - w) / 2,
         win_h - 46,
@@ -940,5 +986,252 @@ mod tests {
     fn optical_shift_can_be_negative_when_ink_sits_high() {
         // Ink body far above the line-box centre must nudge the other way (down).
         assert_eq!(optical_shift_from_metrics(4, 16, 12, 12), -10);
+    }
+
+    #[test]
+    fn fonts_optical_dy_with_caches_hits_skips_unknown_or_zero_and_clears() {
+        use super::{F_COUNT, Fonts};
+
+        let mut fonts = Fonts::from_handles([101, 202, 0, 0, 0, 0, 0]);
+        let mut calls = 0;
+
+        // First call measures and caches; second call hits cache without calling `measure`.
+        let dy1 = fonts.optical_dy_with(101, || {
+            calls += 1;
+            2
+        });
+        let dy2 = fonts.optical_dy_with(101, || {
+            calls += 1;
+            99
+        });
+        assert_eq!(dy1, 2);
+        assert_eq!(dy2, 2);
+        assert_eq!(calls, 1);
+
+        // Distinct font slot caches independently.
+        let other = fonts.optical_dy_with(202, || {
+            calls += 1;
+            -1
+        });
+        assert_eq!(other, -1);
+        assert_eq!(calls, 2);
+
+        // Unknown handle is never cached.
+        let u1 = fonts.optical_dy_with(999, || {
+            calls += 1;
+            3
+        });
+        let u2 = fonts.optical_dy_with(999, || {
+            calls += 1;
+            4
+        });
+        assert_eq!((u1, u2), (3, 4));
+        assert_eq!(calls, 4);
+
+        // Zero handle is never cached even though `handles` contains 0 slots.
+        let z1 = fonts.optical_dy_with(0, || {
+            calls += 1;
+            5
+        });
+        let z2 = fonts.optical_dy_with(0, || {
+            calls += 1;
+            6
+        });
+        assert_eq!((z1, z2), (5, 6));
+        assert_eq!(calls, 6);
+
+        // Clearing cache forces re-measurement so reused HFONT handles never read stale offsets.
+        fonts.clear_optical_cache();
+        let refreshed = fonts.optical_dy_with(101, || {
+            calls += 1;
+            7
+        });
+        assert_eq!(refreshed, 7);
+        assert_eq!(calls, 7);
+
+        // `destroy_fonts` on all-zero handles clears cached entries safely without calling GDI.
+        let mut zero_fonts = Fonts::from_handles([0; F_COUNT]);
+        unsafe {
+            super::destroy_fonts(&mut zero_fonts);
+        }
+        assert_eq!(zero_fonts[0], 0);
+    }
+
+    #[test]
+    fn active_fonts_guard_restores_nested_pointers() {
+        use super::{ACTIVE_FONTS, ActiveFontsGuard, F_COUNT, Fonts};
+
+        let fonts_a = Fonts::from_handles([1; F_COUNT]);
+        let fonts_b = Fonts::from_handles([2; F_COUNT]);
+        let ptr_a = &fonts_a as *const Fonts;
+        let ptr_b = &fonts_b as *const Fonts;
+
+        assert!(ACTIVE_FONTS.with(|slot| slot.get()).is_null());
+        {
+            let _outer = ActiveFontsGuard::enter(&fonts_a);
+            assert_eq!(ACTIVE_FONTS.with(|slot| slot.get()), ptr_a);
+            {
+                let _inner = ActiveFontsGuard::enter(&fonts_b);
+                assert_eq!(ACTIVE_FONTS.with(|slot| slot.get()), ptr_b);
+            }
+            assert_eq!(ACTIVE_FONTS.with(|slot| slot.get()), ptr_a);
+        }
+        assert!(ACTIVE_FONTS.with(|slot| slot.get()).is_null());
+    }
+
+    #[test]
+    fn button_colors_respects_priority_and_hover() {
+        use super::button_colors;
+        use crate::theme::Palette;
+
+        for pal in [&Palette::LIGHT, &Palette::DARK] {
+            // Disabled overrides primary, active, and hover.
+            assert_eq!(
+                button_colors(pal, true, true, false, true),
+                (pal.panel_bg, pal.faint, Some(pal.border))
+            );
+            assert_eq!(
+                button_colors(pal, false, false, false, false),
+                (pal.panel_bg, pal.faint, Some(pal.border))
+            );
+
+            // Primary overrides active and reacts to hover.
+            assert_eq!(
+                button_colors(pal, true, true, true, false),
+                (pal.accent, pal.accent_text, None)
+            );
+            assert_eq!(
+                button_colors(pal, true, false, true, true),
+                (pal.accent_hover, pal.accent_text, None)
+            );
+
+            // Active uses accent fill without hover change.
+            assert_eq!(
+                button_colors(pal, false, true, true, false),
+                (pal.accent, pal.accent_text, None)
+            );
+            assert_eq!(
+                button_colors(pal, false, true, true, true),
+                (pal.accent, pal.accent_text, None)
+            );
+
+            // Neutral reacts to hover with control_hover and btn_border.
+            assert_eq!(
+                button_colors(pal, false, false, true, false),
+                (pal.panel_bg, pal.text, Some(pal.btn_border))
+            );
+            assert_eq!(
+                button_colors(pal, false, false, true, true),
+                (pal.control_hover, pal.text, Some(pal.btn_border))
+            );
+        }
+    }
+
+    #[test]
+    fn centered_square_rect_centers_horizontally_with_top_offset() {
+        use super::centered_square_rect;
+        use crate::ui_state::Rect;
+
+        let r = centered_square_rect(Rect::new(10, 20, 110, 100), 8, 32);
+        assert_eq!(r, Rect::new(44, 28, 76, 60));
+        assert_eq!(r.width(), 32);
+        assert_eq!(r.height(), 32);
+
+        let odd = centered_square_rect(Rect::new(0, 0, 51, 50), 5, 20);
+        assert_eq!(odd, Rect::new(15, 5, 35, 25));
+    }
+
+    #[test]
+    fn resolve_icon_src_prefers_cached_custom_icon_else_fallback() {
+        use super::{F_COUNT, Fonts, resolve_icon_src};
+        use crate::model::normalize_target_key;
+        use crate::theme::Palette;
+        use crate::ui_paint::PaintCtx;
+        use crate::ui_state::UiState;
+        use std::collections::HashMap;
+
+        let state = UiState::default();
+        let fonts = Fonts::from_handles([0; F_COUNT]);
+        let mut icons_large = HashMap::new();
+        icons_large.insert(normalize_target_key(r"C:\icons\custom.ico"), 42);
+        icons_large.insert(normalize_target_key(r"C:\icons\zero.ico"), 0);
+        let icons_small = HashMap::new();
+
+        let ctx = PaintCtx {
+            state: &state,
+            pal: &Palette::LIGHT,
+            scale: 1.0,
+            fonts: &fonts,
+            icons_large: &icons_large,
+            icons_small: &icons_small,
+        };
+
+        let fallback = r"C:\Apps\tool.exe";
+        assert_eq!(resolve_icon_src(&ctx, None, fallback), fallback);
+        assert_eq!(resolve_icon_src(&ctx, Some("   "), fallback), fallback);
+        assert_eq!(
+            resolve_icon_src(&ctx, Some(r"C:\icons\missing.ico"), fallback),
+            fallback
+        );
+        assert_eq!(
+            resolve_icon_src(&ctx, Some(r"C:\icons\zero.ico"), fallback),
+            fallback
+        );
+        assert_eq!(
+            resolve_icon_src(&ctx, Some(r"C:\icons\custom.ico"), fallback),
+            r"C:\icons\custom.ico"
+        );
+    }
+
+    #[test]
+    fn scrollbar_thumb_rect_handles_bounds_and_clamping() {
+        use super::scrollbar_thumb_rect;
+        use crate::ui_state::Rect;
+
+        // No scrollbar when all rows fit or track is degenerate.
+        assert_eq!(scrollbar_thumb_rect(10, 210, 700, 0, 6, 6), None);
+        assert_eq!(scrollbar_thumb_rect(10, 210, 700, 0, 6, 3), None);
+        assert_eq!(scrollbar_thumb_rect(100, 100, 700, 0, 6, 20), None);
+        assert_eq!(scrollbar_thumb_rect(120, 100, 700, 0, 6, 20), None);
+
+        // Top and bottom scroll positions align with track_top and track_bottom.
+        let top = scrollbar_thumb_rect(20, 220, 700, 0, 5, 20).unwrap();
+        assert_eq!(top, Rect::new(692, 20, 698, 70));
+        assert_eq!(top.width(), 6);
+
+        let bottom = scrollbar_thumb_rect(20, 220, 700, 15, 5, 20).unwrap();
+        assert_eq!(bottom, Rect::new(692, 170, 698, 220));
+
+        // Huge list clamps thumb height to minimum 24px.
+        let min_thumb = scrollbar_thumb_rect(0, 200, 700, 0, 5, 5000).unwrap();
+        assert_eq!(min_thumb.height(), 24);
+
+        // Very short track clamps thumb height to track_h.
+        let tiny_track = scrollbar_thumb_rect(10, 26, 700, 0, 5, 50).unwrap();
+        assert_eq!(tiny_track, Rect::new(692, 10, 698, 26));
+    }
+
+    #[test]
+    fn clamp_toast_width_scales_and_clamps_to_window() {
+        use super::clamp_toast_width;
+
+        assert_eq!(clamp_toast_width(100, 1.0, 720), 128);
+        assert_eq!(clamp_toast_width(100, 1.25, 720), 108);
+        assert_eq!(clamp_toast_width(0, 1.0, 720), 28);
+        // Oversized toast clamps to win_w - 24.
+        assert_eq!(clamp_toast_width(2000, 1.0, 720), 696);
+        // Degenerate narrow window clamps safely to 0 without panicking.
+        assert_eq!(clamp_toast_width(100, 1.0, 20), 0);
+    }
+
+    #[test]
+    fn clamp_round_radius_respects_min_and_half_extent() {
+        use super::clamp_round_radius;
+
+        assert!((clamp_round_radius(100.0, 40.0, 8.0) - 8.0).abs() < 1e-6);
+        assert!((clamp_round_radius(100.0, 20.0, 30.0) - 10.0).abs() < 1e-6);
+        assert!((clamp_round_radius(100.0, 40.0, 0.0) - 0.5).abs() < 1e-6);
+        assert!((clamp_round_radius(100.0, 40.0, -5.0) - 0.5).abs() < 1e-6);
+        assert!((clamp_round_radius(0.0, 0.0, 10.0) - 0.5).abs() < 1e-6);
     }
 }
