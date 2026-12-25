@@ -76,19 +76,30 @@ pub const ADD_TAB_W: i32 = 128;
 pub const ADD_TAB_H: i32 = 34;
 pub const ADD_TAB_GAP: i32 = 10;
 
-// AddView -> Software grid
-pub const ADD_SW_ORIGIN_Y: i32 = 68;
-pub const ADD_SW_CELL_H: i32 = 88;
+// AddView -> Software filter + grid
+pub const ADD_SW_FILTER_Y: i32 = 68;
+pub const ADD_SW_FILTER_H: i32 = 34;
+pub const ADD_SW_VISIBLE_ROWS: usize = 3;
+pub const ADD_SW_ORIGIN_Y: i32 = 108;
+pub const ADD_SW_CELL_H: i32 = 82;
+pub const ADD_PORTABLE_BTN: Rect = Rect::new(
+    OUTER_PAD,
+    WIN_H - FOOTER_H - 40,
+    OUTER_PAD + 244,
+    WIN_H - FOOTER_H - 8,
+);
 
 // AddView -> Url form (right edge = win_w - 32, mirroring the 32px label column on the left)
 pub const URL_FORM_PAD_R: i32 = 32;
 pub const URL_SUBMIT_BTN: Rect = Rect::new(112, 268, 248, 308);
+pub const EDIT_CANCEL_BTN: Rect = Rect::new(260, 268, 360, 308);
 
 // AddView -> Files picker buttons
 pub const PICK_FILE_BTN: Rect = Rect::new(112, 130, 312, 180);
 pub const PICK_FOLDER_BTN: Rect = Rect::new(340, 130, 540, 180);
 
 // Settings rows (7 rows: hotkey, theme, autostart, grid size, everything status, admin, updater)
+pub const SETTINGS_ROW_COUNT: usize = 7;
 pub const SETTINGS_ROW_Y0: i32 = 58;
 pub const SETTINGS_ROW_H: i32 = 42;
 pub const SETTINGS_ROW_GAP: i32 = 6;
@@ -280,8 +291,22 @@ pub const fn action_preview_rect_sz(win_w: i32, win_h: i32) -> Rect {
     )
 }
 
+pub const fn add_sw_filter_rect_w(win_w: i32) -> Rect {
+    Rect::new(
+        OUTER_PAD,
+        ADD_SW_FILTER_Y,
+        win_w - OUTER_PAD,
+        ADD_SW_FILTER_Y + ADD_SW_FILTER_H,
+    )
+}
+
 pub const fn add_portable_btn_h(win_h: i32) -> Rect {
-    Rect::new(OUTER_PAD, win_h - 54, OUTER_PAD + 244, win_h - 18)
+    Rect::new(
+        OUTER_PAD,
+        win_h - FOOTER_H - 40,
+        OUTER_PAD + 244,
+        win_h - FOOTER_H - 8,
+    )
 }
 
 pub const fn url_title_input_w(win_w: i32) -> Rect {

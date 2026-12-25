@@ -174,6 +174,30 @@ pub fn search_list_footer_hint(state: &UiState) -> String {
     }
 }
 
+/// Tab-specific footer keyboard hints for `AddView`.
+pub fn add_view_footer_hint(tab: super::types::AddTab, has_filter: bool) -> &'static str {
+    match tab {
+        super::types::AddTab::Software if has_filter => {
+            "输入筛选   ↑↓←→ 选择   ↵ 固定/移除   Tab 切页   Esc 清空筛选"
+        }
+        super::types::AddTab::Software => {
+            "输入筛选   ↑↓←→ 选择   ↵ 固定/移除   Tab 切页   Esc 返回"
+        }
+        super::types::AddTab::Url => "Tab 切换输入框   Ctrl+Tab 切页   ↵ 添加   Esc 返回",
+        super::types::AddTab::Files => "←→ 选择   ↵ 打开选择框   Tab 切页   Esc 返回",
+    }
+}
+
+/// Footer keyboard hint for `ViewMode::Settings`.
+pub fn settings_footer_hint() -> &'static str {
+    "↑↓ 选择设置项   ←→ 调整   ↵ 确认/切换行列   Esc 返回"
+}
+
+/// Footer keyboard hint for `ViewMode::EditShortcut`.
+pub fn edit_shortcut_footer_hint() -> &'static str {
+    "Tab 切换输入框   ↵ 保存   Esc 取消"
+}
+
 impl UiState {
     /// Recent-search chips appear in the empty state when history exists and nothing is pending.
     pub fn recent_chips_visible(&self) -> bool {

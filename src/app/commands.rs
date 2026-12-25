@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use launcher::db::{Database, DbResult};
+use launcher::db::{Database, DbError, DbResult};
 use launcher::everything_mgr::{self, EverythingStatus};
 use launcher::model::{AppSettings, SearchResult, Shortcut, ShortcutKind};
 use launcher::search;
-use launcher::ui_state::{ActionItem, UiCommand, UiState};
+use launcher::ui_state::{ActionItem, UiCommand, UiState, ViewMode};
 use launcher::updater::{self, UpdateInfo, UpdateStatus};
 use launcher::win_shell;
 use windows_sys::Win32::Foundation::HWND;
@@ -207,6 +207,35 @@ fn plan_shell_action_outcome(ok: bool, fail_msg: &'static str) -> ShellActionOut
         ShellActionOutcome::HideWindow
     } else {
         ShellActionOutcome::ShowToast(fail_msg)
+    }
+}
+
+fn apply_update_shortcut(
+    db: &Database,
+    ui: &mut UiState,
+    id: i64,
+    name: &str,
+    target: &str,
+    kind: ShortcutKind,
+    icon_path: Option<&str>,
+) -> Option<&'static str> {
+    match db.update_shortcut(id, name, target, kind, icon_path) {
+        Ok(updated) => {
+            if let Ok(list) = db.list_shortcuts() {
+                ui.reload_shortcuts_preserving_id(list, Some(updated.id));
+            }
+            ui.clear_edit_shortcut();
+            ui.view = ViewMode::Grid;
+            Some("已保存修改")
+        }
+        Err(DbError::DuplicateTarget(_)) => {
+            ui.edit_error = Some("该目标已存在，请勿重复添加".to_string());
+            None
+        }
+        Err(e) => {
+            ui.edit_error = Some(e.to_string());
+            None
+        }
     }
 }
 
@@ -545,6 +574,30 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                     Err(e) => app.show_toast(e),
                 },
             );
+        }
+        UiCommand::UpdateShortcut {
+            id,
+            name,
+            target,
+            kind,
+            icon_path,
+        } => {
+            App::with(|app| {
+                if let Some(msg) = apply_update_shortcut(
+                    &app.db,
+                    &mut app.ui,
+                    id,
+                    &name,
+                    &target,
+                    kind,
+                    icon_path.as_deref(),
+                ) {
+                    app.ensure_visible_icons();
+                    app.show_toast(msg);
+                } else {
+                    app.invalidate();
+                }
+            });
         }
         UiCommand::RemoveShortcutByTarget(target) => {
             App::with(|app| {
@@ -1205,6 +1258,69 @@ mod tests {
         assert_eq!(removed, "已移除");
         assert!(ui.shortcuts.is_empty());
         assert!(db.list_shortcuts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn apply_update_shortcut_preserves_grid_position_and_usage_and_surfaces_duplicates() {
+        let mut db = Database::open_in_memory().unwrap();
+        let mut ui = UiState::new(AppSettings::default());
+
+        let sc1 = db
+            .add_shortcut("GitHub", "https://github.com", ShortcutKind::Url, None)
+            .unwrap();
+        let sc2 = db
+            .add_shortcut("Docs", "https://docs.rs", ShortcutKind::Url, None)
+            .unwrap();
+        db.set_shortcut_positions(&[(sc1.id, 3, 2), (sc2.id, 4, 2)])
+            .unwrap();
+        db.increment_usage(sc1.id).unwrap();
+        db.increment_usage(sc1.id).unwrap();
+
+        let reloaded = db.list_shortcuts().unwrap();
+        ui.set_shortcuts(reloaded);
+        let sc1_before = ui
+            .shortcuts
+            .iter()
+            .find(|s| s.id == sc1.id)
+            .unwrap()
+            .clone();
+        ui.open_edit_shortcut(&sc1_before);
+
+        // Duplicate target fails inline and stays on EditShortcut.
+        let dup_toast = apply_update_shortcut(
+            &db,
+            &mut ui,
+            sc1.id,
+            "Dup",
+            "https://docs.rs",
+            ShortcutKind::Url,
+            None,
+        );
+        assert_eq!(dup_toast, None);
+        assert_eq!(ui.view, ViewMode::EditShortcut);
+        assert!(ui.edit_error.is_some());
+
+        // Valid update succeeds, preserves grid coordinates/sort_order/use_count, returns to Grid.
+        let ok_toast = apply_update_shortcut(
+            &db,
+            &mut ui,
+            sc1.id,
+            "GH",
+            "https://github.com/ID-VerNe",
+            ShortcutKind::Url,
+            None,
+        );
+        assert_eq!(ok_toast, Some("已保存修改"));
+        assert_eq!(ui.view, ViewMode::Grid);
+        assert!(ui.edit_error.is_none());
+
+        let updated = ui.shortcuts.iter().find(|s| s.id == sc1.id).unwrap();
+        assert_eq!(updated.name, "GH");
+        assert_eq!(updated.target, "https://github.com/ID-VerNe");
+        assert_eq!(updated.grid_col, Some(3));
+        assert_eq!(updated.grid_row, Some(2));
+        assert_eq!(updated.sort_order, sc1_before.sort_order);
+        assert_eq!(updated.use_count, 2);
     }
 
     #[test]

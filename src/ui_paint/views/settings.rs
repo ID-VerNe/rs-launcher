@@ -40,8 +40,21 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     let (win_w, _) = ctx.state.window_size();
     let row_card = |row_idx: usize, title: &str, subtitle: &str, text_right: i32, sub_color| {
         let r = ui_state::settings_row_rect_w(row_idx, win_w);
+        let focused = row_idx == ctx.state.settings_focus;
         fill_round(g, ctx, r, RADIUS_PANEL, ctx.pal.panel_bg);
-        stroke_round(g, ctx, r, RADIUS_PANEL, ctx.pal.border, 1.0, false);
+        stroke_round(
+            g,
+            ctx,
+            r,
+            RADIUS_PANEL,
+            if focused {
+                ctx.pal.accent
+            } else {
+                ctx.pal.border
+            },
+            if focused { 1.6 } else { 1.0 },
+            false,
+        );
         let right = text_right.max(r.left + 16);
         let tr = Rect::new(r.left + 16, r.top + 4, right, r.top + 23);
         let sr = Rect::new(r.left + 16, r.top + 22, right, r.bottom - 4);
@@ -169,10 +182,17 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             minus_r.left - 4,
             minus_r.bottom,
         );
+        let axis_focused =
+            ctx.state.settings_focus == 3 && ctx.state.settings_grid_axis_rows == is_rows;
+        let lbl_color = if axis_focused {
+            ctx.pal.accent
+        } else {
+            ctx.pal.dim
+        };
         draw_text(
             dc,
             ctx.fonts[F_SMALL],
-            ctx.pal.dim,
+            lbl_color,
             ctx.rect(lbl_r),
             label,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
@@ -305,5 +325,5 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         !ctx.state.update_status.is_busy(),
     );
 
-    draw_footer(dc, g, ctx, "Esc 返回", false);
+    draw_footer(dc, g, ctx, ui_state::settings_footer_hint(), false);
 }

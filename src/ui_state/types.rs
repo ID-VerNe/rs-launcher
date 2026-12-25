@@ -9,6 +9,7 @@ pub enum ViewMode {
     ActionPanel,
     AddView(AddTab),
     Settings,
+    EditShortcut,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +89,18 @@ pub enum UrlField {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesBtn {
+    File,
+    Folder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditField {
+    Name,
+    Target,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsHit {
     Hotkey(HotkeyMode),
     HotkeyCustom,
@@ -108,6 +121,8 @@ pub enum Key {
     Right,
     Enter,
     Tab,
+    NextTab,
+    PrevTab,
     Escape,
     Backspace,
     Home,
@@ -144,6 +159,13 @@ pub enum UiCommand {
         name: String,
         target: String,
         kind: ShortcutKind,
+    },
+    UpdateShortcut {
+        id: i64,
+        name: String,
+        target: String,
+        kind: ShortcutKind,
+        icon_path: Option<String>,
     },
     RemoveShortcutByTarget(String),
     OpenPortableFilePicker,

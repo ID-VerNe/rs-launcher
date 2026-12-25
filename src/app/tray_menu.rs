@@ -28,6 +28,7 @@ const MENU_QUIT: usize = 1003;
 
 const CTX_OPEN: usize = 2001;
 const CTX_REVEAL: usize = 2002;
+const CTX_EDIT: usize = 2005;
 const CTX_CHANGE_ICON: usize = 2003;
 const CTX_REMOVE: usize = 2004;
 
@@ -192,6 +193,12 @@ pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
     AppendMenuW(
         menu,
         MF_STRING,
+        CTX_EDIT,
+        win_shell::to_wide("编辑").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_STRING,
         CTX_CHANGE_ICON,
         win_shell::to_wide("更换图标").as_ptr(),
     );
@@ -220,6 +227,13 @@ pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
         }
         CTX_REVEAL => {
             super::commands::spawn_reveal_target(hwnd, shortcut.target);
+        }
+        CTX_EDIT => {
+            App::with(|app| {
+                app.ui.open_edit_shortcut(&shortcut);
+                app.invalidate();
+            });
+            crate::sync_window_size(hwnd);
         }
         CTX_CHANGE_ICON => {
             App::with(|app| app.busy_dialog = true);
