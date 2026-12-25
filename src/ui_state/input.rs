@@ -1566,6 +1566,17 @@ impl UiState {
                 }
                 _ => false,
             },
+            5 => {
+                if key == Key::Enter
+                    && matches!(
+                        self.everything_status,
+                        EverythingStatus::StartFailed { .. } | EverythingStatus::NotInstalled
+                    )
+                {
+                    return UiCommand::EverythingAction;
+                }
+                false
+            }
             6 => {
                 if key == Key::Enter && !self.is_admin {
                     return UiCommand::RestartAsAdmin;
@@ -2292,7 +2303,7 @@ mod tests {
         assert!(s.handle_hover(cx, cy));
         assert_eq!(s.handle_click(cx, cy), UiCommand::EverythingAction);
 
-        // NotInstalled: interactive install button emits EverythingAction.
+        // NotInstalled: interactive setup button emits EverythingAction (click & keyboard Enter).
         s.hover_pos = None;
         s.everything_status = EverythingStatus::NotInstalled;
         assert_eq!(
@@ -2301,6 +2312,12 @@ mod tests {
         );
         assert!(s.handle_hover(cx, cy));
         assert_eq!(s.handle_click(cx, cy), UiCommand::EverythingAction);
+        assert_eq!(s.settings_focus, Some(5));
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::EverythingAction);
+
+        // Starting ignores keyboard Enter as well.
+        s.everything_status = EverythingStatus::Starting(PathBuf::from(r"C:\Everything.exe"));
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
     }
 
     #[test]
@@ -2678,9 +2695,11 @@ mod tests {
         s.handle_key(Key::Enter);
         assert_eq!(s.settings.confirm_sys_commands, before_confirm);
 
-        // Row 5: Everything status (informational, no-op)
+        // Row 5: Everything action when offline, no-op when running
         s.handle_key(Key::Down);
         assert_eq!(s.settings_focus, Some(5));
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::EverythingAction);
+        s.everything_status = EverythingStatus::Running;
         assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
 
         // Row 6: Admin restart when not elevated, no-op when elevated

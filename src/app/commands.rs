@@ -5,10 +5,10 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use launcher::db::{Database, DbError, DbResult};
 use launcher::everything_mgr::{self, EverythingStatus};
@@ -63,7 +63,21 @@ impl SearchSlot {
 
 const INSTALLER_SILENT_ARGS: &str =
     "/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /SP- /AUTORELAUNCH";
-const EVERYTHING_DOWNLOAD_URL: &str = "https://www.voidtools.com/downloads/";
+/// Minimum interval between automatic background Everything IPC liveness probes.
+const EVERYTHING_RECONNECT_THROTTLE: Duration = Duration::from_secs(2);
+static EV_PROBE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Message payload sent over `WM_EV_STATUS` from background Everything tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EverythingStatusUpdate {
+    /// Full status transition produced by `ensure_running_with_custom_path`.
+    Bootstrap {
+        status: EverythingStatus,
+        notify_on_failure: bool,
+    },
+    /// Live IPC liveness check result (`search::is_everything_running()`).
+    Probe { running: bool },
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum LaunchOutcome {
@@ -331,25 +345,45 @@ where
 enum EverythingActionOutcome {
     NoOp,
     RetryBootstrap,
-    OpenedUrl,
-    ShowToast(&'static str),
+    PickExecutable,
 }
 
-fn plan_everything_action(
-    status: &EverythingStatus,
-    open_url: impl FnOnce(&str) -> bool,
-) -> EverythingActionOutcome {
+fn plan_everything_action(status: &EverythingStatus) -> EverythingActionOutcome {
     match status {
         EverythingStatus::Running | EverythingStatus::Starting(_) => EverythingActionOutcome::NoOp,
         EverythingStatus::StartFailed { .. } => EverythingActionOutcome::RetryBootstrap,
-        EverythingStatus::NotInstalled => {
-            if open_url(EVERYTHING_DOWNLOAD_URL) {
-                EverythingActionOutcome::OpenedUrl
-            } else {
-                EverythingActionOutcome::ShowToast("无法打开 Everything 下载页面")
-            }
-        }
+        EverythingStatus::NotInstalled => EverythingActionOutcome::PickExecutable,
     }
+}
+
+fn should_probe_everything_reconnect(
+    status: &EverythingStatus,
+    last_probe: Option<Instant>,
+    now: Instant,
+    min_interval: Duration,
+    in_flight: bool,
+) -> bool {
+    if in_flight || matches!(status, EverythingStatus::Starting(_)) {
+        return false;
+    }
+    last_probe.is_none_or(|t| now.saturating_duration_since(t) >= min_interval)
+}
+
+fn apply_custom_everything_path(
+    db: &mut Database,
+    ui: &mut UiState,
+    raw_path: &str,
+) -> Result<PathBuf, &'static str> {
+    let trimmed = raw_path.trim();
+    let valid = everything_mgr::validate_everything_exe_path(Path::new(trimmed))?;
+    let prev = ui.settings.everything_path.clone();
+    ui.settings.everything_path = Some(trimmed.to_string());
+    if db.save_settings(&ui.settings).is_err() {
+        ui.settings.everything_path = prev;
+        return Err("保存设置失败");
+    }
+    ui.everything_status = EverythingStatus::Starting(valid.clone());
+    Ok(valid)
 }
 
 fn resolve_everything_bootstrap(
@@ -997,33 +1031,134 @@ pub unsafe fn spawn_search(hwnd: HWND) {
 }
 
 pub unsafe fn spawn_everything_bootstrap(hwnd: HWND) {
+    let custom_path = App::with(|app| {
+        app.ui
+            .settings
+            .everything_path
+            .as_deref()
+            .map(PathBuf::from)
+    })
+    .flatten();
+    spawn_everything_bootstrap_with(hwnd, custom_path, false);
+}
+
+unsafe fn spawn_everything_bootstrap_with(
+    hwnd: HWND,
+    custom_path: Option<PathBuf>,
+    notify_on_failure: bool,
+) {
     let hw = hwnd as isize;
     std::thread::spawn(move || {
         let final_status = resolve_everything_bootstrap(
-            everything_mgr::ensure_running(),
+            everything_mgr::ensure_running_with_custom_path(custom_path.as_deref()),
             search::is_everything_running,
             || std::thread::sleep(Duration::from_millis(200)),
         );
         unsafe {
-            post_boxed(hw as HWND, WM_EV_STATUS, final_status);
+            post_boxed(
+                hw as HWND,
+                WM_EV_STATUS,
+                EverythingStatusUpdate::Bootstrap {
+                    status: final_status,
+                    notify_on_failure,
+                },
+            );
         }
     });
 }
 
+/// Triggers a throttled, non-blocking background IPC liveness probe whenever Everything is not
+/// actively starting. Synchronizes `UiState` bidirectionally via `WM_EV_STATUS` (upgrading offline
+/// states to `Running` when detected, and downgrading stale `Running` if Everything has exited).
+pub unsafe fn spawn_everything_reconnect_probe(hwnd: HWND) {
+    let now = Instant::now();
+    let should_spawn = App::with(|app| {
+        let allow = should_probe_everything_reconnect(
+            &app.ui.everything_status,
+            app.last_ev_probe,
+            now,
+            EVERYTHING_RECONNECT_THROTTLE,
+            EV_PROBE_IN_FLIGHT.load(Ordering::Acquire),
+        );
+        if allow {
+            app.last_ev_probe = Some(now);
+        }
+        allow
+    })
+    .unwrap_or(false);
+    if !should_spawn {
+        return;
+    }
+    if EV_PROBE_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let hw = hwnd as isize;
+    std::thread::spawn(move || {
+        let running = search::is_everything_running();
+        EV_PROBE_IN_FLIGHT.store(false, Ordering::Release);
+        unsafe {
+            post_boxed(
+                hw as HWND,
+                WM_EV_STATUS,
+                EverythingStatusUpdate::Probe { running },
+            );
+        }
+    });
+}
+
+unsafe fn pick_and_start_everything(hwnd: HWND) {
+    App::with(|app| app.busy_dialog = true);
+    let picked = win_shell::pick_file_dialog(hwnd as isize, true);
+    App::with(|app| app.busy_dialog = false);
+    let Some(path) = picked else {
+        return;
+    };
+    let launch_path =
+        App::with(
+            |app| match apply_custom_everything_path(&mut app.db, &mut app.ui, &path) {
+                Ok(valid) => {
+                    app.invalidate();
+                    Some(valid)
+                }
+                Err(msg) => {
+                    app.show_toast_for(msg, 3000);
+                    None
+                }
+            },
+        )
+        .flatten();
+    if let Some(valid) = launch_path {
+        spawn_everything_bootstrap_with(hwnd, Some(valid), true);
+    }
+}
+
 pub unsafe fn handle_everything_action(hwnd: HWND) {
-    let status =
-        App::with(|app| app.ui.everything_status.clone()).unwrap_or(EverythingStatus::NotInstalled);
-    match plan_everything_action(&status, win_shell::open_target) {
-        EverythingActionOutcome::NoOp | EverythingActionOutcome::OpenedUrl => {}
+    let (status, custom_path) = App::with(|app| {
+        (
+            app.ui.everything_status.clone(),
+            app.ui
+                .settings
+                .everything_path
+                .as_deref()
+                .map(PathBuf::from),
+        )
+    })
+    .unwrap_or((EverythingStatus::NotInstalled, None));
+    match plan_everything_action(&status) {
+        EverythingActionOutcome::NoOp => {}
         EverythingActionOutcome::RetryBootstrap => {
             App::with(|app| {
-                app.ui.everything_status = EverythingStatus::Starting(std::path::PathBuf::new());
+                app.ui.everything_status =
+                    EverythingStatus::Starting(custom_path.clone().unwrap_or_default());
                 app.invalidate();
             });
-            spawn_everything_bootstrap(hwnd);
+            spawn_everything_bootstrap_with(hwnd, custom_path, true);
         }
-        EverythingActionOutcome::ShowToast(msg) => {
-            App::with(|app| app.show_toast(msg));
+        EverythingActionOutcome::PickExecutable => {
+            pick_and_start_everything(hwnd);
         }
     }
 }
@@ -1600,42 +1735,137 @@ mod tests {
     }
 
     #[test]
-    fn plan_everything_action_covers_all_statuses_and_url_failure() {
+    fn plan_everything_action_covers_all_statuses() {
         let exe = PathBuf::from(r"C:\Everything.exe");
 
         assert_eq!(
-            plan_everything_action(&EverythingStatus::Running, |_| unreachable!()),
+            plan_everything_action(&EverythingStatus::Running),
             EverythingActionOutcome::NoOp
         );
         assert_eq!(
-            plan_everything_action(&EverythingStatus::Starting(exe.clone()), |_| unreachable!()),
+            plan_everything_action(&EverythingStatus::Starting(exe.clone())),
             EverythingActionOutcome::NoOp
         );
         assert_eq!(
-            plan_everything_action(
-                &EverythingStatus::StartFailed {
-                    path: exe,
-                    error: "err".into(),
-                },
-                |_| unreachable!()
-            ),
+            plan_everything_action(&EverythingStatus::StartFailed {
+                path: exe,
+                error: "err".into(),
+            }),
             EverythingActionOutcome::RetryBootstrap
         );
-
-        let mut seen_url = String::new();
         assert_eq!(
-            plan_everything_action(&EverythingStatus::NotInstalled, |url| {
-                seen_url = url.to_string();
-                true
-            }),
-            EverythingActionOutcome::OpenedUrl
+            plan_everything_action(&EverythingStatus::NotInstalled),
+            EverythingActionOutcome::PickExecutable
         );
-        assert_eq!(seen_url, EVERYTHING_DOWNLOAD_URL);
+    }
 
+    #[test]
+    fn should_probe_everything_reconnect_throttles_and_probes_running_and_offline_states() {
+        let now = Instant::now();
+        let min_interval = Duration::from_secs(2);
+        let exe = PathBuf::from(r"C:\Everything.exe");
+
+        // Running must also be probed so an exited Everything process does not leave Running stale.
+        assert!(should_probe_everything_reconnect(
+            &EverythingStatus::Running,
+            None,
+            now,
+            min_interval,
+            false
+        ));
+        assert!(!should_probe_everything_reconnect(
+            &EverythingStatus::Running,
+            Some(now),
+            now + Duration::from_millis(500),
+            min_interval,
+            false
+        ));
+        assert!(should_probe_everything_reconnect(
+            &EverythingStatus::Running,
+            Some(now),
+            now + min_interval,
+            min_interval,
+            false
+        ));
+        // Starting is skipped because the bootstrap thread is already polling startup.
+        assert!(!should_probe_everything_reconnect(
+            &EverythingStatus::Starting(exe.clone()),
+            None,
+            now,
+            min_interval,
+            false
+        ));
+        assert!(!should_probe_everything_reconnect(
+            &EverythingStatus::NotInstalled,
+            None,
+            now,
+            min_interval,
+            true
+        ));
+        assert!(should_probe_everything_reconnect(
+            &EverythingStatus::NotInstalled,
+            None,
+            now,
+            min_interval,
+            false
+        ));
+        assert!(!should_probe_everything_reconnect(
+            &EverythingStatus::NotInstalled,
+            Some(now),
+            now + Duration::from_millis(500),
+            min_interval,
+            false
+        ));
+        assert!(should_probe_everything_reconnect(
+            &EverythingStatus::StartFailed {
+                path: exe,
+                error: "timeout".into(),
+            },
+            Some(now),
+            now + min_interval,
+            min_interval,
+            false
+        ));
+    }
+
+    #[test]
+    fn apply_custom_everything_path_validates_persists_and_sets_starting() {
+        let dir = std::env::temp_dir().join(format!(
+            "rs_launcher_custom_ev_cmd_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("Everything.exe");
+        let txt = dir.join("notes.txt");
+        std::fs::write(&exe, b"stub").unwrap();
+        std::fs::write(&txt, b"stub").unwrap();
+
+        let mut db = Database::open_in_memory().unwrap();
+        let mut ui = UiState::new(AppSettings::default());
+
+        // Rejects non-.exe file without modifying settings or status.
+        assert!(apply_custom_everything_path(&mut db, &mut ui, &txt.to_string_lossy()).is_err());
+        assert_eq!(ui.settings.everything_path, None);
+        assert_eq!(db.load_settings().unwrap().everything_path, None);
+
+        // Accepts existing .exe, persists to SQLite, and marks Starting.
+        let exe_str = exe.to_string_lossy().to_string();
         assert_eq!(
-            plan_everything_action(&EverythingStatus::NotInstalled, |_| false),
-            EverythingActionOutcome::ShowToast("无法打开 Everything 下载页面")
+            apply_custom_everything_path(&mut db, &mut ui, &exe_str),
+            Ok(exe.clone())
         );
+        assert_eq!(
+            ui.settings.everything_path.as_deref(),
+            Some(exe_str.as_str())
+        );
+        assert_eq!(
+            db.load_settings().unwrap().everything_path.as_deref(),
+            Some(exe_str.as_str())
+        );
+        assert_eq!(ui.everything_status, EverythingStatus::Starting(exe));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

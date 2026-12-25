@@ -19,6 +19,7 @@ const SETTING_CONFIRM_SYS_COMMANDS: &str = "confirm_sys_commands";
 const SETTING_MAX_RESULTS: &str = "max_results";
 const SETTING_GRID_COLS: &str = "grid_cols";
 const SETTING_GRID_ROWS: &str = "grid_rows";
+const SETTING_EVERYTHING_PATH: &str = "everything_path";
 
 const APP_DIR_NAME: &str = "rs-launcher";
 const MAX_SEARCH_HISTORY: i64 = 200;
@@ -484,6 +485,10 @@ impl Database {
                             n.clamp(crate::model::MIN_GRID_ROWS, crate::model::MAX_GRID_ROWS);
                     }
                 }
+                SETTING_EVERYTHING_PATH => {
+                    let trimmed = v.trim();
+                    settings.everything_path = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                }
                 _ => {}
             }
         }
@@ -530,6 +535,26 @@ impl Database {
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 params![key, value],
             )?;
+        }
+        match settings
+            .everything_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(path) => {
+                tx.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![SETTING_EVERYTHING_PATH, path],
+                )?;
+            }
+            None => {
+                tx.execute(
+                    "DELETE FROM settings WHERE key = ?1",
+                    params![SETTING_EVERYTHING_PATH],
+                )?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -1068,6 +1093,7 @@ mod tests {
             max_results: 25,
             grid_cols: 9,
             grid_rows: 5,
+            everything_path: Some(r"D:\Portable\Everything.exe".to_string()),
         };
         db.save_settings(&custom).unwrap();
         assert_eq!(db.load_settings().unwrap(), custom);
@@ -1456,6 +1482,28 @@ mod tests {
                 .to_string()
                 .contains("Shortcut target already exists")
         );
+    }
+
+    #[test]
+    fn settings_roundtrip_persists_and_clears_everything_path() {
+        let mut db = Database::open_in_memory().unwrap();
+        let initial = db.load_settings().unwrap();
+        assert_eq!(initial.everything_path, None);
+
+        let mut updated = initial.clone();
+        updated.everything_path = Some(r"  D:\Tools\Everything\Everything.exe  ".to_string());
+        db.save_settings(&updated).unwrap();
+
+        let loaded = db.load_settings().unwrap();
+        assert_eq!(
+            loaded.everything_path.as_deref(),
+            Some(r"D:\Tools\Everything\Everything.exe")
+        );
+
+        let mut cleared = loaded;
+        cleared.everything_path = None;
+        db.save_settings(&cleared).unwrap();
+        assert_eq!(db.load_settings().unwrap().everything_path, None);
     }
 
     #[test]
