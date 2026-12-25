@@ -1015,9 +1015,12 @@ mod tests {
 
     #[test]
     fn dynamic_search_bar_hit_test_works_on_wide_grids() {
-        use crate::ui_state::layout::{OUTER_PAD, SEARCH_H, SEARCH_Y, WIN_W, search_bar_rect};
+        use crate::ui_state::layout::{OUTER_PAD, Rect, SEARCH_H, SEARCH_Y, WIN_W};
 
-        assert_eq!(search_bar_rect_w(WIN_W), search_bar_rect());
+        assert_eq!(
+            search_bar_rect_w(WIN_W),
+            Rect::new(OUTER_PAD, SEARCH_Y, WIN_W - OUTER_PAD, SEARCH_Y + SEARCH_H)
+        );
 
         for cols in [8, 10, 12] {
             let mut s = UiState::default();
