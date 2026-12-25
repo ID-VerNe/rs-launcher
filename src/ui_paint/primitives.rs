@@ -834,12 +834,13 @@ pub(crate) unsafe fn draw_footer(
     } else {
         None
     };
-    let hint_right = match (temp_badge, chip) {
-        (Some(b), _) => b.left - 8,
-        (None, Some(c)) => c.left - 8,
-        (None, None) if show_gear => ui_state::gear_btn_rect_for_size(win_w, win_h).left - 12,
-        (None, None) => win_w - ui_state::OUTER_PAD,
-    };
+    let hint_right = ui_state::footer_hint_right_for_size(
+        win_w,
+        win_h,
+        show_gear,
+        chip.is_some(),
+        temp_badge.is_some(),
+    );
     let hint_r = Rect::new(
         ui_state::OUTER_PAD,
         content_bottom + 2,

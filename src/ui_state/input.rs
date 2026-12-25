@@ -381,7 +381,7 @@ impl UiState {
                 if self.recent_chips_visible() {
                     let n = self.visible_recent_count();
                     for i in 0..n {
-                        if recent_chip_rect(i, n, w).contains(x, y) {
+                        if recent_chip_rect(i, n, w, h).contains(x, y) {
                             return Some(HoverTarget::RecentChip(i));
                         }
                     }
@@ -531,7 +531,7 @@ impl UiState {
             // `recent_chips_visible` implies `results.is_empty()`; clicking a chip reruns it.
             let n = self.visible_recent_count();
             for i in 0..n {
-                if recent_chip_rect(i, n, w).contains(x, y) {
+                if recent_chip_rect(i, n, w, h).contains(x, y) {
                     let q = self.recent_searches[i].clone();
                     return self.apply_query(q);
                 }
