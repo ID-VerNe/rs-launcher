@@ -5,16 +5,18 @@ use crate::model::{HotkeyMode, ResultSource, SearchResult, ShortcutKind, ThemeMo
 
 use super::UiState;
 use super::layout::{
-    BACK_BTN_RECT, PICK_FILE_BTN, PICK_FOLDER_BTN, URL_SUBMIT_BTN, action_row_rect,
-    add_portable_btn_h, add_sw_cell_rect, add_tab_rect, gear_btn_rect_for_size,
-    list_quick_btn_rects_w, list_row_rect_w, recent_chip_rect, search_bar_rect_w,
-    settings_admin_btn_rect_w, settings_autostart_toggle_rect_w, settings_everything_btn_rect_w,
-    settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_hotkey_custom_btn_rect_w,
-    settings_theme_btn_rect_w, settings_update_btn_rect_w, url_title_input_w, url_value_input_w,
+    BACK_BTN_RECT, EDIT_CANCEL_BTN, PICK_FILE_BTN, PICK_FOLDER_BTN, SETTINGS_ROW_COUNT,
+    URL_SUBMIT_BTN, action_row_rect, add_portable_btn_h, add_sw_cell_rect, add_tab_rect,
+    gear_btn_rect_for_size, list_quick_btn_rects_w, list_row_rect_w, recent_chip_rect,
+    search_bar_rect_w, settings_admin_btn_rect_w, settings_autostart_toggle_rect_w,
+    settings_everything_btn_rect_w, settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w,
+    settings_hotkey_custom_btn_rect_w, settings_theme_btn_rect_w, settings_update_btn_rect_w,
+    url_title_input_w, url_value_input_w,
 };
 use super::presentation::{result_can_pin, result_can_reveal, result_supports_action_panel};
 use super::types::{
-    ActionItem, AddTab, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand, UrlField, ViewMode,
+    ActionItem, AddTab, EditField, FilesBtn, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand,
+    UrlField, ViewMode,
 };
 
 impl UiState {
@@ -73,10 +75,11 @@ impl UiState {
     pub fn hit_test_add_software(&self, x: i32, y: i32) -> Option<usize> {
         let cols = self.grid_cols();
         let vis_rows = self.add_sw_visible_rows();
+        let total = self.filtered_installed_apps().len();
         for vr in 0..vis_rows {
             for col in 0..cols {
                 let idx = (self.add_sw_scroll_row + vr) * cols + col;
-                if idx >= self.installed_apps.len() {
+                if idx >= total {
                     return None;
                 }
                 if add_sw_cell_rect(vr, col).contains(x, y) {
@@ -169,6 +172,54 @@ impl UiState {
         Ok((final_title, normalized))
     }
 
+    /// Validates the in-app EditShortcut form fields.
+    /// Returns `Ok((id, name, target, kind, icon_path))` or `Err(message)`.
+    pub fn validate_edit_shortcut_form(
+        &self,
+    ) -> Result<(i64, String, String, ShortcutKind, Option<String>), String> {
+        let Some(id) = self.edit_shortcut_id else {
+            return Err("未选择要编辑的快捷方式".to_string());
+        };
+        let raw_name = self.edit_name.trim();
+        if raw_name.is_empty() {
+            return Err("请输入名称".to_string());
+        }
+        let raw_target = self.edit_target.trim();
+        if raw_target.is_empty() {
+            return Err("请输入目标路径或网址".to_string());
+        }
+        let lower = raw_target.to_ascii_lowercase();
+        let is_url = self.edit_shortcut_kind == ShortcutKind::Url
+            || lower.starts_with("http://")
+            || lower.starts_with("https://");
+        let (kind, final_target) = if is_url {
+            if raw_target.chars().any(|c| c.is_whitespace()) {
+                return Err("网址不能包含空格".to_string());
+            }
+            let Some(normalized) = crate::win_shell::normalize_url(raw_target) else {
+                return Err("请输入有效的网址（例如 https://github.com）".to_string());
+            };
+            (ShortcutKind::Url, normalized)
+        } else {
+            (self.edit_shortcut_kind, raw_target.to_string())
+        };
+        let needle = crate::model::normalize_target_key(&final_target);
+        if self
+            .shortcuts
+            .iter()
+            .any(|s| s.id != id && crate::model::normalize_target_key(&s.target) == needle)
+        {
+            return Err("该目标已存在，请勿重复添加".to_string());
+        }
+        Ok((
+            id,
+            raw_name.to_string(),
+            final_target,
+            kind,
+            self.edit_shortcut_icon.clone(),
+        ))
+    }
+
     // ── Hover handling ───────────────────────────────────────────────────────────────────────────
 
     fn hover_target_at(&self, x: i32, y: i32) -> Option<HoverTarget> {
@@ -240,6 +291,17 @@ impl UiState {
                     self.hit_test_settings(x, y).map(HoverTarget::Settings)
                 }
             }
+            ViewMode::EditShortcut => {
+                if BACK_BTN_RECT.contains(x, y) {
+                    Some(HoverTarget::Back)
+                } else if URL_SUBMIT_BTN.contains(x, y) {
+                    Some(HoverTarget::EditSave)
+                } else if EDIT_CANCEL_BTN.contains(x, y) {
+                    Some(HoverTarget::EditCancel)
+                } else {
+                    None
+                }
+            }
         }
     }
 
@@ -271,6 +333,7 @@ impl UiState {
             ViewMode::ActionPanel => self.handle_click_action(x, y),
             ViewMode::AddView(tab) => self.handle_click_add(tab, x, y),
             ViewMode::Settings => self.handle_click_settings(x, y),
+            ViewMode::EditShortcut => self.handle_click_edit_shortcut(x, y),
         }
     }
 
@@ -402,13 +465,35 @@ impl UiState {
             }
             AddTab::Files => {
                 if PICK_FILE_BTN.contains(x, y) {
+                    self.files_focus = FilesBtn::File;
                     UiCommand::OpenFilePicker
                 } else if PICK_FOLDER_BTN.contains(x, y) {
+                    self.files_focus = FilesBtn::Folder;
                     UiCommand::OpenFolderPicker
                 } else {
                     UiCommand::None
                 }
             }
+        }
+    }
+
+    fn handle_click_edit_shortcut(&mut self, x: i32, y: i32) -> UiCommand {
+        if BACK_BTN_RECT.contains(x, y) || EDIT_CANCEL_BTN.contains(x, y) {
+            self.view = ViewMode::Grid;
+            self.edit_error = None;
+            return UiCommand::None;
+        }
+        let (win_w, _) = self.window_size();
+        if url_title_input_w(win_w).contains(x, y) {
+            self.edit_focus = EditField::Name;
+            UiCommand::None
+        } else if url_value_input_w(win_w).contains(x, y) {
+            self.edit_focus = EditField::Target;
+            UiCommand::None
+        } else if URL_SUBMIT_BTN.contains(x, y) {
+            self.submit_edit_shortcut_form()
+        } else {
+            UiCommand::None
         }
     }
 
@@ -433,19 +518,24 @@ impl UiState {
         self.hotkey_recording = false;
         let changed = match hit {
             Some(SettingsHit::Hotkey(mode)) => {
+                self.settings_focus = 0;
                 self.settings.hotkey = mode;
                 true
             }
             Some(SettingsHit::HotkeyCustom) => unreachable!(),
             Some(SettingsHit::Theme(mode)) => {
+                self.settings_focus = 1;
                 self.settings.theme = mode;
                 true
             }
             Some(SettingsHit::AutostartToggle) => {
+                self.settings_focus = 2;
                 self.settings.autostart = !self.settings.autostart;
                 true
             }
             Some(SettingsHit::GridCols(delta)) => {
+                self.settings_focus = 3;
+                self.settings_grid_axis_rows = false;
                 self.settings.grid_cols = (self.grid_cols() as isize + delta as isize).clamp(
                     crate::model::MIN_GRID_COLS as isize,
                     crate::model::MAX_GRID_COLS as isize,
@@ -454,6 +544,8 @@ impl UiState {
                 true
             }
             Some(SettingsHit::GridRows(delta)) => {
+                self.settings_focus = 3;
+                self.settings_grid_axis_rows = true;
                 self.settings.grid_rows = (self.grid_rows() as isize + delta as isize).clamp(
                     crate::model::MIN_GRID_ROWS as isize,
                     crate::model::MAX_GRID_ROWS as isize,
@@ -465,9 +557,11 @@ impl UiState {
                 return UiCommand::EverythingAction;
             }
             Some(SettingsHit::RestartAsAdmin) => {
+                self.settings_focus = 5;
                 return UiCommand::RestartAsAdmin;
             }
             Some(SettingsHit::UpdateAction) => {
+                self.settings_focus = 6;
                 return UiCommand::UpdateAction;
             }
             None => false,
@@ -485,7 +579,10 @@ impl UiState {
     }
 
     fn toggle_installed_app_pin(&self, idx: usize) -> UiCommand {
-        let app = &self.installed_apps[idx];
+        let filtered = self.filtered_installed_apps();
+        let Some(app) = filtered.get(idx) else {
+            return UiCommand::None;
+        };
         if self.is_target_pinned(&app.target) {
             UiCommand::RemoveShortcutByTarget(app.target.clone())
         } else {
@@ -493,6 +590,25 @@ impl UiState {
                 name: app.name.clone(),
                 target: app.target.clone(),
                 kind: ShortcutKind::App,
+            }
+        }
+    }
+
+    fn submit_edit_shortcut_form(&mut self) -> UiCommand {
+        match self.validate_edit_shortcut_form() {
+            Ok((id, name, target, kind, icon_path)) => {
+                self.edit_error = None;
+                UiCommand::UpdateShortcut {
+                    id,
+                    name,
+                    target,
+                    kind,
+                    icon_path,
+                }
+            }
+            Err(msg) => {
+                self.edit_error = Some(msg);
+                UiCommand::None
             }
         }
     }
@@ -528,6 +644,7 @@ impl UiState {
             ViewMode::ActionPanel => self.handle_key_action(key),
             ViewMode::AddView(tab) => self.handle_key_add(tab, key),
             ViewMode::Settings => self.handle_key_settings(key),
+            ViewMode::EditShortcut => self.handle_key_edit_shortcut(key),
         }
     }
 
@@ -759,16 +876,52 @@ impl UiState {
         }
     }
 
+    fn cycle_add_tab(&mut self, current: AddTab, delta: isize) -> UiCommand {
+        let len = AddTab::ALL.len() as isize;
+        let idx = AddTab::ALL.iter().position(|&t| t == current).unwrap_or(0) as isize;
+        let next = AddTab::ALL[(idx + delta).rem_euclid(len) as usize];
+        self.open_add_view(next)
+    }
+
     fn handle_key_add(&mut self, tab: AddTab, key: Key) -> UiCommand {
-        if key == Key::Escape {
-            self.view = ViewMode::Grid;
-            self.url_error = None;
-            return UiCommand::None;
+        match key {
+            Key::Escape => {
+                if tab == AddTab::Software && !self.add_sw_filter.is_empty() {
+                    self.add_sw_filter.clear();
+                    self.add_sw_filter_edit = super::TextEdit::new();
+                    self.reset_add_sw_filter_selection();
+                    return UiCommand::None;
+                }
+                self.view = ViewMode::Grid;
+                self.url_error = None;
+                return UiCommand::None;
+            }
+            Key::NextTab => return self.cycle_add_tab(tab, 1),
+            Key::PrevTab => return self.cycle_add_tab(tab, -1),
+            _ => {}
         }
         match tab {
             AddTab::Url => self.handle_key_add_url(key),
             AddTab::Software => self.handle_key_add_software(key),
-            AddTab::Files => UiCommand::None,
+            AddTab::Files => self.handle_key_add_files(key),
+        }
+    }
+
+    fn handle_key_add_files(&mut self, key: Key) -> UiCommand {
+        match key {
+            Key::Tab => self.cycle_add_tab(AddTab::Files, 1),
+            Key::Left | Key::Right | Key::Up | Key::Down => {
+                self.files_focus = match self.files_focus {
+                    FilesBtn::File => FilesBtn::Folder,
+                    FilesBtn::Folder => FilesBtn::File,
+                };
+                UiCommand::None
+            }
+            Key::Enter => match self.files_focus {
+                FilesBtn::File => UiCommand::OpenFilePicker,
+                FilesBtn::Folder => UiCommand::OpenFolderPicker,
+            },
+            _ => UiCommand::None,
         }
     }
 
@@ -815,7 +968,25 @@ impl UiState {
     }
 
     fn handle_key_add_software(&mut self, key: Key) -> UiCommand {
-        let total = self.installed_apps.len();
+        match key {
+            Key::Tab => return self.cycle_add_tab(AddTab::Software, 1),
+            Key::Backspace => {
+                self.add_sw_filter_edit.backspace(&mut self.add_sw_filter);
+                self.reset_add_sw_filter_selection();
+                return UiCommand::None;
+            }
+            Key::Char(c) if !c.is_control() => {
+                let mut buf = [0u8; 4];
+                let ch_s = c.encode_utf8(&mut buf);
+                self.add_sw_filter_edit
+                    .insert_str(&mut self.add_sw_filter, ch_s, 60);
+                self.reset_add_sw_filter_selection();
+                return UiCommand::None;
+            }
+            _ => {}
+        }
+
+        let total = self.filtered_installed_apps().len();
         if total == 0 {
             return UiCommand::None;
         }
@@ -851,6 +1022,16 @@ impl UiState {
                 self.ensure_add_sw_visible();
                 UiCommand::None
             }
+            Key::Home => {
+                self.add_sw_sel = 0;
+                self.ensure_add_sw_visible();
+                UiCommand::None
+            }
+            Key::End => {
+                self.add_sw_sel = total - 1;
+                self.ensure_add_sw_visible();
+                UiCommand::None
+            }
             Key::Enter => self.toggle_installed_app_pin(self.add_sw_sel),
             _ => UiCommand::None,
         }
@@ -863,8 +1044,173 @@ impl UiState {
                 return UiCommand::SetHotkeyRecording(false);
             }
             self.view = ViewMode::Grid;
+            return UiCommand::None;
         }
-        UiCommand::None
+        match key {
+            Key::Up => {
+                self.settings_focus = self.settings_focus.saturating_sub(1);
+                return UiCommand::None;
+            }
+            Key::Down => {
+                self.settings_focus = (self.settings_focus + 1).min(SETTINGS_ROW_COUNT - 1);
+                return UiCommand::None;
+            }
+            Key::Home => {
+                self.settings_focus = 0;
+                return UiCommand::None;
+            }
+            Key::End => {
+                self.settings_focus = SETTINGS_ROW_COUNT - 1;
+                return UiCommand::None;
+            }
+            _ => {}
+        }
+
+        let prev_autostart = self.settings.autostart;
+        let changed = match self.settings_focus {
+            0 => match key {
+                Key::Left | Key::Right | Key::Enter => {
+                    self.settings.hotkey = match self.settings.hotkey {
+                        HotkeyMode::AltSpace => HotkeyMode::DoubleCtrl,
+                        HotkeyMode::DoubleCtrl | HotkeyMode::Custom { .. } => HotkeyMode::AltSpace,
+                    };
+                    true
+                }
+                _ => false,
+            },
+            1 => match key {
+                Key::Left => {
+                    self.settings.theme = match self.settings.theme {
+                        ThemeMode::Light => ThemeMode::System,
+                        ThemeMode::Dark => ThemeMode::Light,
+                        ThemeMode::System => ThemeMode::Dark,
+                    };
+                    true
+                }
+                Key::Right | Key::Enter => {
+                    self.settings.theme = match self.settings.theme {
+                        ThemeMode::Light => ThemeMode::Dark,
+                        ThemeMode::Dark => ThemeMode::System,
+                        ThemeMode::System => ThemeMode::Light,
+                    };
+                    true
+                }
+                _ => false,
+            },
+            2 => match key {
+                Key::Left | Key::Right | Key::Enter => {
+                    self.settings.autostart = !self.settings.autostart;
+                    true
+                }
+                _ => false,
+            },
+            3 => match key {
+                Key::Tab | Key::Enter => {
+                    self.settings_grid_axis_rows = !self.settings_grid_axis_rows;
+                    false
+                }
+                Key::Left | Key::Right => {
+                    let delta: isize = if key == Key::Left { -1 } else { 1 };
+                    if self.settings_grid_axis_rows {
+                        let cur = self.grid_rows();
+                        let next = (cur as isize + delta).clamp(
+                            crate::model::MIN_GRID_ROWS as isize,
+                            crate::model::MAX_GRID_ROWS as isize,
+                        ) as usize;
+                        if next != cur {
+                            self.settings.grid_rows = next;
+                            self.ensure_grid_visible();
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        let cur = self.grid_cols();
+                        let next = (cur as isize + delta).clamp(
+                            crate::model::MIN_GRID_COLS as isize,
+                            crate::model::MAX_GRID_COLS as isize,
+                        ) as usize;
+                        if next != cur {
+                            self.settings.grid_cols = next;
+                            self.ensure_grid_visible();
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+                _ => false,
+            },
+            5 => {
+                if key == Key::Enter && !self.is_admin {
+                    return UiCommand::RestartAsAdmin;
+                }
+                false
+            }
+            6 => {
+                if key == Key::Enter && !self.update_status.is_busy() {
+                    return UiCommand::UpdateAction;
+                }
+                false
+            }
+            _ => false,
+        };
+
+        if changed {
+            UiCommand::UpdateSettings {
+                settings: self.settings.clone(),
+                prev_autostart,
+            }
+        } else {
+            UiCommand::None
+        }
+    }
+
+    fn handle_key_edit_shortcut(&mut self, key: Key) -> UiCommand {
+        match key {
+            Key::Escape => {
+                self.view = ViewMode::Grid;
+                self.edit_error = None;
+                UiCommand::None
+            }
+            Key::Tab | Key::Down | Key::Up => {
+                self.edit_focus = match self.edit_focus {
+                    EditField::Name => EditField::Target,
+                    EditField::Target => EditField::Name,
+                };
+                UiCommand::None
+            }
+            Key::Backspace => {
+                match self.edit_focus {
+                    EditField::Name => {
+                        self.edit_name_edit.backspace(&mut self.edit_name);
+                    }
+                    EditField::Target => {
+                        self.edit_target_edit.backspace(&mut self.edit_target);
+                    }
+                }
+                self.edit_error = None;
+                UiCommand::None
+            }
+            Key::Enter => self.submit_edit_shortcut_form(),
+            Key::Char(c) if !c.is_control() => {
+                let mut buf = [0u8; 4];
+                let ch_s = c.encode_utf8(&mut buf);
+                match self.edit_focus {
+                    EditField::Name => {
+                        self.edit_name_edit
+                            .insert_str(&mut self.edit_name, ch_s, 80);
+                    }
+                    EditField::Target => {
+                        self.edit_target_edit
+                            .insert_str(&mut self.edit_target, ch_s, 300);
+                    }
+                }
+                self.edit_error = None;
+                UiCommand::None
+            }
+            _ => UiCommand::None,
+        }
     }
 
     /// Processes a raw key press `(modifiers, vk)` while custom hotkey capture is active in Settings.
@@ -917,6 +1263,8 @@ enum HoverTarget {
     PickFile,
     PickFolder,
     Settings(SettingsHit),
+    EditSave,
+    EditCancel,
 }
 
 #[cfg(test)]
@@ -1251,6 +1599,18 @@ mod tests {
         }
     }
 
+    fn mk_app(name: &str, target: &str) -> SearchResult {
+        SearchResult {
+            id: None,
+            name: name.to_string(),
+            target: target.to_string(),
+            kind: ShortcutKind::App,
+            source: ResultSource::InstalledApp,
+            score: 0,
+            use_count: 0,
+        }
+    }
+
     #[test]
     fn settings_hotkey_capture_state_transitions_and_geometry() {
         use crate::model::{HOTKEY_MOD_ALT, HOTKEY_MOD_CONTROL, HOTKEY_MOD_SHIFT};
@@ -1344,6 +1704,307 @@ mod tests {
             UiCommand::SetHotkeyRecording(false)
         );
         assert!(!s.hotkey_recording);
+        assert_eq!(s.view, ViewMode::Grid);
+    }
+
+    #[test]
+    fn add_software_inline_filter_navigation_pin_and_escape() {
+        let mut s = UiState {
+            installed_apps: (0..25)
+                .map(|i| mk_app(&format!("Tool {i:02}"), &format!(r"C:\Apps\tool{i:02}.exe")))
+                .chain([
+                    mk_app("Visual Studio Code", r"C:\Apps\Code.exe"),
+                    mk_app("Chrome Browser", r"C:\Apps\chrome.exe"),
+                    mk_app("CodeBlocks", r"C:\Apps\codeblocks.exe"),
+                ])
+                .collect(),
+            ..Default::default()
+        };
+
+        s.open_add_view(AddTab::Software);
+        // Move selection and scroll down before typing a filter.
+        s.handle_key(Key::End);
+        assert!(s.add_sw_sel > 0);
+        assert!(s.add_sw_scroll_row > 0);
+
+        // Typing filters case-insensitively and resets selection & scroll.
+        for c in "CODE".chars() {
+            assert_eq!(s.handle_key(Key::Char(c)), UiCommand::None);
+        }
+        assert_eq!(s.add_sw_filter, "CODE");
+        assert_eq!(s.add_sw_sel, 0);
+        assert_eq!(s.add_sw_scroll_row, 0);
+        let filtered: Vec<&str> = s
+            .filtered_installed_apps()
+            .into_iter()
+            .map(|a| a.name.as_str())
+            .collect();
+        assert_eq!(filtered, vec!["Visual Studio Code", "CodeBlocks"]);
+
+        // Navigate filtered results and pin the second match via Enter.
+        s.handle_key(Key::Right);
+        assert_eq!(s.add_sw_sel, 1);
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::AddShortcut {
+                name: "CodeBlocks".into(),
+                target: r"C:\Apps\codeblocks.exe".into(),
+                kind: ShortcutKind::App,
+            }
+        );
+
+        // Typing into an empty-match filter still allows Backspace recovery.
+        for c in "zzz".chars() {
+            s.handle_key(Key::Char(c));
+        }
+        assert!(s.filtered_installed_apps().is_empty());
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        for _ in 0..3 {
+            s.handle_key(Key::Backspace);
+        }
+        assert_eq!(s.add_sw_filter, "CODE");
+        assert_eq!(s.filtered_installed_apps().len(), 2);
+
+        // First Escape clears the active filter; second Escape returns to Grid.
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Software));
+        assert!(s.add_sw_filter.is_empty());
+        assert_eq!(s.filtered_installed_apps().len(), 28);
+
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Grid);
+    }
+
+    #[test]
+    fn add_software_layout_never_overlaps_filter_portable_btn_or_footer_at_min_size() {
+        use crate::ui_state::layout::{
+            FOOTER_H, SUB_HEADER_H, SUB_HEADER_Y, WIN_H, WIN_W, add_sw_filter_rect_w,
+        };
+
+        let mut s = UiState::default();
+        s.settings.grid_cols = crate::model::MIN_GRID_COLS;
+        s.settings.grid_rows = crate::model::MIN_GRID_ROWS;
+        s.open_add_view(AddTab::Software);
+
+        let (win_w, win_h) = s.window_size();
+        assert_eq!((win_w, win_h), (WIN_W, WIN_H));
+
+        let divider_y = SUB_HEADER_Y + SUB_HEADER_H + 6;
+        let filter_r = add_sw_filter_rect_w(win_w);
+        let vis_rows = s.add_sw_visible_rows();
+        let first_cell = add_sw_cell_rect(0, 0);
+        let last_cell = add_sw_cell_rect(vis_rows - 1, 0);
+        let portable_btn = add_portable_btn_h(win_h);
+        let footer_top = win_h - FOOTER_H;
+
+        assert!(vis_rows >= 3);
+        assert!(filter_r.top > divider_y);
+        assert!(first_cell.top > filter_r.bottom);
+        assert!(last_cell.bottom < portable_btn.top);
+        assert!(portable_btn.bottom < footer_top);
+    }
+
+    #[test]
+    fn add_view_keyboard_tab_switching_and_files_tab_navigation() {
+        let mut s = UiState::default();
+        s.open_add_view(AddTab::Software);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Software));
+        assert!(!super::super::add_view_footer_hint(AddTab::Software, false).is_empty());
+        assert!(!super::super::add_view_footer_hint(AddTab::Software, true).is_empty());
+        assert!(!super::super::add_view_footer_hint(AddTab::Url, false).is_empty());
+        assert!(!super::super::add_view_footer_hint(AddTab::Files, false).is_empty());
+
+        // Tab in Software switches to Url.
+        assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Url));
+
+        // Tab in Url still switches between Title and Url fields; NextTab switches to Files.
+        assert_eq!(s.url_focus, UrlField::Title);
+        assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Url));
+        assert_eq!(s.url_focus, UrlField::Url);
+
+        assert_eq!(s.handle_key(Key::NextTab), UiCommand::None);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Files));
+        assert_eq!(s.files_focus, FilesBtn::File);
+
+        // Enter activates Pick File; Right moves focus to Pick Folder; Enter activates Pick Folder.
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::OpenFilePicker);
+        assert_eq!(s.handle_key(Key::Right), UiCommand::None);
+        assert_eq!(s.files_focus, FilesBtn::Folder);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::OpenFolderPicker);
+        assert_eq!(s.handle_key(Key::Left), UiCommand::None);
+        assert_eq!(s.files_focus, FilesBtn::File);
+
+        // PrevTab cycles back to Url; Tab in Files cycles to Software.
+        assert_eq!(s.handle_key(Key::PrevTab), UiCommand::None);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Url));
+        s.open_add_view(AddTab::Files);
+        assert_eq!(s.handle_key(Key::Tab), UiCommand::ScanInstalledApps);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Software));
+    }
+
+    #[test]
+    fn settings_keyboard_navigation_controls_all_rows() {
+        let mut s = UiState::default();
+        s.open_settings();
+        assert_eq!(s.settings_focus, 0);
+
+        // Row 0: Hotkey toggle
+        let cmd = s.handle_key(Key::Right);
+        assert_eq!(s.settings.hotkey, HotkeyMode::DoubleCtrl);
+        assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+
+        // Row 1: Theme cycle forward & backward
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 1);
+        let cmd = s.handle_key(Key::Right);
+        assert_eq!(s.settings.theme, ThemeMode::Dark);
+        assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+        let cmd = s.handle_key(Key::Left);
+        assert_eq!(s.settings.theme, ThemeMode::Light);
+        assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+
+        // Row 2: Autostart toggle
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 2);
+        let cmd = s.handle_key(Key::Enter);
+        assert!(s.settings.autostart);
+        assert!(matches!(
+            cmd,
+            UiCommand::UpdateSettings {
+                prev_autostart: false,
+                ..
+            }
+        ));
+
+        // Row 3: Grid cols & rows steppers (Enter toggles axis)
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 3);
+        let orig_cols = s.grid_cols();
+        let orig_rows = s.grid_rows();
+        assert!(matches!(
+            s.handle_key(Key::Right),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.grid_cols(), orig_cols + 1);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.settings_grid_axis_rows);
+        assert!(matches!(
+            s.handle_key(Key::Right),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.grid_rows(), orig_rows + 1);
+
+        // Row 4: Everything status (informational, no-op)
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 4);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+
+        // Row 5: Admin restart when not elevated, no-op when elevated
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 5);
+        s.is_admin = false;
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::RestartAsAdmin);
+        s.is_admin = true;
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+
+        // Row 6: Update action when idle, no-op when busy
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 6);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::UpdateAction);
+        s.update_status = crate::updater::UpdateStatus::Checking;
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+
+        // Home/End/Escape
+        s.handle_key(Key::Home);
+        assert_eq!(s.settings_focus, 0);
+        s.handle_key(Key::End);
+        assert_eq!(s.settings_focus, SETTINGS_ROW_COUNT - 1);
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Grid);
+    }
+
+    #[test]
+    fn edit_shortcut_form_validation_keyboard_editing_and_submission() {
+        let mut s = UiState::default();
+        s.settings.grid_cols = 4;
+        s.settings.grid_rows = 2;
+        let sc1 = crate::model::Shortcut {
+            id: 10,
+            name: "GitHub".into(),
+            target: "https://github.com".into(),
+            kind: ShortcutKind::Url,
+            icon_path: Some(r"C:\icons\gh.ico".into()),
+            sort_order: 0,
+            grid_col: Some(2),
+            grid_row: Some(1),
+            use_count: 15,
+            last_used: Some(1000),
+            created_at: 500,
+        };
+        let sc2 = crate::model::Shortcut {
+            id: 20,
+            name: "Docs".into(),
+            target: "https://docs.rs".into(),
+            kind: ShortcutKind::Url,
+            icon_path: None,
+            sort_order: 1,
+            grid_col: Some(3),
+            grid_row: Some(1),
+            use_count: 3,
+            last_used: None,
+            created_at: 501,
+        };
+        s.set_shortcuts(vec![sc1.clone(), sc2]);
+
+        s.open_edit_shortcut(&sc1);
+        assert_eq!(s.view, ViewMode::EditShortcut);
+        assert_eq!(s.window_size(), (super::super::WIN_W, super::super::WIN_H));
+        assert_eq!(s.edit_name, "GitHub");
+        assert_eq!(s.edit_target, "https://github.com");
+
+        // Empty name is rejected inline.
+        for _ in 0..6 {
+            s.handle_key(Key::Backspace);
+        }
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.edit_error.is_some());
+
+        // Type new name, switch to target, test empty & duplicate target errors.
+        for c in "GH".chars() {
+            s.handle_key(Key::Char(c));
+        }
+        assert!(s.edit_error.is_none());
+        s.handle_key(Key::Tab);
+        assert_eq!(s.edit_focus, EditField::Target);
+
+        s.edit_target.clear();
+        s.edit_target_edit = super::super::TextEdit::new();
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.edit_error.is_some());
+
+        // Duplicate target belonging to sc2 is rejected inline.
+        s.edit_target = "https://docs.rs".into();
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.edit_error.is_some());
+
+        // Valid updated URL emits UiCommand::UpdateShortcut preserving id and icon_path.
+        s.edit_target = "github.com/ID-VerNe/rs-launcher".into();
+        let cmd = s.handle_key(Key::Enter);
+        assert_eq!(
+            cmd,
+            UiCommand::UpdateShortcut {
+                id: 10,
+                name: "GH".into(),
+                target: "https://github.com/ID-VerNe/rs-launcher".into(),
+                kind: ShortcutKind::Url,
+                icon_path: Some(r"C:\icons\gh.ico".into()),
+            }
+        );
+
+        // Escape cancels and returns to Grid.
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
         assert_eq!(s.view, ViewMode::Grid);
     }
 }

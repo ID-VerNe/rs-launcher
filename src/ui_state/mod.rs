@@ -38,6 +38,8 @@ pub struct UiState {
     pub action_meta: Option<FileMeta>,
     pub installed_apps: Vec<SearchResult>,
     pub installed_apps_loading: bool,
+    pub add_sw_filter: String,
+    pub add_sw_filter_edit: TextEdit,
     pub add_sw_sel: usize,
     pub add_sw_scroll_row: usize,
     pub url_title: String,
@@ -46,10 +48,22 @@ pub struct UiState {
     pub url_value_edit: TextEdit,
     pub url_focus: UrlField,
     pub url_error: Option<String>,
+    pub files_focus: FilesBtn,
     pub settings: AppSettings,
     pub everything_status: EverythingStatus,
     /// `true` while Settings row 0 is actively listening for a custom hotkey combination.
     pub hotkey_recording: bool,
+    pub settings_focus: usize,
+    pub settings_grid_axis_rows: bool,
+    pub edit_shortcut_id: Option<i64>,
+    pub edit_shortcut_kind: crate::model::ShortcutKind,
+    pub edit_shortcut_icon: Option<String>,
+    pub edit_name: String,
+    pub edit_name_edit: TextEdit,
+    pub edit_target: String,
+    pub edit_target_edit: TextEdit,
+    pub edit_focus: EditField,
+    pub edit_error: Option<String>,
     /// `true` while phase 2 (Everything IPC) for the current query is still in flight, i.e. the
     /// rendered `results` are the fast local phase-1 batch and a merged refresh will follow.
     pub search_pending: bool,
@@ -90,6 +104,8 @@ impl UiState {
             action_meta: None,
             installed_apps: Vec::new(),
             installed_apps_loading: false,
+            add_sw_filter: String::new(),
+            add_sw_filter_edit: TextEdit::new(),
             add_sw_sel: 0,
             add_sw_scroll_row: 0,
             url_title: String::new(),
@@ -98,9 +114,21 @@ impl UiState {
             url_value_edit: TextEdit::new(),
             url_focus: UrlField::Title,
             url_error: None,
+            files_focus: FilesBtn::File,
             settings,
             everything_status: EverythingStatus::NotInstalled,
             hotkey_recording: false,
+            settings_focus: 0,
+            settings_grid_axis_rows: false,
+            edit_shortcut_id: None,
+            edit_shortcut_kind: crate::model::ShortcutKind::App,
+            edit_shortcut_icon: None,
+            edit_name: String::new(),
+            edit_name_edit: TextEdit::new(),
+            edit_target: String::new(),
+            edit_target_edit: TextEdit::new(),
+            edit_focus: EditField::Name,
+            edit_error: None,
             search_pending: false,
             is_admin: false,
             storage_temporary: false,
@@ -154,9 +182,10 @@ impl UiState {
     pub fn window_size(&self) -> (i32, i32) {
         let (w, h) = (grid_win_w(self.grid_cols()), grid_win_h(self.grid_rows()));
         match self.view {
-            ViewMode::Settings | ViewMode::ActionPanel | ViewMode::AddView(_) => {
-                (w.max(WIN_W), h.max(WIN_H))
-            }
+            ViewMode::Settings
+            | ViewMode::ActionPanel
+            | ViewMode::AddView(_)
+            | ViewMode::EditShortcut => (w.max(WIN_W), h.max(WIN_H)),
             ViewMode::Grid | ViewMode::SearchList => (w, h),
         }
     }
@@ -170,7 +199,26 @@ impl UiState {
     /// Dynamic visible row capacity for `AddView(Software)` based on current window height.
     pub fn add_sw_visible_rows(&self) -> usize {
         let (_, win_h) = self.window_size();
-        ((win_h - 62 - ADD_SW_ORIGIN_Y) / ADD_SW_CELL_H).max(1) as usize
+        let grid_bottom = add_portable_btn_h(win_h).top - 6;
+        ((grid_bottom - ADD_SW_ORIGIN_Y) / ADD_SW_CELL_H).max(1) as usize
+    }
+
+    /// Installed apps matching `add_sw_filter` (case-insensitive substring on `name`).
+    pub fn filtered_installed_apps(&self) -> Vec<&SearchResult> {
+        let needle = self.add_sw_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            self.installed_apps.iter().collect()
+        } else {
+            self.installed_apps
+                .iter()
+                .filter(|app| app.name.to_lowercase().contains(&needle))
+                .collect()
+        }
+    }
+
+    pub fn reset_add_sw_filter_selection(&mut self) {
+        self.add_sw_sel = 0;
+        self.add_sw_scroll_row = 0;
     }
 
     pub fn is_target_pinned(&self, target: &str) -> bool {
@@ -192,8 +240,16 @@ impl UiState {
         self.action_sel = 0;
         self.action_target = None;
         self.action_meta = None;
+        self.add_sw_filter.clear();
+        self.add_sw_filter_edit = TextEdit::new();
+        self.add_sw_sel = 0;
+        self.add_sw_scroll_row = 0;
         self.url_error = None;
         self.hotkey_recording = false;
+        self.files_focus = FilesBtn::File;
+        self.settings_focus = 0;
+        self.settings_grid_axis_rows = false;
+        self.clear_edit_shortcut();
         self.hover_pos = None;
         self.drag_src = None;
         self.drag_drop_cell = None;
@@ -333,7 +389,7 @@ impl UiState {
     pub fn ensure_add_sw_visible(&mut self) {
         let cols = self.grid_cols();
         let vis_rows = self.add_sw_visible_rows();
-        let total_rows = self.installed_apps.len().div_ceil(cols);
+        let total_rows = self.filtered_installed_apps().len().div_ceil(cols);
         clamp_scroll_window(
             self.add_sw_sel / cols,
             &mut self.add_sw_scroll_row,
@@ -346,19 +402,60 @@ impl UiState {
         self.view = ViewMode::AddView(tab);
         self.hover_pos = None;
         self.url_error = None;
-        if tab == AddTab::Software {
-            self.add_sw_sel = 0;
-            self.add_sw_scroll_row = 0;
-            self.installed_apps_loading = self.installed_apps.is_empty();
-            return UiCommand::ScanInstalledApps;
+        match tab {
+            AddTab::Software => {
+                self.add_sw_filter.clear();
+                self.add_sw_filter_edit = TextEdit::new();
+                self.add_sw_sel = 0;
+                self.add_sw_scroll_row = 0;
+                self.installed_apps_loading = self.installed_apps.is_empty();
+                UiCommand::ScanInstalledApps
+            }
+            AddTab::Files => {
+                self.files_focus = FilesBtn::File;
+                UiCommand::None
+            }
+            AddTab::Url => UiCommand::None,
         }
-        UiCommand::None
     }
 
     pub fn open_settings(&mut self) {
         self.hover_pos = None;
         self.hotkey_recording = false;
+        self.settings_focus = 0;
+        self.settings_grid_axis_rows = false;
         self.view = ViewMode::Settings;
+    }
+
+    pub fn open_edit_shortcut(&mut self, shortcut: &Shortcut) {
+        self.hover_pos = None;
+        self.edit_shortcut_id = Some(shortcut.id);
+        self.edit_shortcut_kind = shortcut.kind;
+        self.edit_shortcut_icon = shortcut.icon_path.clone();
+        self.edit_name = shortcut.name.clone();
+        self.edit_name_edit = TextEdit {
+            cursor: shortcut.name.chars().count(),
+            anchor: None,
+        };
+        self.edit_target = shortcut.target.clone();
+        self.edit_target_edit = TextEdit {
+            cursor: shortcut.target.chars().count(),
+            anchor: None,
+        };
+        self.edit_focus = EditField::Name;
+        self.edit_error = None;
+        self.view = ViewMode::EditShortcut;
+    }
+
+    pub fn clear_edit_shortcut(&mut self) {
+        self.edit_shortcut_id = None;
+        self.edit_shortcut_icon = None;
+        self.edit_name.clear();
+        self.edit_name_edit = TextEdit::new();
+        self.edit_target.clear();
+        self.edit_target_edit = TextEdit::new();
+        self.edit_focus = EditField::Name;
+        self.edit_error = None;
     }
 
     /// True when the updater has news awaiting a user action: an update is available for
@@ -413,7 +510,7 @@ impl UiState {
             }
             ViewMode::AddView(AddTab::Software) => {
                 let cols = self.grid_cols();
-                let total_rows = self.installed_apps.len().div_ceil(cols);
+                let total_rows = self.filtered_installed_apps().len().div_ceil(cols);
                 let max_scroll = total_rows.saturating_sub(self.add_sw_visible_rows()) as isize;
                 self.add_sw_scroll_row =
                     (self.add_sw_scroll_row as isize + row_delta).clamp(0, max_scroll) as usize;

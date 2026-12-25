@@ -306,8 +306,8 @@ impl App {
                 .collect(),
             ViewMode::AddView(AddTab::Software) => self
                 .ui
-                .installed_apps
-                .iter()
+                .filtered_installed_apps()
+                .into_iter()
                 .skip(self.ui.add_sw_scroll_row * self.ui.grid_cols())
                 .take(self.ui.add_sw_visible_rows() * self.ui.grid_cols())
                 .map(|a| (a.target.clone(), true))
@@ -592,6 +592,9 @@ fn active_input_edit_mut(
         ViewMode::Grid | ViewMode::SearchList => {
             Some((&mut ui.query, &mut ui.query_edit, true, 120))
         }
+        ViewMode::AddView(AddTab::Software) => {
+            Some((&mut ui.add_sw_filter, &mut ui.add_sw_filter_edit, false, 60))
+        }
         ViewMode::AddView(AddTab::Url) => match ui.url_focus {
             ui_state::UrlField::Title => {
                 Some((&mut ui.url_title, &mut ui.url_title_edit, false, 80))
@@ -601,11 +604,26 @@ fn active_input_edit_mut(
                 Some((&mut ui.url_value, &mut ui.url_value_edit, false, 300))
             }
         },
+        ViewMode::EditShortcut => {
+            ui.edit_error = None;
+            match ui.edit_focus {
+                ui_state::EditField::Name => {
+                    Some((&mut ui.edit_name, &mut ui.edit_name_edit, false, 80))
+                }
+                ui_state::EditField::Target => {
+                    Some((&mut ui.edit_target, &mut ui.edit_target_edit, false, 300))
+                }
+            }
+        }
         _ => None,
     }
 }
 
 fn sync_search_after_edit(ui: &mut UiState, is_search: bool) -> UiCommand {
+    if ui.view == ViewMode::AddView(AddTab::Software) {
+        ui.reset_add_sw_filter_selection();
+        return UiCommand::None;
+    }
     if !is_search {
         return UiCommand::None;
     }
@@ -787,11 +805,25 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
                 }
                 return true;
             }
+            VK_TAB => {
+                let key = if shift { Key::PrevTab } else { Key::NextTab };
+                if let Some(cmd) = App::with(|app| {
+                    let c = app.ui.handle_key(key);
+                    app.ensure_visible_icons();
+                    app.invalidate();
+                    c
+                }) {
+                    app::commands::handle_command(hwnd, cmd);
+                    sync_window_size(hwnd);
+                }
+                app::win_util::update_ime_position(hwnd);
+                return true;
+            }
             _ => {}
         }
     }
 
-    // Caret / selection navigation inside AddView(Url) and SearchList.
+    // Caret / selection navigation inside AddView(Url), EditShortcut, and SearchList.
     // In SearchList:
     // - VK_LEFT always edits the caret / selection.
     // - VK_RIGHT edits when Shift is held OR caret is before the end of the query;
@@ -799,7 +831,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
     // - Shift+Home/End extend selection; bare Home/End fall through to jump list start/end.
     if matches!(vk, VK_LEFT | VK_RIGHT | VK_HOME | VK_END)
         && App::with(|app| match app.ui.view {
-            ViewMode::AddView(AddTab::Url) => true,
+            ViewMode::AddView(AddTab::Url) | ViewMode::EditShortcut => true,
             ViewMode::SearchList => match vk {
                 VK_LEFT => true,
                 VK_RIGHT => shift || app.ui.query_edit.cursor < app.ui.query.chars().count(),
@@ -1346,7 +1378,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 app.ui.view,
                                 ViewMode::Grid
                                     | ViewMode::SearchList
-                                    | ViewMode::AddView(AddTab::Url)
+                                    | ViewMode::AddView(AddTab::Software | AddTab::Url)
+                                    | ViewMode::EditShortcut
                             );
                         if has_focused_input {
                             app.ui.caret_visible = !app.ui.caret_visible;

@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use launcher::ui_paint::{F_INPUT, F_NAME};
-use launcher::ui_state::{self, AddTab, UrlField, ViewMode};
+use launcher::ui_state::{self, AddTab, EditField, UrlField, ViewMode};
 
 use crate::App;
 
@@ -189,6 +189,21 @@ pub unsafe fn update_ime_position(hwnd: HWND) {
                 let cand_y = app.px(ui_state::SEARCH_Y + ui_state::SEARCH_H + 2);
                 ((x, comp_y), (x, cand_y))
             }
+            ViewMode::AddView(AddTab::Software) => {
+                let (win_w, _) = app.ui.window_size();
+                let r = ui_state::add_sw_filter_rect_w(win_w);
+                let left_px = app.px(r.left + 12);
+                let right_px = app.px(r.right - 16);
+                let prefix = app
+                    .ui
+                    .add_sw_filter_edit
+                    .prefix_to_cursor(&app.ui.add_sw_filter);
+                let text_w = measure_text_px(hwnd, app.fonts[F_NAME], prefix);
+                let x = (left_px + text_w).min(right_px.max(left_px));
+                let comp_y = app.px(r.top + (r.height() - 18) / 2);
+                let cand_y = app.px(r.bottom + 2);
+                ((x, comp_y), (x, cand_y))
+            }
             ViewMode::AddView(AddTab::Url) => {
                 let (win_w, _) = app.ui.window_size();
                 let (r, text, edit) = match app.ui.url_focus {
@@ -201,6 +216,29 @@ pub unsafe fn update_ime_position(hwnd: HWND) {
                         ui_state::url_value_input_w(win_w),
                         app.ui.url_value.as_str(),
                         &app.ui.url_value_edit,
+                    ),
+                };
+                let left_px = app.px(r.left + 12);
+                let right_px = app.px(r.right - 16);
+                let prefix = edit.prefix_to_cursor(text);
+                let text_w = measure_text_px(hwnd, app.fonts[F_NAME], prefix);
+                let x = (left_px + text_w).min(right_px.max(left_px));
+                let comp_y = app.px(r.top + (r.height() - 18) / 2);
+                let cand_y = app.px(r.bottom + 2);
+                ((x, comp_y), (x, cand_y))
+            }
+            ViewMode::EditShortcut => {
+                let (win_w, _) = app.ui.window_size();
+                let (r, text, edit) = match app.ui.edit_focus {
+                    EditField::Name => (
+                        ui_state::url_title_input_w(win_w),
+                        app.ui.edit_name.as_str(),
+                        &app.ui.edit_name_edit,
+                    ),
+                    EditField::Target => (
+                        ui_state::url_value_input_w(win_w),
+                        app.ui.edit_target.as_str(),
+                        &app.ui.edit_target_edit,
                     ),
                 };
                 let left_px = app.px(r.left + 12);
