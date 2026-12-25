@@ -27,8 +27,8 @@ pub use sys_cmd::{
 };
 pub use web::{
     WebSearchHit, default_web_engines, derive_home_url, encode_query_component, is_omnibox_url,
-    is_valid_http_url, parse_direct_url, parse_web_search, parse_web_search_with_engines,
-    render_url_template,
+    is_valid_http_url, next_default_web_engine_id, parse_direct_url, parse_web_search,
+    parse_web_search_with_engines, render_url_template,
 };
 pub use win_settings::{WIN_SETTINGS, WinSettingItem, matching_settings};
 

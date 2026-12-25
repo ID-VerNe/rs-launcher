@@ -370,13 +370,24 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         .unwrap_or("未设置");
     let enabled_count = ctx.state.web_engines.iter().filter(|e| e.enabled).count();
     let web_sub = format!("默认：{default_label} · 已启用 {enabled_count} 个");
+    let web_default_btn_r = ui_state::settings_web_engine_default_btn_rect_w(win_w);
     let web_btn_r = ui_state::settings_web_engines_btn_rect_w(win_w);
     row_card(
         8,
         "网页搜索引擎",
         &web_sub,
-        web_btn_r.left - 12,
+        web_default_btn_r.left - 12,
         ctx.pal.dim,
+    );
+    draw_button_ex(
+        dc,
+        g,
+        ctx,
+        web_default_btn_r,
+        default_label,
+        false,
+        false,
+        enabled_count > 1,
     );
     draw_button(dc, g, ctx, web_btn_r, "管理", false, false);
 

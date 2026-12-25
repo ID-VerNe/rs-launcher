@@ -12,10 +12,11 @@ use super::layout::{
     settings_autostart_toggle_rect_w, settings_confirm_sys_toggle_rect_w,
     settings_everything_btn_rect_w, settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w,
     settings_hotkey_custom_btn_rect_w, settings_row_rect_w, settings_theme_btn_rect_w,
-    settings_update_btn_rect_w, settings_web_engines_btn_rect_w, url_title_input_w,
-    url_value_input_w, web_engine_action_btn_rect_w, web_engine_add_btn_rect_w,
-    web_engine_cancel_btn_rect, web_engine_field_rect_w, web_engine_reset_btn_rect_w,
-    web_engine_row_rect_w, web_engine_row_toggle_rect_w, web_engine_save_btn_rect,
+    settings_update_btn_rect_w, settings_web_engine_default_btn_rect_w,
+    settings_web_engines_btn_rect_w, url_title_input_w, url_value_input_w,
+    web_engine_action_btn_rect_w, web_engine_add_btn_rect_w, web_engine_cancel_btn_rect,
+    web_engine_field_rect_w, web_engine_reset_btn_rect_w, web_engine_row_rect_w,
+    web_engine_row_toggle_rect_w, web_engine_save_btn_rect,
 };
 use super::presentation::{result_can_pin, result_can_reveal, result_supports_action_panel};
 use super::types::{
@@ -179,8 +180,15 @@ impl UiState {
         {
             return Some(SettingsHit::UpdateAction);
         }
-        if row_vis(8) && offset_rect_y(settings_web_engines_btn_rect_w(win_w), dy).contains(x, y) {
-            return Some(SettingsHit::OpenWebEngines);
+        if row_vis(8) {
+            if self.web_engines.iter().filter(|e| e.enabled).count() > 1
+                && offset_rect_y(settings_web_engine_default_btn_rect_w(win_w), dy).contains(x, y)
+            {
+                return Some(SettingsHit::CycleDefaultWebEngine);
+            }
+            if offset_rect_y(settings_web_engines_btn_rect_w(win_w), dy).contains(x, y) {
+                return Some(SettingsHit::OpenWebEngines);
+            }
         }
         None
     }
@@ -729,6 +737,14 @@ impl UiState {
             }
             Some(SettingsHit::UpdateAction) => {
                 return UiCommand::UpdateAction;
+            }
+            Some(SettingsHit::CycleDefaultWebEngine) => {
+                if let Some(next_id) =
+                    crate::search::web::next_default_web_engine_id(&self.web_engines, 1)
+                {
+                    return UiCommand::SetDefaultWebEngine(next_id);
+                }
+                false
             }
             Some(SettingsHit::OpenWebEngines) => {
                 self.open_web_engines();
@@ -1578,13 +1594,22 @@ impl UiState {
                 }
                 false
             }
-            8 => {
-                if key == Key::Enter {
+            8 => match key {
+                Key::Left | Key::Right => {
+                    let delta = if key == Key::Left { -1 } else { 1 };
+                    if let Some(next_id) =
+                        crate::search::web::next_default_web_engine_id(&self.web_engines, delta)
+                    {
+                        return UiCommand::SetDefaultWebEngine(next_id);
+                    }
+                    false
+                }
+                Key::Enter => {
                     self.open_web_engines();
                     return UiCommand::None;
                 }
-                false
-            }
+                _ => false,
+            },
             _ => false,
         };
 
@@ -3367,5 +3392,82 @@ mod tests {
             }
         );
         assert!(s.web_engine_form.is_none());
+    }
+
+    #[test]
+    fn settings_web_search_row_cycles_default_via_sqlite_single_source_without_overlap() {
+        let mut db = crate::db::Database::open_in_memory().unwrap();
+        let mut s = UiState::default();
+        s.set_web_engines(db.list_web_engines().unwrap());
+        s.open_settings();
+        let (win_w, _) = s.window_size();
+        let row = settings_row_rect_w(8, win_w);
+        let def_btn = settings_web_engine_default_btn_rect_w(win_w);
+        let manage_btn = settings_web_engines_btn_rect_w(win_w);
+
+        // Two buttons sit cleanly left-to-right with ample room for title/subtitle at WIN_W.
+        assert!(def_btn.left - (row.left + 16) >= 430);
+        assert_eq!(def_btn.right + 8, manage_btn.left);
+        assert!(manage_btn.right <= row.right - 16);
+
+        assert_eq!(
+            s.hit_test_settings(def_btn.left + 4, def_btn.top + 4),
+            Some(SettingsHit::CycleDefaultWebEngine)
+        );
+        assert_eq!(
+            s.hit_test_settings(manage_btn.left + 4, manage_btn.top + 4),
+            Some(SettingsHit::OpenWebEngines)
+        );
+
+        let gg_id = s.web_engines[1].id;
+        let bd_id = s.web_engines[2].id;
+
+        // Clicking default selector anchors row 8 without showing the ring and emits
+        // SetDefaultWebEngine with the real SQLite id.
+        assert_eq!(
+            s.handle_click(def_btn.left + 4, def_btn.top + 4),
+            UiCommand::SetDefaultWebEngine(gg_id)
+        );
+        assert_eq!(s.settings_focus, Some(8));
+        assert!(!s.settings_focus_visible);
+
+        // Applying via SQLite updates the single source of truth for search & UI.
+        db.set_default_web_engine(gg_id).unwrap();
+        s.set_web_engines(db.list_web_engines().unwrap());
+        let bare = crate::search::parse_web_search_with_engines("? rust", &s.web_engines).unwrap();
+        assert_eq!(bare.label, "Google");
+        assert_eq!(bare.url, "https://www.google.com/search?q=rust");
+
+        // Keyboard Right/Left on row 8 reveals the ring and cycles forward/backward using DB ids.
+        assert_eq!(
+            s.handle_key(Key::Right),
+            UiCommand::SetDefaultWebEngine(bd_id)
+        );
+        assert!(s.settings_row_focused(8));
+        db.set_default_web_engine(bd_id).unwrap();
+        s.set_web_engines(db.list_web_engines().unwrap());
+
+        assert_eq!(
+            s.handle_key(Key::Left),
+            UiCommand::SetDefaultWebEngine(gg_id)
+        );
+
+        // Reordering/resetting in SQLite stays in sync with Settings cycling.
+        let reset = db.reset_web_engines_to_defaults().unwrap();
+        s.set_web_engines(reset);
+        let next_after_reset = s.web_engines[1].id;
+        assert_eq!(
+            s.handle_key(Key::Right),
+            UiCommand::SetDefaultWebEngine(next_after_reset)
+        );
+
+        // When only one engine is enabled, clicking/cycling is disabled and returns None.
+        let mut single = s.web_engines.clone();
+        for eng in single.iter_mut().skip(1) {
+            eng.enabled = false;
+        }
+        s.set_web_engines(single);
+        assert_eq!(s.hit_test_settings(def_btn.left + 4, def_btn.top + 4), None);
+        assert_eq!(s.handle_key(Key::Right), UiCommand::None);
     }
 }

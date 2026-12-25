@@ -70,6 +70,21 @@ pub fn default_web_engines() -> Vec<WebEngine> {
     ]
 }
 
+/// Cycles to the next (or previous when `delta < 0`) enabled engine relative to the current
+/// default engine and returns its database `id`.
+///
+/// Returns `None` when fewer than two enabled engines exist.
+pub fn next_default_web_engine_id(engines: &[WebEngine], delta: isize) -> Option<i64> {
+    let enabled: Vec<&WebEngine> = engines.iter().filter(|e| e.enabled).collect();
+    if enabled.len() < 2 {
+        return None;
+    }
+    let cur = enabled.iter().position(|e| e.is_default).unwrap_or(0);
+    let len = enabled.len() as isize;
+    let next = (cur as isize + delta).rem_euclid(len) as usize;
+    Some(enabled[next].id)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebSearchHit {
     pub label: String,
@@ -653,5 +668,33 @@ mod tests {
             Some("http://localhost:3000/")
         );
         assert_eq!(derive_home_url("ftp://example.com"), None);
+    }
+
+    #[test]
+    fn next_default_web_engine_id_cycles_enabled_engines_with_wrap_around() {
+        let mut engines = default_web_engines();
+        // Assign non-sequential SQLite IDs to verify real DB IDs are returned.
+        for (i, eng) in engines.iter_mut().enumerate() {
+            eng.id = (i as i64 + 1) * 10;
+        }
+        // Disable Google (id 20) to verify disabled engines are skipped.
+        engines[1].enabled = false;
+
+        // Default is Google AI (id 10); forward skips disabled id 20 -> 百度 (id 30).
+        assert_eq!(next_default_web_engine_id(&engines, 1), Some(30));
+        // Backward from first wraps to last enabled -> 翻译 (id 50).
+        assert_eq!(next_default_web_engine_id(&engines, -1), Some(50));
+
+        // Forward from last wraps back to first -> Google AI (id 10).
+        engines[0].is_default = false;
+        engines[4].is_default = true;
+        assert_eq!(next_default_web_engine_id(&engines, 1), Some(10));
+
+        // Fewer than two enabled engines -> None (no-op).
+        for eng in engines.iter_mut().take(4) {
+            eng.enabled = false;
+        }
+        assert_eq!(next_default_web_engine_id(&engines, 1), None);
+        assert_eq!(next_default_web_engine_id(&[], 1), None);
     }
 }
