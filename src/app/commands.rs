@@ -351,6 +351,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                 App::with(|app| {
                     app.ui.search_pending = false;
                     app.ui.results.clear();
+                    app.ensure_visible_icons();
                     app.invalidate();
                 });
             } else {
