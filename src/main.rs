@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 #![allow(unsafe_op_in_unsafe_fn)]
 
 mod app;
@@ -62,7 +62,9 @@ pub(crate) const APP_NAME: &str = "rs-launcher";
 pub(crate) static SEARCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const ICON_WORKER_THREADS: usize = 3;
+const ICON_JOB_QUEUE_CAPACITY: usize = 128;
 
+#[derive(Debug, PartialEq, Eq)]
 struct IconJob {
     hwnd: isize,
     cache_dir: PathBuf,
@@ -73,10 +75,80 @@ struct IconJob {
     icon_gen: u64,
 }
 
-fn icon_worker_pool() -> &'static Arc<(Mutex<VecDeque<IconJob>>, Condvar)> {
-    static POOL: OnceLock<Arc<(Mutex<VecDeque<IconJob>>, Condvar)>> = OnceLock::new();
+#[derive(Debug, PartialEq, Eq)]
+enum EnqueueOutcome {
+    Enqueued,
+    Deduplicated,
+    EvictedOldest(IconJob),
+}
+
+/// Bounded FIFO queue for icon extraction jobs with `(key, large)` deduplication.
+struct IconJobQueue {
+    queue: VecDeque<IconJob>,
+    capacity: usize,
+}
+
+impl IconJobQueue {
+    fn new(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            queue: VecDeque::with_capacity(cap),
+            capacity: cap,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    fn push(&mut self, job: IconJob) -> EnqueueOutcome {
+        if let Some(existing) = self
+            .queue
+            .iter_mut()
+            .find(|e| e.key == job.key && e.large == job.large)
+        {
+            *existing = job;
+            return EnqueueOutcome::Deduplicated;
+        }
+        if self.queue.len() >= self.capacity {
+            let evicted = self.queue.pop_front();
+            self.queue.push_back(job);
+            if let Some(old) = evicted {
+                return EnqueueOutcome::EvictedOldest(old);
+            }
+        } else {
+            self.queue.push_back(job);
+        }
+        EnqueueOutcome::Enqueued
+    }
+
+    fn pop(&mut self) -> Option<IconJob> {
+        self.queue.pop_front()
+    }
+}
+
+fn clear_evicted_pending_icon(
+    pending_icons: &mut HashMap<(String, bool), u64>,
+    evicted: &IconJob,
+) {
+    let k = (evicted.key.clone(), evicted.large);
+    if pending_icons.get(&k) == Some(&evicted.icon_gen) {
+        pending_icons.remove(&k);
+    }
+}
+
+fn icon_worker_pool() -> &'static Arc<(Mutex<IconJobQueue>, Condvar)> {
+    static POOL: OnceLock<Arc<(Mutex<IconJobQueue>, Condvar)>> = OnceLock::new();
     POOL.get_or_init(|| {
-        let shared = Arc::new((Mutex::new(VecDeque::<IconJob>::new()), Condvar::new()));
+        let shared = Arc::new((
+            Mutex::new(IconJobQueue::new(ICON_JOB_QUEUE_CAPACITY)),
+            Condvar::new(),
+        ));
         for _ in 0..ICON_WORKER_THREADS {
             let bg = Arc::clone(&shared);
             std::thread::spawn(move || loop {
@@ -86,7 +158,7 @@ fn icon_worker_pool() -> &'static Arc<(Mutex<VecDeque<IconJob>>, Condvar)> {
                     while guard.is_empty() {
                         guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
                     }
-                    guard.pop_front()
+                    guard.pop()
                 };
                 let Some(job) = job else { continue };
                 let hicon = if job.is_http {
@@ -128,12 +200,16 @@ fn icon_worker_pool() -> &'static Arc<(Mutex<VecDeque<IconJob>>, Condvar)> {
     })
 }
 
-fn enqueue_icon_job(job: IconJob) {
+fn enqueue_icon_job(job: IconJob) -> Option<IconJob> {
     let pool = icon_worker_pool();
     let (lock, cv) = &**pool;
     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    guard.push_back(job);
+    let outcome = guard.push(job);
     cv.notify_one();
+    match outcome {
+        EnqueueOutcome::EvictedOldest(evicted) => Some(evicted),
+        EnqueueOutcome::Enqueued | EnqueueOutcome::Deduplicated => None,
+    }
 }
 
 thread_local! {
@@ -252,7 +328,7 @@ impl App {
             self.icon_gen = self.icon_gen.wrapping_add(1);
             let icon_gen = self.icon_gen;
             self.pending_icons.insert((key.clone(), large), icon_gen);
-            enqueue_icon_job(IconJob {
+            if let Some(evicted) = enqueue_icon_job(IconJob {
                 hwnd: self.hwnd as isize,
                 cache_dir: icon_cache::default_cache_dir(),
                 target: target.to_string(),
@@ -260,7 +336,9 @@ impl App {
                 large,
                 is_http: true,
                 icon_gen,
-            });
+            }) {
+                clear_evicted_pending_icon(&mut self.pending_icons, &evicted);
+            }
             return;
         }
         let key = launcher::model::normalize_target_key(target);
@@ -274,7 +352,7 @@ impl App {
         self.icon_gen = self.icon_gen.wrapping_add(1);
         let icon_gen = self.icon_gen;
         self.pending_icons.insert((key.clone(), large), icon_gen);
-        enqueue_icon_job(IconJob {
+        if let Some(evicted) = enqueue_icon_job(IconJob {
             hwnd: self.hwnd as isize,
             cache_dir: icon_cache::default_cache_dir(),
             target: target.to_string(),
@@ -282,7 +360,9 @@ impl App {
             large,
             is_http: false,
             icon_gen,
-        });
+        }) {
+            clear_evicted_pending_icon(&mut self.pending_icons, &evicted);
+        }
     }
 
     pub fn ensure_visible_icons(&mut self) {
@@ -854,22 +934,205 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
     app::win_util::update_ime_position(hwnd);
 }
 
-unsafe fn on_char(hwnd: HWND, unit: u16) {
-    let ch_opt = App::with(|app| {
-        if (0xD800..0xDC00).contains(&unit) {
-            app.pending_surrogate = Some(unit);
-            return None;
-        }
-        let hi = app.pending_surrogate.take();
-        let decoded = if (0xDC00..0xE000).contains(&unit) {
-            let hi = hi?;
-            char::decode_utf16([hi, unit]).next()?.ok()
-        } else {
-            char::from_u32(unit as u32)
-        };
-        decoded.filter(|c| !c.is_control())
+fn decode_wm_char(pending_surrogate: &mut Option<u16>, unit: u16) -> Option<char> {
+    if (0xD800..0xDC00).contains(&unit) {
+        *pending_surrogate = Some(unit);
+        return None;
+    }
+    let hi = pending_surrogate.take();
+    let decoded = if (0xDC00..0xE000).contains(&unit) {
+        let hi = hi?;
+        char::decode_utf16([hi, unit]).next()?.ok()
+    } else {
+        char::from_u32(unit as u32)
+    };
+    decoded.filter(|c| !c.is_control())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct GridDropPlan {
+    updates: Vec<(i64, i64, i64)>,
+    swapped: bool,
+}
+
+/// Computes the position updates when dragging shortcut index `src` onto `(dst_r, dst_c)`.
+/// Returns `None` if `src` is missing or dropped onto its own cell.
+/// Each entry in `updates` is `(shortcut_id, new_col, new_row)`.
+fn compute_grid_drop_updates(
+    shortcuts: &[launcher::model::Shortcut],
+    positions: &[(usize, usize, usize)],
+    src: usize,
+    dst: (usize, usize),
+) -> Option<GridDropPlan> {
+    let (dst_r, dst_c) = dst;
+    let &(_, src_r, src_c) = positions.iter().find(|&&(i, _, _)| i == src)?;
+    if (dst_r, dst_c) == (src_r, src_c) {
+        return None;
+    }
+    let occupant = positions
+        .iter()
+        .find(|&&(i, r, c)| i != src && r == dst_r && c == dst_c)
+        .map(|&(i, _, _)| i);
+    let updates: Vec<(i64, i64, i64)> = positions
+        .iter()
+        .map(|&(i, r, c)| {
+            let (nr, nc) = if i == src {
+                (dst_r, dst_c)
+            } else if Some(i) == occupant {
+                (src_r, src_c)
+            } else {
+                (r, c)
+            };
+            (shortcuts[i].id, nc as i64, nr as i64)
+        })
+        .collect();
+    Some(GridDropPlan {
+        updates,
+        swapped: occupant.is_some(),
     })
-    .flatten();
+}
+
+fn classify_dropped_path(path: &str, is_dir: bool) -> ShortcutKind {
+    if is_dir {
+        ShortcutKind::Folder
+    } else {
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".exe") || lower.ends_with(".lnk") {
+            ShortcutKind::App
+        } else {
+            ShortcutKind::File
+        }
+    }
+}
+
+/// Applies `WM_UPDATE_STATUS` if `seq == current_seq`.
+/// Returns `None` when stale, or `Some(toast)` when applied.
+fn apply_update_status(
+    ui: &mut UiState,
+    seq: u64,
+    current_seq: u64,
+    status: launcher::updater::UpdateStatus,
+    manual: bool,
+) -> Option<Option<String>> {
+    if seq != current_seq {
+        return None;
+    }
+    // Deliberate policy: automatic checks toast only actionable news
+    // (Available/Ready, per 「有更新就给一个显示」); manual checks also confirm
+    // UpToDate and surface errors. The persistent 「新版本」 grid footer chip
+    // (draw_footer, gated by UiState::update_pending) keeps a pending update
+    // visible even when this toast is missed or the window was hidden.
+    let toast = match &status {
+        launcher::updater::UpdateStatus::Available(info) => Some(format!(
+            "发现新版本 v{}，可在设置中更新",
+            info.version
+        )),
+        launcher::updater::UpdateStatus::UpToDate if manual => Some("已是最新版本".to_string()),
+        launcher::updater::UpdateStatus::Ready { info, .. } => Some(format!(
+            "v{} 已下载校验，可在设置中重启安装",
+            info.version
+        )),
+        launcher::updater::UpdateStatus::Failed(msg) if manual => {
+            Some(format!("更新失败：{msg}"))
+        }
+        _ => None,
+    };
+    ui.update_status = status;
+    Some(toast)
+}
+
+/// Applies `WM_SEARCH_DONE` if `seq == current_seq`.
+/// Returns `None` when stale, or `Some(toast)` when applied.
+fn apply_search_done(
+    ui: &mut UiState,
+    seq: u64,
+    current_seq: u64,
+    hits: Vec<SearchResult>,
+    ev_running: bool,
+    ev_timed_out: bool,
+) -> Option<Option<&'static str>> {
+    if seq != current_seq {
+        return None;
+    }
+    ui.everything_running = ev_running;
+    ui.refresh_results(hits);
+    Some(if ev_timed_out {
+        Some("Everything 响应超时，仅显示本地结果")
+    } else {
+        None
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LaunchDoneOutcome {
+    HideWindow,
+    ShowToast(&'static str),
+}
+
+fn apply_launch_done(
+    db: &Database,
+    query: &str,
+    ok: bool,
+    shortcut_id: Option<i64>,
+    record_search: bool,
+    is_reveal: bool,
+) -> LaunchDoneOutcome {
+    if ok {
+        if let Some(id) = shortcut_id {
+            let _ = db.increment_usage(id);
+        }
+        if record_search && !query.trim().is_empty() {
+            let _ = db.record_search(query);
+        }
+        LaunchDoneOutcome::HideWindow
+    } else {
+        LaunchDoneOutcome::ShowToast(if is_reveal {
+            "目标路径不存在，无法打开所在位置"
+        } else {
+            "无法打开目标，路径可能已失效"
+        })
+    }
+}
+
+fn apply_meta_done(ui: &mut UiState, target: &str, meta: FileMeta) -> bool {
+    if ui.action_target.as_ref().is_some_and(|t| t.target == target) {
+        ui.action_meta = Some(meta);
+        true
+    } else {
+        false
+    }
+}
+
+fn apply_icon_done(
+    pending_icons: &mut HashMap<(String, bool), u64>,
+    icons_large: &mut HashMap<String, isize>,
+    icons_small: &mut HashMap<String, isize>,
+    key: String,
+    large: bool,
+    hicon: isize,
+    icon_gen: u64,
+    mut destroy_icon: impl FnMut(isize),
+) -> bool {
+    let matches = pending_icons.get(&(key.clone(), large)) == Some(&icon_gen);
+    if matches {
+        pending_icons.remove(&(key.clone(), large));
+        if hicon != 0 {
+            let cache = if large { icons_large } else { icons_small };
+            if let Some(old) = cache.insert(key, hicon) {
+                if old != 0 {
+                    destroy_icon(old);
+                }
+            }
+            return true;
+        }
+    } else if hicon != 0 {
+        destroy_icon(hicon);
+    }
+    false
+}
+
+unsafe fn on_char(hwnd: HWND, unit: u16) {
+    let ch_opt = App::with(|app| decode_wm_char(&mut app.pending_surrogate, unit)).flatten();
     if let Some(ch) = ch_opt {
         if let Some(cmd) = App::with(|app| {
             let c = app.ui.handle_key(Key::Char(ch));
@@ -896,36 +1159,18 @@ unsafe fn on_lbutton_up(hwnd: HWND) {
     };
     ReleaseCapture();
     if active {
-        if let Some((dst_r, dst_c)) = drop_cell {
+        if let Some(dst) = drop_cell {
             App::with(|app| {
                 let selected_id = app.ui.shortcuts.get(src).map(|s| s.id);
                 let positions = app.ui.resolve_grid_positions();
-                let Some(&(_, src_r, src_c)) = positions.iter().find(|&&(i, _, _)| i == src) else {
+                let Some(plan) =
+                    compute_grid_drop_updates(&app.ui.shortcuts, &positions, src, dst)
+                else {
                     return;
                 };
-                if (dst_r, dst_c) == (src_r, src_c) {
-                    return;
-                }
-                let occupant = positions
-                    .iter()
-                    .find(|&&(i, r, c)| i != src && r == dst_r && c == dst_c)
-                    .map(|&(i, _, _)| i);
-                let updates: Vec<(i64, i64, i64)> = positions
-                    .iter()
-                    .map(|&(i, r, c)| {
-                        let (nr, nc) = if i == src {
-                            (dst_r, dst_c)
-                        } else if Some(i) == occupant {
-                            (src_r, src_c)
-                        } else {
-                            (r, c)
-                        };
-                        (app.ui.shortcuts[i].id, nc as i64, nr as i64)
-                    })
-                    .collect();
-                let _ = app.db.set_shortcut_positions(&updates);
+                let _ = app.db.set_shortcut_positions(&plan.updates);
                 app.reload_shortcuts_preserving_id(selected_id);
-                app.show_toast(if occupant.is_some() { "已交换位置" } else { "已移动" });
+                app.show_toast(if plan.swapped { "已交换位置" } else { "已移动" });
             });
         }
         App::with(|app| app.invalidate());
@@ -961,15 +1206,7 @@ unsafe fn on_drop_files(hwnd: HWND, hdrop: HDROP) {
         let items: Vec<(String, String, ShortcutKind)> = paths
             .into_iter()
             .map(|path| {
-                let is_dir = Path::new(&path).is_dir();
-                let lower = path.to_ascii_lowercase();
-                let kind = if is_dir {
-                    ShortcutKind::Folder
-                } else if lower.ends_with(".exe") || lower.ends_with(".lnk") {
-                    ShortcutKind::App
-                } else {
-                    ShortcutKind::File
-                };
+                let kind = classify_dropped_path(&path, Path::new(&path).is_dir());
                 let name = win_shell::display_name_from_path(&path);
                 (name, path, kind)
             })
@@ -1032,37 +1269,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             let (seq, status, manual) =
                 *Box::from_raw(lparam as *mut (u64, launcher::updater::UpdateStatus, bool));
-            if seq != app::commands::UPDATE_CHECK_SEQ.load(Ordering::Relaxed) {
-                return 0;
-            }
+            let current_seq = app::commands::UPDATE_CHECK_SEQ.load(Ordering::Relaxed);
             App::with(|app| {
-                // Deliberate policy: automatic checks toast only actionable news
-                // (Available/Ready, per 「有更新就给一个显示」); manual checks also confirm
-                // UpToDate and surface errors. The persistent 「新版本」 grid footer chip
-                // (draw_footer, gated by UiState::update_pending) keeps a pending update
-                // visible even when this toast is missed or the window was hidden.
-                let toast = match &status {
-                    launcher::updater::UpdateStatus::Available(info) => Some(format!(
-                        "发现新版本 v{}，可在设置中更新",
-                        info.version
-                    )),
-                    launcher::updater::UpdateStatus::UpToDate if manual => {
-                        Some("已是最新版本".to_string())
+                if let Some(toast) =
+                    apply_update_status(&mut app.ui, seq, current_seq, status, manual)
+                {
+                    if let Some(msg) = toast {
+                        app.show_toast_for(msg, 3000);
+                    } else {
+                        app.invalidate();
                     }
-                    launcher::updater::UpdateStatus::Ready { info, .. } => Some(format!(
-                        "v{} 已下载校验，可在设置中重启安装",
-                        info.version
-                    )),
-                    launcher::updater::UpdateStatus::Failed(msg) if manual => {
-                        Some(format!("更新失败：{msg}"))
-                    }
-                    _ => None,
-                };
-                app.ui.update_status = status;
-                if let Some(msg) = toast {
-                    app.show_toast_for(msg, 3000);
-                } else {
-                    app.invalidate();
                 }
             });
             0
@@ -1263,18 +1479,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             let (seq, hits, ev_running, ev_timed_out) =
                 *Box::from_raw(lparam as *mut (u64, Vec<SearchResult>, bool, bool));
-            if seq == SEARCH_SEQ.load(Ordering::Relaxed) {
-                App::with(|app| {
-                    app.ui.everything_running = ev_running;
-                    app.ui.refresh_results(hits);
+            let current_seq = SEARCH_SEQ.load(Ordering::Relaxed);
+            App::with(|app| {
+                if let Some(toast) =
+                    apply_search_done(&mut app.ui, seq, current_seq, hits, ev_running, ev_timed_out)
+                {
                     app.ensure_visible_icons();
-                    if ev_timed_out {
-                        app.show_toast("Everything 响应超时，仅显示本地结果");
+                    if let Some(msg) = toast {
+                        app.show_toast(msg);
                     } else {
                         app.invalidate();
                     }
-                });
-            }
+                }
+            });
             0
         }
         WM_LAUNCH_DONE => {
@@ -1283,24 +1500,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             let (ok, shortcut_id, record_search, is_reveal) =
                 *Box::from_raw(lparam as *mut (bool, Option<i64>, bool, bool));
-            if ok {
-                App::with(|app| {
-                    if let Some(id) = shortcut_id {
-                        let _ = app.db.increment_usage(id);
-                    }
-                    if record_search && !app.ui.query.trim().is_empty() {
-                        let _ = app.db.record_search(&app.ui.query);
-                    }
-                });
-                hide_window(hwnd);
-            } else {
-                App::with(|app| {
-                    app.show_toast(if is_reveal {
-                        "目标路径不存在，无法打开所在位置"
-                    } else {
-                        "无法打开目标，路径可能已失效"
-                    });
-                });
+            let outcome = App::with(|app| {
+                apply_launch_done(
+                    &app.db,
+                    &app.ui.query,
+                    ok,
+                    shortcut_id,
+                    record_search,
+                    is_reveal,
+                )
+            });
+            match outcome {
+                Some(LaunchDoneOutcome::HideWindow) => hide_window(hwnd),
+                Some(LaunchDoneOutcome::ShowToast(msg)) => {
+                    App::with(|app| app.show_toast(msg));
+                }
+                None => {}
             }
             0
         }
@@ -1338,8 +1553,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             let (target, meta) = *Box::from_raw(lparam as *mut (String, FileMeta));
             App::with(|app| {
-                if app.ui.action_target.as_ref().is_some_and(|t| t.target == target) {
-                    app.ui.action_meta = Some(meta);
+                if apply_meta_done(&mut app.ui, &target, meta) {
                     app.invalidate();
                 }
             });
@@ -1352,20 +1566,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (key, large, hicon, icon_gen) =
                 *Box::from_raw(lparam as *mut (String, bool, isize, u64));
             App::with(|app| {
-                let matches = app.pending_icons.get(&(key.clone(), large)) == Some(&icon_gen);
-                if matches {
-                    app.pending_icons.remove(&(key.clone(), large));
-                    if hicon != 0 {
-                        let cache = if large { &mut app.icons_large } else { &mut app.icons_small };
-                        if let Some(old) = cache.insert(key, hicon) {
-                            if old != 0 {
-                                win_shell::destroy_hicon(old);
-                            }
-                        }
-                        app.invalidate();
-                    }
-                } else if hicon != 0 {
-                    win_shell::destroy_hicon(hicon);
+                if apply_icon_done(
+                    &mut app.pending_icons,
+                    &mut app.icons_large,
+                    &mut app.icons_small,
+                    key,
+                    large,
+                    hicon,
+                    icon_gen,
+                    win_shell::destroy_hicon,
+                ) {
+                    app.invalidate();
                 }
             });
             0
@@ -1392,5 +1603,381 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use launcher::model::{AppSettings, ResultSource, Shortcut};
+    use launcher::updater::{UpdateInfo, UpdateStatus};
+
+    fn make_icon_job(key: &str, large: bool, icon_gen: u64) -> IconJob {
+        IconJob {
+            hwnd: 0,
+            cache_dir: PathBuf::from(r"C:\cache"),
+            target: format!(r"C:\apps\{key}.exe"),
+            key: key.to_string(),
+            large,
+            is_http: false,
+            icon_gen,
+        }
+    }
+
+    fn sample_update_info(ver: &str) -> UpdateInfo {
+        UpdateInfo {
+            version: ver.to_string(),
+            html_url: "https://example.com/rel".to_string(),
+            installer_name: "setup.exe".to_string(),
+            installer_url: "https://example.com/setup.exe".to_string(),
+            installer_sha256: Some("a".repeat(64)),
+            notes: String::new(),
+        }
+    }
+
+    fn make_search_result(name: &str, target: &str) -> SearchResult {
+        SearchResult {
+            id: None,
+            name: name.to_string(),
+            target: target.to_string(),
+            kind: ShortcutKind::File,
+            source: ResultSource::Everything,
+            score: 100,
+            use_count: 0,
+        }
+    }
+
+    fn make_shortcut(id: i64, name: &str, col: Option<i64>, row: Option<i64>) -> Shortcut {
+        Shortcut {
+            id,
+            name: name.to_string(),
+            target: format!(r"C:\apps\{name}.exe"),
+            kind: ShortcutKind::App,
+            icon_path: None,
+            sort_order: id,
+            grid_col: col,
+            grid_row: row,
+            use_count: 0,
+            last_used: None,
+            created_at: 0,
+        }
+    }
+
+    // ── IconJobQueue tests ───────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn icon_job_queue_enqueues_and_pops_in_fifo_order() {
+        let mut q = IconJobQueue::new(4);
+        assert!(q.is_empty());
+        assert_eq!(q.push(make_icon_job("a", true, 1)), EnqueueOutcome::Enqueued);
+        assert_eq!(q.push(make_icon_job("b", false, 2)), EnqueueOutcome::Enqueued);
+        assert_eq!(q.push(make_icon_job("c", true, 3)), EnqueueOutcome::Enqueued);
+        assert_eq!(q.len(), 3);
+
+        assert_eq!(q.pop().unwrap().key, "a");
+        assert_eq!(q.pop().unwrap().key, "b");
+        assert_eq!(q.pop().unwrap().key, "c");
+        assert!(q.pop().is_none());
+    }
+
+    #[test]
+    fn icon_job_queue_deduplicates_by_key_and_size() {
+        let mut q = IconJobQueue::new(3);
+        assert_eq!(q.push(make_icon_job("app", true, 1)), EnqueueOutcome::Enqueued);
+        // Same key, different `large` flag is distinct.
+        assert_eq!(q.push(make_icon_job("app", false, 2)), EnqueueOutcome::Enqueued);
+        // Same `(key, large)` updates in place without growing or evicting.
+        assert_eq!(
+            q.push(make_icon_job("app", true, 9)),
+            EnqueueOutcome::Deduplicated
+        );
+        assert_eq!(q.len(), 2);
+
+        let first = q.pop().unwrap();
+        assert_eq!((first.key.as_str(), first.large, first.icon_gen), ("app", true, 9));
+        let second = q.pop().unwrap();
+        assert_eq!((second.key.as_str(), second.large, second.icon_gen), ("app", false, 2));
+    }
+
+    #[test]
+    fn icon_job_queue_evicts_oldest_at_capacity_and_clears_pending_entry() {
+        let mut q = IconJobQueue::new(2);
+        let mut pending = HashMap::new();
+
+        let j1 = make_icon_job("first", true, 1);
+        pending.insert((j1.key.clone(), j1.large), j1.icon_gen);
+        assert_eq!(q.push(j1), EnqueueOutcome::Enqueued);
+
+        let j2 = make_icon_job("second", true, 2);
+        pending.insert((j2.key.clone(), j2.large), j2.icon_gen);
+        assert_eq!(q.push(j2), EnqueueOutcome::Enqueued);
+
+        let j3 = make_icon_job("third", true, 3);
+        pending.insert((j3.key.clone(), j3.large), j3.icon_gen);
+        let outcome = q.push(j3);
+        let EnqueueOutcome::EvictedOldest(evicted) = outcome else {
+            panic!("expected EvictedOldest, got {outcome:?}");
+        };
+        assert_eq!(evicted.key, "first");
+        assert_eq!(q.len(), 2);
+
+        clear_evicted_pending_icon(&mut pending, &evicted);
+        assert!(!pending.contains_key(&("first".to_string(), true)));
+        assert_eq!(pending.get(&("second".to_string(), true)), Some(&2));
+        assert_eq!(pending.get(&("third".to_string(), true)), Some(&3));
+
+        assert_eq!(q.pop().unwrap().key, "second");
+        assert_eq!(q.pop().unwrap().key, "third");
+        assert!(q.is_empty());
+    }
+
+    // ── WM_APP message handler tests ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn apply_update_status_drops_stale_seq_and_enforces_auto_vs_manual_toast_policy() {
+        let mut ui = UiState::new(AppSettings::default());
+        let info = sample_update_info("2026.1224.120000");
+
+        // Stale seq is dropped without mutating ui.update_status.
+        assert_eq!(
+            apply_update_status(&mut ui, 1, 2, UpdateStatus::UpToDate, true),
+            None
+        );
+        assert_eq!(ui.update_status, UpdateStatus::Idle);
+
+        // Auto UpToDate / Failed do not toast, but still backfill update_status.
+        assert_eq!(
+            apply_update_status(&mut ui, 2, 2, UpdateStatus::UpToDate, false),
+            Some(None)
+        );
+        assert_eq!(ui.update_status, UpdateStatus::UpToDate);
+        assert_eq!(
+            apply_update_status(&mut ui, 2, 2, UpdateStatus::Failed("err".into()), false),
+            Some(None)
+        );
+
+        // Manual UpToDate / Failed emit toasts.
+        assert_eq!(
+            apply_update_status(&mut ui, 2, 2, UpdateStatus::UpToDate, true),
+            Some(Some("已是最新版本".to_string()))
+        );
+        assert_eq!(
+            apply_update_status(&mut ui, 2, 2, UpdateStatus::Failed("timeout".into()), true),
+            Some(Some("更新失败：timeout".to_string()))
+        );
+
+        // Available and Ready toast even on automatic checks (`manual = false`).
+        let avail = apply_update_status(
+            &mut ui,
+            3,
+            3,
+            UpdateStatus::Available(info.clone()),
+            false,
+        );
+        assert_eq!(
+            avail,
+            Some(Some("发现新版本 v2026.1224.120000，可在设置中更新".to_string()))
+        );
+        let ready = apply_update_status(
+            &mut ui,
+            3,
+            3,
+            UpdateStatus::Ready {
+                info,
+                installer_path: PathBuf::from(r"C:\setup.exe"),
+            },
+            false,
+        );
+        assert_eq!(
+            ready,
+            Some(Some(
+                "v2026.1224.120000 已下载校验，可在设置中重启安装".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn apply_search_done_drops_stale_seq_and_toasts_on_timeout() {
+        let mut ui = UiState::new(AppSettings::default());
+        let hit = make_search_result("notes.txt", r"C:\notes.txt");
+
+        // Stale seq is dropped.
+        assert_eq!(
+            apply_search_done(&mut ui, 1, 2, vec![hit.clone()], true, true),
+            None
+        );
+        assert!(ui.results.is_empty());
+
+        // Matching seq updates results and reports timeout toast.
+        let timed_out = apply_search_done(&mut ui, 2, 2, vec![hit.clone()], true, true);
+        assert_eq!(
+            timed_out,
+            Some(Some("Everything 响应超时，仅显示本地结果"))
+        );
+        assert!(ui.everything_running);
+        assert_eq!(ui.results.len(), 1);
+
+        // Normal completion produces no toast.
+        let normal = apply_search_done(&mut ui, 3, 3, vec![hit], false, false);
+        assert_eq!(normal, Some(None));
+        assert!(!ui.everything_running);
+    }
+
+    #[test]
+    fn apply_launch_done_records_usage_and_history_on_ok_and_toasts_on_failure() {
+        let db = Database::open_in_memory().unwrap();
+        let id = db
+            .add_shortcut("App", r"C:\app.exe", ShortcutKind::App, None)
+            .unwrap()
+            .id;
+
+        let ok = apply_launch_done(&db, "  app  ", true, Some(id), true, false);
+        assert_eq!(ok, LaunchDoneOutcome::HideWindow);
+        let shortcuts = db.list_shortcuts().unwrap();
+        assert_eq!(shortcuts[0].use_count, 1);
+        assert_eq!(db.recent_searches(5).unwrap(), vec!["app".to_string()]);
+
+        // Blank query is not recorded even when record_search is true.
+        let ok_blank = apply_launch_done(&db, "   ", true, None, true, false);
+        assert_eq!(ok_blank, LaunchDoneOutcome::HideWindow);
+        assert_eq!(db.recent_searches(5).unwrap().len(), 1);
+
+        // Failure distinguishes reveal vs open toast.
+        assert_eq!(
+            apply_launch_done(&db, "app", false, Some(id), true, false),
+            LaunchDoneOutcome::ShowToast("无法打开目标，路径可能已失效")
+        );
+        assert_eq!(
+            apply_launch_done(&db, "app", false, None, false, true),
+            LaunchDoneOutcome::ShowToast("目标路径不存在，无法打开所在位置")
+        );
+    }
+
+    #[test]
+    fn apply_icon_done_destroys_stale_and_replaced_handles() {
+        let mut pending = HashMap::new();
+        let mut large_cache = HashMap::new();
+        let mut small_cache = HashMap::new();
+        let mut destroyed = Vec::new();
+
+        // Stale icon_gen destroys incoming HICON without storing.
+        pending.insert(("app".to_string(), true), 5);
+        let updated = apply_icon_done(
+            &mut pending,
+            &mut large_cache,
+            &mut small_cache,
+            "app".to_string(),
+            true,
+            101,
+            4,
+            |h| destroyed.push(h),
+        );
+        assert!(!updated);
+        assert_eq!(destroyed, vec![101]);
+        assert!(large_cache.is_empty());
+        assert_eq!(pending.get(&("app".to_string(), true)), Some(&5));
+
+        // Matching icon_gen inserts HICON and removes pending entry.
+        large_cache.insert("app".to_string(), 77);
+        let updated = apply_icon_done(
+            &mut pending,
+            &mut large_cache,
+            &mut small_cache,
+            "app".to_string(),
+            true,
+            202,
+            5,
+            |h| destroyed.push(h),
+        );
+        assert!(updated);
+        assert_eq!(large_cache.get("app"), Some(&202));
+        assert!(!pending.contains_key(&("app".to_string(), true)));
+        assert_eq!(destroyed, vec![101, 77]);
+    }
+
+    #[test]
+    fn apply_meta_done_requires_matching_action_target() {
+        let mut ui = UiState::new(AppSettings::default());
+        ui.action_target = Some(make_search_result("doc.txt", r"C:\doc.txt"));
+        let meta = FileMeta {
+            name: "doc.txt".to_string(),
+            size_bytes: 128,
+            ..FileMeta::default()
+        };
+
+        assert!(!apply_meta_done(&mut ui, r"C:\other.txt", meta.clone()));
+        assert!(ui.action_meta.is_none());
+
+        assert!(apply_meta_done(&mut ui, r"C:\doc.txt", meta.clone()));
+        assert_eq!(ui.action_meta, Some(meta));
+    }
+
+    // ── on_char, grid drop, and dropped-file classification tests ────────────────────────────────
+
+    #[test]
+    fn decode_wm_char_handles_bmp_surrogate_pairs_and_control_filtering() {
+        let mut pending = None;
+
+        // ASCII and CJK BMP characters.
+        assert_eq!(decode_wm_char(&mut pending, b'A' as u16), Some('A'));
+        assert_eq!(decode_wm_char(&mut pending, '中' as u16), Some('中'));
+
+        // Control characters are filtered out.
+        assert_eq!(decode_wm_char(&mut pending, 0x08), None); // Backspace
+        assert_eq!(decode_wm_char(&mut pending, 0x0D), None); // CR
+        assert_eq!(decode_wm_char(&mut pending, 0x1B), None); // ESC
+
+        // Valid UTF-16 surrogate pair for '😀' (U+1F600 -> 0xD83D, 0xDE00).
+        assert_eq!(decode_wm_char(&mut pending, 0xD83D), None);
+        assert_eq!(pending, Some(0xD83D));
+        assert_eq!(decode_wm_char(&mut pending, 0xDE00), Some('😀'));
+        assert_eq!(pending, None);
+
+        // Lone low surrogate without a buffered high surrogate yields None.
+        assert_eq!(decode_wm_char(&mut pending, 0xDE00), None);
+
+        // Stale high surrogate followed by BMP char discards surrogate and emits BMP char.
+        assert_eq!(decode_wm_char(&mut pending, 0xD83D), None);
+        assert_eq!(decode_wm_char(&mut pending, b'x' as u16), Some('x'));
+        assert_eq!(pending, None);
+    }
+
+    #[test]
+    fn compute_grid_drop_updates_handles_swap_move_and_noop() {
+        let shortcuts = vec![
+            make_shortcut(10, "A", Some(0), Some(0)),
+            make_shortcut(20, "B", Some(1), Some(0)),
+            make_shortcut(30, "C", Some(2), Some(0)),
+        ];
+        // positions: (shortcut_index, row, col)
+        let positions = vec![(0, 0, 0), (1, 0, 1), (2, 0, 2)];
+
+        // No-op when dropped onto the same cell.
+        assert_eq!(
+            compute_grid_drop_updates(&shortcuts, &positions, 0, (0, 0)),
+            None
+        );
+
+        // Swap with occupant at (0, 1).
+        let swap_plan = compute_grid_drop_updates(&shortcuts, &positions, 0, (0, 1)).unwrap();
+        assert!(swap_plan.swapped);
+        assert_eq!(swap_plan.updates, vec![(10, 1, 0), (20, 0, 0), (30, 2, 0)]);
+
+        // Move to empty cell (1, 2).
+        let move_plan = compute_grid_drop_updates(&shortcuts, &positions, 0, (1, 2)).unwrap();
+        assert!(!move_plan.swapped);
+        assert_eq!(move_plan.updates, vec![(10, 2, 1), (20, 1, 0), (30, 2, 0)]);
+    }
+
+    #[test]
+    fn classify_dropped_path_classifies_dirs_apps_and_files() {
+        assert_eq!(classify_dropped_path(r"C:\Users\Docs", true), ShortcutKind::Folder);
+        // Directory wins even if the folder name ends with ".exe".
+        assert_eq!(classify_dropped_path(r"C:\weird.exe", true), ShortcutKind::Folder);
+        assert_eq!(classify_dropped_path(r"C:\App\tool.exe", false), ShortcutKind::App);
+        assert_eq!(classify_dropped_path(r"C:\App\TOOL.EXE", false), ShortcutKind::App);
+        assert_eq!(classify_dropped_path(r"C:\Desktop\App.lnk", false), ShortcutKind::App);
+        assert_eq!(classify_dropped_path(r"C:\Docs\readme.txt", false), ShortcutKind::File);
+        assert_eq!(classify_dropped_path(r"C:\Docs\Makefile", false), ShortcutKind::File);
     }
 }

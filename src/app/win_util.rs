@@ -105,6 +105,26 @@ pub unsafe fn window_monitor_scale(hwnd: HWND) -> f32 {
     monitor_dpi_scale(hmon)
 }
 
+/// Centers `(win_w, win_h)` within a work-area rectangle `(work_left, work_top, work_right, work_bottom)`,
+/// clamping width and height to the work area (with a 100 px minimum floor).
+/// Returns `(x, y, clamped_w, clamped_h)`.
+pub fn center_in_work_area(
+    work_left: i32,
+    work_top: i32,
+    work_right: i32,
+    work_bottom: i32,
+    win_w: i32,
+    win_h: i32,
+) -> (i32, i32, i32, i32) {
+    let mw = (work_right - work_left).max(100);
+    let mh = (work_bottom - work_top).max(100);
+    let cw = win_w.min(mw);
+    let ch = win_h.min(mh);
+    let x = work_left + (mw - cw) / 2;
+    let y = work_top + (mh - ch) / 2;
+    (x, y, cw, ch)
+}
+
 /// Centers `(win_w, win_h)` on the monitor containing the mouse cursor, clamping width and
 /// height to the monitor's work area so the footer is never clipped off-screen on high DPI.
 /// Returns `(x, y, clamped_w, clamped_h)`.
@@ -117,21 +137,20 @@ pub unsafe fn center_window_pos_clamped(win_w: i32, win_h: i32) -> (i32, i32, i3
             mi.cbSize = size_of::<MONITORINFO>() as u32;
             if GetMonitorInfoW(hmon, &mut mi) != 0 {
                 let work = mi.rcWork;
-                let mw = (work.right - work.left).max(100);
-                let mh = (work.bottom - work.top).max(100);
-                let cw = win_w.min(mw);
-                let ch = win_h.min(mh);
-                let x = work.left + (mw - cw) / 2;
-                let y = work.top + (mh - ch) / 2;
-                return (x, y, cw, ch);
+                return center_in_work_area(
+                    work.left,
+                    work.top,
+                    work.right,
+                    work.bottom,
+                    win_w,
+                    win_h,
+                );
             }
         }
     }
-    let sw = GetSystemMetrics(SM_CXSCREEN).max(100);
-    let sh = GetSystemMetrics(SM_CYSCREEN).max(100);
-    let cw = win_w.min(sw);
-    let ch = win_h.min(sh);
-    ((sw - cw) / 2, (sh - ch) / 2, cw, ch)
+    let sw = GetSystemMetrics(SM_CXSCREEN);
+    let sh = GetSystemMetrics(SM_CYSCREEN);
+    center_in_work_area(0, 0, sw, sh, win_w, win_h)
 }
 
 /// Applies Windows 11 DWM rounded corners, falling back to a `CreateRoundRectRgn` clip on Win10.
@@ -254,4 +273,72 @@ pub unsafe fn update_ime_position(hwnd: HWND) {
     };
     ImmSetCandidateWindow(himc, &cand);
     ImmReleaseContext(hwnd, himc);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pack_lparam(x: i16, y: i16) -> LPARAM {
+        let lo = (x as u16) as usize;
+        let hi = ((y as u16) as usize) << 16;
+        (lo | hi) as LPARAM
+    }
+
+    #[test]
+    fn unpack_lparam_xy_handles_positive_zero_and_negative_coords() {
+        assert_eq!(unpack_lparam_xy(pack_lparam(0, 0)), (0, 0));
+        assert_eq!(unpack_lparam_xy(pack_lparam(320, 240)), (320, 240));
+        assert_eq!(unpack_lparam_xy(pack_lparam(-1, -1)), (-1, -1));
+        assert_eq!(unpack_lparam_xy(pack_lparam(-1920, -1080)), (-1920, -1080));
+        assert_eq!(unpack_lparam_xy(pack_lparam(-500, 600)), (-500, 600));
+        assert_eq!(unpack_lparam_xy(pack_lparam(500, -600)), (500, -600));
+        assert_eq!(
+            unpack_lparam_xy(pack_lparam(i16::MIN, i16::MAX)),
+            (i16::MIN as i32, i16::MAX as i32)
+        );
+    }
+
+    #[test]
+    fn center_in_work_area_centers_within_primary_monitor() {
+        // 1920x1040 work area (40px bottom taskbar)
+        assert_eq!(
+            center_in_work_area(0, 0, 1920, 1040, 720, 500),
+            (600, 270, 720, 500)
+        );
+    }
+
+    #[test]
+    fn center_in_work_area_clamps_oversized_window() {
+        assert_eq!(
+            center_in_work_area(0, 40, 1280, 720, 1600, 900),
+            (0, 40, 1280, 680)
+        );
+    }
+
+    #[test]
+    fn center_in_work_area_handles_negative_multi_monitor_coords() {
+        // Secondary monitor to the left of primary: [-1920, 0) x [0, 1040)
+        assert_eq!(
+            center_in_work_area(-1920, 0, 0, 1040, 800, 540),
+            (-1360, 250, 800, 540)
+        );
+        // Secondary monitor above primary: [0, 1920) x [-1080, 0)
+        assert_eq!(
+            center_in_work_area(0, -1080, 1920, 0, 800, 540),
+            (560, -810, 800, 540)
+        );
+    }
+
+    #[test]
+    fn center_in_work_area_enforces_minimum_100px_floor() {
+        assert_eq!(
+            center_in_work_area(10, 20, 50, 60, 400, 300),
+            (10, 20, 100, 100)
+        );
+        assert_eq!(
+            center_in_work_area(10, 20, 50, 60, 80, 60),
+            (20, 40, 80, 60)
+        );
+    }
 }
