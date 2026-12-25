@@ -154,14 +154,18 @@ pub unsafe fn install_keyboard_hook(hwnd: HWND) -> HHOOK {
     )
 }
 
+/// Classifies a low-level keyboard hook event into `(is_ctrl, is_down, is_up)`.
+fn classify_ll_key_event(vk: u16, msg: u32) -> (bool, bool, bool) {
+    let is_ctrl = vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_CONTROL;
+    let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+    let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+    (is_ctrl, is_down, is_up)
+}
+
 unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 && DOUBLE_CTRL_ENABLED.load(Ordering::Relaxed) {
         let kb = *(lparam as *const KBDLLHOOKSTRUCT);
-        let vk = kb.vkCode as u16;
-        let is_ctrl = vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_CONTROL;
-        let msg = wparam as u32;
-        let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-        let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+        let (is_ctrl, is_down, is_up) = classify_ll_key_event(kb.vkCode as u16, wparam as u32);
         let trigger =
             DETECTOR.with(|cell| cell.borrow_mut().on_key(is_ctrl, is_down, is_up, Instant::now()));
         if trigger {
@@ -241,5 +245,103 @@ mod tests {
         // Tap within DOUBLE_CTRL_MS of t_late triggers.
         assert!(!det.on_key(true, true, false, t_late + Duration::from_millis(120)));
         assert!(det.on_key(true, false, true, t_late + Duration::from_millis(150)));
+    }
+
+    #[test]
+    fn double_ctrl_exact_threshold_boundary() {
+        let mut det = DoubleCtrlDetector::default();
+        let t0 = Instant::now();
+
+        // Exact DOUBLE_CTRL_MS (380ms) between keyups triggers.
+        assert!(!det.on_key(true, true, false, t0));
+        let first_up = t0 + Duration::from_millis(20);
+        assert!(!det.on_key(true, false, true, first_up));
+        assert!(!det.on_key(
+            true,
+            true,
+            false,
+            first_up + Duration::from_millis(DOUBLE_CTRL_MS - 10)
+        ));
+        assert!(det.on_key(
+            true,
+            false,
+            true,
+            first_up + Duration::from_millis(DOUBLE_CTRL_MS)
+        ));
+
+        // 381ms between keyups does NOT trigger and instead becomes the new first tap.
+        let t1 = first_up + Duration::from_millis(1000);
+        assert!(!det.on_key(true, true, false, t1));
+        let up1 = t1 + Duration::from_millis(20);
+        assert!(!det.on_key(true, false, true, up1));
+        assert!(!det.on_key(
+            true,
+            true,
+            false,
+            up1 + Duration::from_millis(DOUBLE_CTRL_MS)
+        ));
+        let up2 = up1 + Duration::from_millis(DOUBLE_CTRL_MS + 1);
+        assert!(!det.on_key(true, false, true, up2));
+
+        // A tap within DOUBLE_CTRL_MS of up2 triggers.
+        assert!(!det.on_key(true, true, false, up2 + Duration::from_millis(50)));
+        assert!(det.on_key(true, false, true, up2 + Duration::from_millis(80)));
+    }
+
+    #[test]
+    fn isolated_ctrl_keyup_without_prior_keydown() {
+        let mut det = DoubleCtrlDetector::default();
+        let t0 = Instant::now();
+        // Isolated keyup records first tap without panicking or triggering.
+        assert!(!det.on_key(true, false, true, t0));
+        // Second tap within DOUBLE_CTRL_MS triggers.
+        assert!(!det.on_key(true, true, false, t0 + Duration::from_millis(100)));
+        assert!(det.on_key(true, false, true, t0 + Duration::from_millis(130)));
+    }
+
+    #[test]
+    fn reset_clears_pending_tap_and_combo_state() {
+        let mut det = DoubleCtrlDetector::default();
+        let t0 = Instant::now();
+
+        // Record a first tap, then reset -> next tap must not trigger.
+        assert!(!det.on_key(true, true, false, t0));
+        assert!(!det.on_key(true, false, true, t0 + Duration::from_millis(20)));
+        det.reset();
+        assert!(!det.on_key(true, true, false, t0 + Duration::from_millis(80)));
+        assert!(!det.on_key(true, false, true, t0 + Duration::from_millis(100)));
+
+        // Enter an in-progress Ctrl+other combo, then reset -> subsequent clean double-tap works.
+        assert!(!det.on_key(true, true, false, t0 + Duration::from_millis(200)));
+        assert!(!det.on_key(false, true, false, t0 + Duration::from_millis(210)));
+        det.reset();
+        assert!(!det.on_key(true, true, false, t0 + Duration::from_millis(220)));
+        assert!(!det.on_key(true, false, true, t0 + Duration::from_millis(240)));
+        assert!(!det.on_key(true, true, false, t0 + Duration::from_millis(260)));
+        assert!(det.on_key(true, false, true, t0 + Duration::from_millis(280)));
+    }
+
+    #[test]
+    fn classify_ll_key_event_identifies_ctrl_and_message_types() {
+        for vk in [VK_LCONTROL, VK_RCONTROL, VK_CONTROL] {
+            assert_eq!(classify_ll_key_event(vk, WM_KEYDOWN), (true, true, false));
+            assert_eq!(
+                classify_ll_key_event(vk, WM_SYSKEYDOWN),
+                (true, true, false)
+            );
+            assert_eq!(classify_ll_key_event(vk, WM_KEYUP), (true, false, true));
+            assert_eq!(classify_ll_key_event(vk, WM_SYSKEYUP), (true, false, true));
+            assert_eq!(classify_ll_key_event(vk, 0), (true, false, false));
+        }
+
+        assert_eq!(
+            classify_ll_key_event(VK_SPACE, WM_KEYDOWN),
+            (false, true, false)
+        );
+        assert_eq!(
+            classify_ll_key_event(b'A' as u16, WM_KEYUP),
+            (false, false, true)
+        );
+        assert_eq!(classify_ll_key_event(b'A' as u16, 0), (false, false, false));
     }
 }
