@@ -3,11 +3,13 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub use crate::model::normalize_target_key as normalize_target;
-use crate::model::{AppSettings, HotkeyMode, Shortcut, ShortcutKind, ThemeMode};
+use crate::model::{AppSettings, HotkeyMode, Shortcut, ShortcutKind, ThemeMode, WebEngine};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SHORTCUT_COLS: &str = "id, name, target, kind, icon_path, sort_order, use_count, last_used, created_at, grid_col, grid_row";
+const WEB_ENGINE_COLS: &str =
+    "id, keyword, label, url_template, home_url, is_default, enabled, sort_order";
 
 const SETTING_HOTKEY: &str = "hotkey";
 const SETTING_THEME: &str = "theme";
@@ -197,6 +199,48 @@ impl Database {
             if !has_grid_row {
                 self.conn
                     .execute("ALTER TABLE shortcuts ADD COLUMN grid_row INTEGER", [])?;
+            }
+            self.conn.pragma_update(None, "user_version", 2)?;
+            tx.commit()?;
+        }
+
+        if version < 3 {
+            let tx = TxGuard::begin(&self.conn)?;
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS web_engines (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    keyword      TEXT NOT NULL DEFAULT '',
+                    label        TEXT NOT NULL,
+                    url_template TEXT NOT NULL,
+                    home_url     TEXT NOT NULL,
+                    is_default   INTEGER NOT NULL DEFAULT 0,
+                    enabled      INTEGER NOT NULL DEFAULT 1,
+                    sort_order   INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_web_engines_keyword
+                    ON web_engines(LOWER(keyword)) WHERE keyword != '';
+                CREATE INDEX IF NOT EXISTS idx_web_engines_sort
+                    ON web_engines(sort_order, id);",
+            )?;
+            let count: i64 =
+                self.conn
+                    .query_row("SELECT COUNT(*) FROM web_engines", [], |row| row.get(0))?;
+            if count == 0 {
+                for engine in crate::search::web::default_web_engines() {
+                    self.conn.execute(
+                        "INSERT INTO web_engines (keyword, label, url_template, home_url, is_default, enabled, sort_order)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![
+                            engine.keyword,
+                            engine.label,
+                            engine.url_template,
+                            engine.home_url,
+                            i64::from(engine.is_default),
+                            i64::from(engine.enabled),
+                            engine.sort_order,
+                        ],
+                    )?;
+                }
             }
             self.conn
                 .pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -516,6 +560,201 @@ impl Database {
         }
         Ok(out)
     }
+
+    pub fn list_web_engines(&self) -> DbResult<Vec<WebEngine>> {
+        let sql =
+            format!("SELECT {WEB_ENGINE_COLS} FROM web_engines ORDER BY sort_order ASC, id ASC");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], row_to_web_engine)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_web_engine(&self, id: i64) -> DbResult<Option<WebEngine>> {
+        let sql = format!("SELECT {WEB_ENGINE_COLS} FROM web_engines WHERE id = ?1");
+        self.conn
+            .query_row(&sql, params![id], row_to_web_engine)
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn add_web_engine(
+        &self,
+        keyword: &str,
+        label: &str,
+        url_template: &str,
+        home_url: &str,
+        is_default: bool,
+        enabled: bool,
+    ) -> DbResult<WebEngine> {
+        let (kw, lbl, tpl, home) =
+            validate_web_engine_input(keyword, label, url_template, home_url)?;
+        let tx = TxGuard::begin(&self.conn)?;
+        if !kw.is_empty() {
+            let conflict: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM web_engines WHERE LOWER(keyword) = LOWER(?1) LIMIT 1",
+                    params![kw],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if conflict.is_some() {
+                return Err(DbError::InvalidInput(format!("关键词 \"{kw}\" 已存在")));
+            }
+        }
+        let effective_enabled = enabled || is_default;
+        if is_default {
+            self.conn
+                .execute("UPDATE web_engines SET is_default = 0", [])?;
+        }
+        let next_order: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM web_engines",
+            [],
+            |row| row.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT INTO web_engines (keyword, label, url_template, home_url, is_default, enabled, sort_order)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                kw,
+                lbl,
+                tpl,
+                home,
+                i64::from(is_default),
+                i64::from(effective_enabled),
+                next_order
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        tx.commit()?;
+        Ok(WebEngine {
+            id,
+            keyword: kw,
+            label: lbl,
+            url_template: tpl,
+            home_url: home,
+            is_default,
+            enabled: effective_enabled,
+            sort_order: next_order,
+        })
+    }
+
+    pub fn update_web_engine(
+        &self,
+        id: i64,
+        keyword: &str,
+        label: &str,
+        url_template: &str,
+        home_url: &str,
+    ) -> DbResult<WebEngine> {
+        let (kw, lbl, tpl, home) =
+            validate_web_engine_input(keyword, label, url_template, home_url)?;
+        let tx = TxGuard::begin(&self.conn)?;
+        if !kw.is_empty() {
+            let conflict: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM web_engines WHERE LOWER(keyword) = LOWER(?1) AND id != ?2 LIMIT 1",
+                    params![kw, id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if conflict.is_some() {
+                return Err(DbError::InvalidInput(format!("关键词 \"{kw}\" 已存在")));
+            }
+        }
+        let updated = self.conn.execute(
+            "UPDATE web_engines
+             SET keyword = ?1, label = ?2, url_template = ?3, home_url = ?4
+             WHERE id = ?5",
+            params![kw, lbl, tpl, home, id],
+        )?;
+        if updated == 0 {
+            return Err(DbError::NotFound(id));
+        }
+        let engine = self.get_web_engine(id)?.ok_or(DbError::NotFound(id))?;
+        tx.commit()?;
+        Ok(engine)
+    }
+
+    pub fn set_default_web_engine(&self, id: i64) -> DbResult<()> {
+        let tx = TxGuard::begin(&self.conn)?;
+        if self.get_web_engine(id)?.is_none() {
+            return Err(DbError::NotFound(id));
+        }
+        self.conn
+            .execute("UPDATE web_engines SET is_default = 0", [])?;
+        self.conn.execute(
+            "UPDATE web_engines SET is_default = 1, enabled = 1 WHERE id = ?1",
+            params![id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn toggle_web_engine_enabled(&self, id: i64, enabled: bool) -> DbResult<()> {
+        let tx = TxGuard::begin(&self.conn)?;
+        let engine = self.get_web_engine(id)?.ok_or(DbError::NotFound(id))?;
+        if !enabled && engine.is_default {
+            return Err(DbError::InvalidInput("不能停用当前默认搜索引擎".into()));
+        }
+        self.conn.execute(
+            "UPDATE web_engines SET enabled = ?1 WHERE id = ?2",
+            params![i64::from(enabled), id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_web_engine(&self, id: i64) -> DbResult<()> {
+        let tx = TxGuard::begin(&self.conn)?;
+        let engine = self.get_web_engine(id)?.ok_or(DbError::NotFound(id))?;
+        if engine.is_default {
+            return Err(DbError::InvalidInput("不能删除当前默认搜索引擎".into()));
+        }
+        self.conn
+            .execute("DELETE FROM web_engines WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn reorder_web_engines(&mut self, ordered_ids: &[i64]) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        for (idx, id) in ordered_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE web_engines SET sort_order = ?1 WHERE id = ?2",
+                params![idx as i64, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn reset_web_engines_to_defaults(&mut self) -> DbResult<Vec<WebEngine>> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM web_engines", [])?;
+        for engine in crate::search::web::default_web_engines() {
+            tx.execute(
+                "INSERT INTO web_engines (keyword, label, url_template, home_url, is_default, enabled, sort_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    engine.keyword,
+                    engine.label,
+                    engine.url_template,
+                    engine.home_url,
+                    i64::from(engine.is_default),
+                    i64::from(engine.enabled),
+                    engine.sort_order,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        self.list_web_engines()
+    }
 }
 
 /// Returns the default application data directory under `%LOCALAPPDATA%\rs-launcher`.
@@ -622,6 +861,53 @@ fn row_to_shortcut(row: &rusqlite::Row<'_>) -> rusqlite::Result<Shortcut> {
         use_count: row.get(6)?,
         last_used: row.get(7)?,
         created_at: row.get(8)?,
+    })
+}
+
+fn validate_web_engine_input(
+    keyword: &str,
+    label: &str,
+    url_template: &str,
+    home_url: &str,
+) -> DbResult<(String, String, String, String)> {
+    let lbl = label.trim();
+    if lbl.is_empty() {
+        return Err(DbError::InvalidInput("名称不能为空".into()));
+    }
+    let kw = keyword.trim().to_ascii_lowercase();
+    if kw.chars().any(char::is_whitespace) {
+        return Err(DbError::InvalidInput("关键词不能包含空格".into()));
+    }
+    let tpl = url_template.trim();
+    if !crate::search::web::is_valid_http_url(tpl) {
+        return Err(DbError::InvalidInput(
+            "搜索 URL 必须以 http:// 或 https:// 开头".into(),
+        ));
+    }
+    let home_trimmed = home_url.trim();
+    let home = if home_trimmed.is_empty() {
+        crate::search::web::derive_home_url(tpl)
+            .ok_or_else(|| DbError::InvalidInput("无法从搜索 URL 提取主页地址".into()))?
+    } else if !crate::search::web::is_valid_http_url(home_trimmed) {
+        return Err(DbError::InvalidInput(
+            "主页 URL 必须以 http:// 或 https:// 开头".into(),
+        ));
+    } else {
+        home_trimmed.to_string()
+    };
+    Ok((kw, lbl.to_string(), tpl.to_string(), home))
+}
+
+fn row_to_web_engine(row: &rusqlite::Row<'_>) -> rusqlite::Result<WebEngine> {
+    Ok(WebEngine {
+        id: row.get(0)?,
+        keyword: row.get(1)?,
+        label: row.get(2)?,
+        url_template: row.get(3)?,
+        home_url: row.get(4)?,
+        is_default: row.get::<_, i64>(5)? != 0,
+        enabled: row.get::<_, i64>(6)? != 0,
+        sort_order: row.get(7)?,
     })
 }
 
@@ -879,7 +1165,7 @@ mod tests {
         .unwrap();
 
         let mut db = Database::init(conn).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 2);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         let list = db.list_shortcuts().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "Legacy");
@@ -891,6 +1177,178 @@ mod tests {
         let updated = db.get_shortcut(list[0].id).unwrap().unwrap();
         assert_eq!(updated.grid_col, Some(2));
         assert_eq!(updated.grid_row, Some(1));
+    }
+
+    #[test]
+    fn migrates_v2_database_to_v3_and_seeds_builtin_engines() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE shortcuts (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT NOT NULL,
+                target      TEXT NOT NULL,
+                target_norm TEXT NOT NULL UNIQUE,
+                kind        TEXT NOT NULL,
+                icon_path   TEXT,
+                sort_order  INTEGER NOT NULL DEFAULT 0,
+                use_count   INTEGER NOT NULL DEFAULT 0,
+                last_used   INTEGER,
+                created_at  INTEGER NOT NULL,
+                grid_col    INTEGER,
+                grid_row    INTEGER
+            );
+            CREATE TABLE settings (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE search_history (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                query      TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            INSERT INTO shortcuts (name, target, target_norm, kind, sort_order, use_count, created_at)
+            VALUES ('V2App', 'C:\\v2.exe', 'c:\\v2.exe', 'app', 0, 1, 200);
+            PRAGMA user_version = 2;",
+        )
+        .unwrap();
+
+        let db = Database::init(conn).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 3);
+        assert_eq!(db.list_shortcuts().unwrap().len(), 1);
+
+        let engines = db.list_web_engines().unwrap();
+        assert_eq!(engines.len(), 5);
+        assert!(engines[0].is_default);
+        assert_eq!(engines[0].label, "Google AI");
+        let keywords: Vec<&str> = engines.iter().map(|e| e.keyword.as_str()).collect();
+        assert_eq!(keywords, vec!["", "gg", "bd", "gh", "fy"]);
+
+        // Existing queries continue to work identically after migration.
+        assert_eq!(
+            crate::search::web::parse_web_search_with_engines("? rust", &engines)
+                .unwrap()
+                .url,
+            "https://www.google.com/search?udm=50&q=rust"
+        );
+        assert_eq!(
+            crate::search::web::parse_web_search_with_engines("?gh rusqlite", &engines)
+                .unwrap()
+                .url,
+            "https://github.com/search?q=rusqlite"
+        );
+    }
+
+    #[test]
+    fn web_engines_crud_validation_default_guards_reorder_and_reset() {
+        let mut db = Database::open_in_memory().unwrap();
+        let initial = db.list_web_engines().unwrap();
+        assert_eq!(initial.len(), 5);
+        let default_id = initial[0].id;
+        let gg_id = initial[1].id;
+
+        // Cannot disable or delete the active default engine.
+        assert!(matches!(
+            db.toggle_web_engine_enabled(default_id, false),
+            Err(DbError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.delete_web_engine(default_id),
+            Err(DbError::InvalidInput(_))
+        ));
+
+        // Add custom engine with auto-derived home_url.
+        let so = db
+            .add_web_engine(
+                "SO",
+                "Stack Overflow",
+                "https://stackoverflow.com/search?q={q}",
+                "",
+                false,
+                true,
+            )
+            .unwrap();
+        assert_eq!(so.keyword, "so");
+        assert_eq!(so.home_url, "https://stackoverflow.com/");
+
+        // Reject duplicate non-empty keyword (case-insensitive), whitespace, empty label, invalid scheme.
+        assert!(matches!(
+            db.add_web_engine("so", "Dup", "https://example.com/?q={q}", "", false, true),
+            Err(DbError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.add_web_engine(
+                "my kw",
+                "BadKw",
+                "https://example.com/?q={q}",
+                "",
+                false,
+                true
+            ),
+            Err(DbError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.add_web_engine("rs", "   ", "https://docs.rs/?q={q}", "", false, true),
+            Err(DbError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.add_web_engine("cmd", "Evil", "cmd:calc", "", false, true),
+            Err(DbError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.add_web_engine(
+                "rs",
+                "Docs",
+                "https://docs.rs/?q={q}",
+                "javascript:alert(1)",
+                false,
+                true
+            ),
+            Err(DbError::InvalidInput(_))
+        ));
+
+        // Update engine.
+        let updated = db
+            .update_web_engine(
+                so.id,
+                "rs",
+                "docs.rs",
+                "https://docs.rs/releases/search?query={q}",
+                "https://docs.rs/",
+            )
+            .unwrap();
+        assert_eq!(updated.keyword, "rs");
+        assert_eq!(updated.label, "docs.rs");
+
+        // Switch default engine (also re-enables if disabled).
+        db.toggle_web_engine_enabled(gg_id, false).unwrap();
+        assert!(!db.get_web_engine(gg_id).unwrap().unwrap().enabled);
+        db.set_default_web_engine(gg_id).unwrap();
+        let gg = db.get_web_engine(gg_id).unwrap().unwrap();
+        assert!(gg.is_default && gg.enabled);
+        assert!(!db.get_web_engine(default_id).unwrap().unwrap().is_default);
+
+        // Now the old default can be deleted.
+        db.delete_web_engine(default_id).unwrap();
+        assert!(db.get_web_engine(default_id).unwrap().is_none());
+
+        // Reorder engines.
+        let current = db.list_web_engines().unwrap();
+        let mut reversed: Vec<i64> = current.iter().map(|e| e.id).collect();
+        reversed.reverse();
+        db.reorder_web_engines(&reversed).unwrap();
+        let after_reorder: Vec<i64> = db
+            .list_web_engines()
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(after_reorder, reversed);
+
+        // Reset to defaults restores the 5 built-in engines with Google AI as default.
+        let reset = db.reset_web_engines_to_defaults().unwrap();
+        assert_eq!(reset.len(), 5);
+        assert_eq!(reset[0].label, "Google AI");
+        assert!(reset[0].is_default);
     }
 
     #[test]

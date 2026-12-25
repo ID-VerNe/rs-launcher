@@ -11,55 +11,116 @@
 //! words such as `?ghost` fall through to the default Google AI search instead of being
 //! misread as `?gh ost`.
 
-use crate::model::{ResultSource, SearchResult, ShortcutKind};
+use crate::model::{ResultSource, SearchResult, ShortcutKind, WebEngine};
 
-struct WebEngine {
-    /// Keyword between the `?` trigger and the query; `""` is the default engine that accepts
-    /// any remainder. Longer keywords are listed first.
-    keyword: &'static str,
-    url_base: &'static str,
-    home_url: &'static str,
-    label: &'static str,
+/// Built-in default web search engines seeded on SQLite v2->v3 migration and Reset to Defaults.
+pub fn default_web_engines() -> Vec<WebEngine> {
+    vec![
+        WebEngine {
+            id: 1,
+            keyword: String::new(),
+            label: "Google AI".to_string(),
+            url_template: "https://www.google.com/search?udm=50&q={q}".to_string(),
+            home_url: "https://www.google.com/search?udm=50".to_string(),
+            is_default: true,
+            enabled: true,
+            sort_order: 0,
+        },
+        WebEngine {
+            id: 2,
+            keyword: "gg".to_string(),
+            label: "Google".to_string(),
+            url_template: "https://www.google.com/search?q={q}".to_string(),
+            home_url: "https://www.google.com/".to_string(),
+            is_default: false,
+            enabled: true,
+            sort_order: 1,
+        },
+        WebEngine {
+            id: 3,
+            keyword: "bd".to_string(),
+            label: "百度".to_string(),
+            url_template: "https://www.baidu.com/s?wd={q}".to_string(),
+            home_url: "https://www.baidu.com/".to_string(),
+            is_default: false,
+            enabled: true,
+            sort_order: 2,
+        },
+        WebEngine {
+            id: 4,
+            keyword: "gh".to_string(),
+            label: "GitHub".to_string(),
+            url_template: "https://github.com/search?q={q}".to_string(),
+            home_url: "https://github.com/".to_string(),
+            is_default: false,
+            enabled: true,
+            sort_order: 3,
+        },
+        WebEngine {
+            id: 5,
+            keyword: "fy".to_string(),
+            label: "翻译".to_string(),
+            url_template: "https://fanyi.baidu.com/mtpe-individual/transText?lang=en2zh&query={q}"
+                .to_string(),
+            home_url: "https://fanyi.baidu.com/".to_string(),
+            is_default: false,
+            enabled: true,
+            sort_order: 4,
+        },
+    ]
 }
-
-const WEB_ENGINES: &[WebEngine] = &[
-    WebEngine {
-        keyword: "gg",
-        url_base: "https://www.google.com/search?q=",
-        home_url: "https://www.google.com/",
-        label: "Google",
-    },
-    WebEngine {
-        keyword: "bd",
-        url_base: "https://www.baidu.com/s?wd=",
-        home_url: "https://www.baidu.com/",
-        label: "百度",
-    },
-    WebEngine {
-        keyword: "gh",
-        url_base: "https://github.com/search?q=",
-        home_url: "https://github.com/",
-        label: "GitHub",
-    },
-    WebEngine {
-        keyword: "fy",
-        url_base: "https://fanyi.baidu.com/mtpe-individual/transText?lang=en2zh&query=",
-        home_url: "https://fanyi.baidu.com/",
-        label: "翻译",
-    },
-    WebEngine {
-        keyword: "",
-        url_base: "https://www.google.com/search?udm=50&q=",
-        home_url: "https://www.google.com/search?udm=50",
-        label: "Google AI",
-    },
-];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebSearchHit {
-    pub label: &'static str,
+    pub label: String,
     pub query: String,
     pub url: String,
+}
+
+/// Validates that `url` uses an explicit `http://` or `https://` scheme, contains no whitespace,
+/// and has a non-empty host component.
+pub fn is_valid_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let after = strip_prefix_ignore_ascii_case(trimmed, "https://")
+        .or_else(|| strip_prefix_ignore_ascii_case(trimmed, "http://"));
+    let Some(after) = after else {
+        return false;
+    };
+    let host = after.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty()
+}
+
+/// Derives a scheme + host home URL (e.g. `https://docs.rs/`) from a valid `http(s)://` URL template.
+pub fn derive_home_url(template: &str) -> Option<String> {
+    let trimmed = template.trim();
+    if !is_valid_http_url(trimmed) {
+        return None;
+    }
+    let (scheme, after) = if let Some(rest) = strip_prefix_ignore_ascii_case(trimmed, "https://") {
+        ("https://", rest)
+    } else {
+        let rest = strip_prefix_ignore_ascii_case(trimmed, "http://")?;
+        ("http://", rest)
+    };
+    let host = after.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}{host}/"))
+}
+
+/// Substitutes `{q}` with the percent-encoded query, or appends the encoded query to the end
+/// when `template` omits `{q}`.
+pub fn render_url_template(template: &str, query: &str) -> String {
+    let encoded = encode_query_component(query);
+    if template.contains("{q}") {
+        template.replace("{q}", &encoded)
+    } else {
+        format!("{template}{encoded}")
+    }
 }
 
 /// Percent-encodes a UTF-8 query component following RFC 3986 unreserved characters.
@@ -85,41 +146,75 @@ fn hex_upper(n: u8) -> char {
     }
 }
 
-/// Parses a quick online search command (if `input` starts with `?` / `？`).
-pub fn parse_web_search(input: &str) -> Option<WebSearchHit> {
+/// Parses a quick online search command (if `input` starts with `?` / `？`) against `engines`.
+///
+/// Enabled non-empty keyword prefixes are matched case-insensitively by longest keyword first,
+/// requiring whitespace or end-of-input immediately after the keyword. Bare `?` queries (and
+/// words that do not match an enabled keyword boundary, such as `?ghost`) route to the active
+/// default engine.
+pub fn parse_web_search_with_engines(input: &str, engines: &[WebEngine]) -> Option<WebSearchHit> {
     let trimmed = input.trim_start();
     // Everything after the `?` / `？` trigger; `None` when the trigger itself is absent.
     let after_trigger = trimmed
         .strip_prefix('?')
         .or_else(|| trimmed.strip_prefix('？'))?;
-    for engine in WEB_ENGINES {
-        let rest = if engine.keyword.is_empty() {
-            Some(after_trigger)
-        } else {
-            match after_trigger.strip_prefix(engine.keyword) {
-                // A keyword engine only matches when the keyword stands alone (`?gh` -> home)
-                // or is separated from the query by whitespace (`?gh rusqlite`).
-                Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => {
-                    Some(rest)
+
+    // Match enabled non-empty keyword prefixes case-insensitively, longest keyword first.
+    let mut best_match: Option<(&WebEngine, &str)> = None;
+    for engine in engines {
+        if !engine.enabled || engine.keyword.is_empty() {
+            continue;
+        }
+        if let Some(rest) = strip_prefix_ignore_ascii_case(after_trigger, &engine.keyword)
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            let replace = match best_match {
+                None => true,
+                Some((prev, _)) => {
+                    engine.keyword.len() > prev.keyword.len()
+                        || (engine.keyword.len() == prev.keyword.len()
+                            && (engine.sort_order, engine.id) < (prev.sort_order, prev.id))
                 }
-                _ => None,
-            }
-        };
-        if let Some(rest) = rest {
-            let q = rest.trim();
-            let url = if q.is_empty() {
-                engine.home_url.to_string()
-            } else {
-                format!("{}{}", engine.url_base, encode_query_component(q))
             };
-            return Some(WebSearchHit {
-                label: engine.label,
-                query: q.to_string(),
-                url,
-            });
+            if replace {
+                best_match = Some((engine, rest));
+            }
         }
     }
-    None
+
+    let (engine, rest) = if let Some((eng, rest)) = best_match {
+        (eng, rest)
+    } else {
+        // Fall back to the active default engine.
+        let default_eng = engines
+            .iter()
+            .find(|e| e.enabled && e.is_default)
+            .or_else(|| engines.iter().find(|e| e.enabled && e.keyword.is_empty()))
+            .or_else(|| engines.iter().find(|e| e.enabled))?;
+        (default_eng, after_trigger)
+    };
+
+    let q = rest.trim();
+    let url = if q.is_empty() {
+        if engine.home_url.is_empty() {
+            derive_home_url(&engine.url_template).unwrap_or_else(|| engine.url_template.clone())
+        } else {
+            engine.home_url.clone()
+        }
+    } else {
+        render_url_template(&engine.url_template, q)
+    };
+
+    Some(WebSearchHit {
+        label: engine.label.clone(),
+        query: q.to_string(),
+        url,
+    })
+}
+
+/// Parses a quick online search command using the built-in default web engines.
+pub fn parse_web_search(input: &str) -> Option<WebSearchHit> {
+    parse_web_search_with_engines(input, &default_web_engines())
 }
 
 /// File extensions that must NOT be treated as bare web domain TLDs (e.g. `main.go`, `data.csv`).
@@ -227,7 +322,7 @@ pub fn parse_direct_url(input: &str) -> Option<WebSearchHit> {
         format!("https://{trimmed}")
     };
     Some(WebSearchHit {
-        label: "打开网址",
+        label: "打开网址".to_string(),
         query: trimmed.to_string(),
         url,
     })
@@ -451,5 +546,112 @@ mod tests {
             to_search_result(mixed_https).name,
             "打开网址：github.com/rust-lang/rust"
         );
+    }
+
+    #[test]
+    fn template_substitution_replaces_placeholder_or_appends() {
+        assert_eq!(
+            render_url_template("https://stackoverflow.com/search?q={q}", "rust borrow"),
+            "https://stackoverflow.com/search?q=rust%20borrow"
+        );
+        assert_eq!(
+            render_url_template(
+                "https://docs.rs/releases/search?query={q}&tab=crates",
+                "rusqlite"
+            ),
+            "https://docs.rs/releases/search?query=rusqlite&tab=crates"
+        );
+        assert_eq!(
+            render_url_template("https://www.google.com/search?q=", "a+b c"),
+            "https://www.google.com/search?q=a%2Bb%20c"
+        );
+    }
+
+    #[test]
+    fn custom_engines_support_longest_keyword_case_insensitive_disabled_and_default_switch() {
+        let mut engines = default_web_engines();
+        // Switch default from Google AI to Google.
+        engines[0].is_default = false;
+        engines[1].is_default = true;
+        // Disable Baidu (`bd`).
+        engines[2].enabled = false;
+        // Add `so` and `ghr` (longer prefix starting with `gh`).
+        engines.push(WebEngine {
+            id: 10,
+            keyword: "so".into(),
+            label: "Stack Overflow".into(),
+            url_template: "https://stackoverflow.com/search?q={q}".into(),
+            home_url: "https://stackoverflow.com/".into(),
+            is_default: false,
+            enabled: true,
+            sort_order: 5,
+        });
+        engines.push(WebEngine {
+            id: 11,
+            keyword: "ghr".into(),
+            label: "GitHub Repos".into(),
+            url_template: "https://github.com/search?type=repositories&q={q}".into(),
+            home_url: "https://github.com/".into(),
+            is_default: false,
+            enabled: true,
+            sort_order: 6,
+        });
+
+        // Bare `?` and `？` route to new default (Google).
+        let bare = parse_web_search_with_engines("? test", &engines).unwrap();
+        assert_eq!(bare.label, "Google");
+        assert_eq!(bare.url, "https://www.google.com/search?q=test");
+
+        let bare_full = parse_web_search_with_engines("？test", &engines).unwrap();
+        assert_eq!(bare_full.label, "Google");
+        assert_eq!(bare_full.url, "https://www.google.com/search?q=test");
+
+        // Custom `so` with `{q}` placeholder, matched case-insensitively.
+        let so = parse_web_search_with_engines("?SO rust borrow", &engines).unwrap();
+        assert_eq!(so.label, "Stack Overflow");
+        assert_eq!(so.url, "https://stackoverflow.com/search?q=rust%20borrow");
+
+        // Longer keyword `ghr` beats `gh`.
+        let ghr = parse_web_search_with_engines("?ghr rs-launcher", &engines).unwrap();
+        assert_eq!(ghr.label, "GitHub Repos");
+        assert_eq!(
+            ghr.url,
+            "https://github.com/search?type=repositories&q=rs-launcher"
+        );
+
+        // `?ghost` still falls through to the active default engine (Google).
+        let ghost = parse_web_search_with_engines("?ghost", &engines).unwrap();
+        assert_eq!(ghost.label, "Google");
+        assert_eq!(ghost.query, "ghost");
+        assert_eq!(ghost.url, "https://www.google.com/search?q=ghost");
+
+        // Disabled `bd` no longer matches as a prefix and falls through to default.
+        let bd = parse_web_search_with_engines("?bd rust", &engines).unwrap();
+        assert_eq!(bd.label, "Google");
+        assert_eq!(bd.query, "bd rust");
+    }
+
+    #[test]
+    fn http_url_validation_and_home_derivation() {
+        assert!(is_valid_http_url("https://docs.rs/search?q={q}"));
+        assert!(is_valid_http_url("http://localhost:8080/search?q={q}"));
+        assert!(is_valid_http_url("HTTPS://Example.COM/s?q={q}"));
+        assert!(!is_valid_http_url(""));
+        assert!(!is_valid_http_url("   "));
+        assert!(!is_valid_http_url("javascript:alert(1)"));
+        assert!(!is_valid_http_url("file:///C:/Windows/cmd.exe"));
+        assert!(!is_valid_http_url("cmd:calc"));
+        assert!(!is_valid_http_url("https://"));
+        assert!(!is_valid_http_url("https://bad host.com/s?q={q}"));
+
+        assert_eq!(
+            derive_home_url("https://stackoverflow.com/search?q={q}").as_deref(),
+            Some("https://stackoverflow.com/")
+        );
+        assert_eq!(
+            derive_home_url("http://localhost:3000/s?q={q}").as_deref(),
+            Some("http://localhost:3000/")
+        );
+        assert_eq!(derive_home_url("ftp://example.com"), None);
     }
 }

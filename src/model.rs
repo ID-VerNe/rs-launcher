@@ -55,6 +55,18 @@ pub struct Shortcut {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebEngine {
+    pub id: i64,
+    pub keyword: String,
+    pub label: String,
+    pub url_template: String,
+    pub home_url: String,
+    pub is_default: bool,
+    pub enabled: bool,
+    pub sort_order: i64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ResultSource {
     Shortcut,
