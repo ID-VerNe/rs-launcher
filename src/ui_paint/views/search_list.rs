@@ -19,7 +19,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
 
     let (win_w, win_h) = ctx.state.window_size();
     if ctx.state.results.is_empty() {
-        draw_empty_state(dc, g, ctx, win_w);
+        draw_empty_state(dc, g, ctx, win_w, win_h);
         draw_footer(dc, g, ctx, "Esc 返回", true);
         return;
     }
@@ -73,13 +73,20 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
 }
 
 /// Empty SearchList: a title + guidance line, followed by clickable recent-search chips.
-unsafe fn draw_empty_state(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>, win_w: i32) {
+unsafe fn draw_empty_state(
+    dc: HDC,
+    g: *mut GpGraphics,
+    ctx: &PaintCtx<'_>,
+    win_w: i32,
+    win_h: i32,
+) {
     let copy = ui_state::search_empty_copy(ctx.state);
+    let empty = ui_state::search_empty_layout(win_h);
     let title_r = Rect::new(
         ui_state::OUTER_PAD,
-        ui_state::CONTENT_Y + 40,
+        empty.title_y,
         win_w - ui_state::OUTER_PAD,
-        ui_state::CONTENT_Y + 68,
+        empty.title_y + 28,
     );
     draw_text(
         dc,
@@ -92,9 +99,9 @@ unsafe fn draw_empty_state(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>, win_
     if !copy.subtitle.is_empty() {
         let sub_r = Rect::new(
             ui_state::OUTER_PAD,
-            ui_state::CONTENT_Y + 68,
+            empty.subtitle_y,
             win_w - ui_state::OUTER_PAD,
-            ui_state::CONTENT_Y + 92,
+            empty.subtitle_y + 24,
         );
         draw_text(
             dc,
@@ -110,9 +117,9 @@ unsafe fn draw_empty_state(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>, win_
     }
     let label_r = Rect::new(
         ui_state::OUTER_PAD,
-        ui_state::RECENT_LABEL_Y,
+        empty.recent_label_y,
         win_w - ui_state::OUTER_PAD,
-        ui_state::RECENT_LABEL_Y + 22,
+        empty.recent_label_y + 22,
     );
     draw_text(
         dc,
@@ -125,7 +132,7 @@ unsafe fn draw_empty_state(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>, win_
     let recents = ctx.state.visible_recent_searches();
     let n = recents.len();
     for (i, query) in recents.iter().enumerate() {
-        let r = ui_state::recent_chip_rect(i, n, win_w);
+        let r = ui_state::recent_chip_rect(i, n, win_w, win_h);
         let hovered = ctx.hovered(r);
         fill_round(
             g,

@@ -242,6 +242,66 @@ fn estimate_footer_text_width(s: &str) -> i32 {
     s.chars().map(|c| if c.is_ascii() { 7 } else { 12 }).sum()
 }
 
+/// Width-aware footer keyboard hint for `ViewMode::Grid`.
+///
+/// Joins segments in priority order and drops lower-priority trailing segments at segment
+/// boundaries when the badge-adjusted footer width is tight (e.g. `4×2` = `424px`), while always
+/// keeping at least the core navigation and launch hints (`↑↓←→ 选择` and `↵ 打开`).
+pub fn grid_footer_hint(state: &UiState) -> String {
+    let (win_w, win_h) = state.window_size();
+    format_grid_footer_hint(
+        win_w,
+        win_h,
+        state.update_pending(),
+        state.storage_temporary,
+    )
+}
+
+pub fn format_grid_footer_hint(
+    win_w: i32,
+    win_h: i32,
+    has_update_chip: bool,
+    has_temp_badge: bool,
+) -> String {
+    const SEP: &str = "   ";
+    const SEP_W: i32 = 16;
+    const SEGMENTS: [&str; 5] = [
+        "↑↓←→ 选择",
+        "↵ 打开",
+        "Tab 更多操作",
+        "拖动排序",
+        "右键管理",
+    ];
+    const MIN_SEGMENTS: usize = 2;
+
+    let hint_right = super::layout::footer_hint_right_for_size(
+        win_w,
+        win_h,
+        true,
+        has_update_chip,
+        has_temp_badge,
+    );
+    let max_w = hint_right - super::layout::OUTER_PAD;
+
+    let mut parts: Vec<&str> = Vec::with_capacity(SEGMENTS.len());
+    let mut used_w = 0;
+    for (idx, &seg) in SEGMENTS.iter().enumerate() {
+        let seg_w = estimate_footer_text_width(seg);
+        let next_w = if parts.is_empty() {
+            seg_w
+        } else {
+            used_w + SEP_W + seg_w
+        };
+        if idx >= MIN_SEGMENTS && next_w > max_w {
+            break;
+        }
+        parts.push(seg);
+        used_w = next_w;
+    }
+
+    parts.join(SEP)
+}
+
 /// Formats the `?` web search footer hint dynamically from the cached engine list:
 /// shows the active default engine first (`? <label>`), followed by enabled keyword prefixes
 /// (`?<kw> <label>`) in priority order that fit within `win_w`, ending with `Esc 返回`.
@@ -812,5 +872,57 @@ mod tests {
             s.hit_test_list_quick_btn(reveal.left + 2, reveal.top + 2),
             None
         );
+    }
+
+    #[test]
+    fn grid_footer_hint_adapts_to_narrow_4x2_width_and_badges() {
+        let sample_info = || crate::updater::UpdateInfo {
+            version: "2026.0501.120000".into(),
+            notes: String::new(),
+            html_url: "https://example.com/release".into(),
+            installer_name: "rs-launcher-setup.exe".into(),
+            installer_url: "https://example.com/setup.exe".into(),
+            installer_sha256: Some("0".repeat(64)),
+        };
+
+        let mut s = UiState::default();
+        // Default 7x4 (720x440) keeps the full hint even when both badges are shown.
+        assert_eq!(
+            grid_footer_hint(&s),
+            "↑↓←→ 选择   ↵ 打开   Tab 更多操作   拖动排序   右键管理"
+        );
+        s.update_status = crate::updater::UpdateStatus::Available(sample_info());
+        s.storage_temporary = true;
+        assert_eq!(
+            grid_footer_hint(&s),
+            "↑↓←→ 选择   ↵ 打开   Tab 更多操作   拖动排序   右键管理"
+        );
+
+        // Shrink to minimum 4x2 (424x280) and verify progressive segment dropping.
+        s.settings.grid_cols = 4;
+        s.settings.grid_rows = 2;
+        s.update_status = crate::updater::UpdateStatus::Idle;
+        s.storage_temporary = false;
+        assert_eq!(
+            grid_footer_hint(&s),
+            "↑↓←→ 选择   ↵ 打开   Tab 更多操作   拖动排序"
+        );
+
+        // With update chip only.
+        s.update_status = crate::updater::UpdateStatus::Ready {
+            info: sample_info(),
+            installer_path: std::path::PathBuf::from(r"C:\setup.exe"),
+        };
+        assert_eq!(grid_footer_hint(&s), "↑↓←→ 选择   ↵ 打开   Tab 更多操作");
+
+        // With temporary storage badge only.
+        s.update_status = crate::updater::UpdateStatus::Idle;
+        s.storage_temporary = true;
+        assert_eq!(grid_footer_hint(&s), "↑↓←→ 选择   ↵ 打开   Tab 更多操作");
+
+        // With both update chip and temporary storage badge at 424px:
+        // always keeps core navigation and launch hints intact.
+        s.update_status = crate::updater::UpdateStatus::Available(sample_info());
+        assert_eq!(grid_footer_hint(&s), "↑↓←→ 选择   ↵ 打开");
     }
 }

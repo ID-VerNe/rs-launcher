@@ -48,8 +48,10 @@ pub const QUICK_BTN_MARGIN_R: i32 = 12;
 // from the grid, or after a query that matched nothing).
 pub const RECENT_MAX: usize = 4;
 pub const RECENT_CHIP_W: i32 = 148;
+pub const RECENT_CHIP_MIN_W: i32 = 80;
 pub const RECENT_CHIP_H: i32 = 26;
 pub const RECENT_CHIP_GAP: i32 = 8;
+pub const RECENT_FOOTER_MARGIN: i32 = 10;
 pub const RECENT_LABEL_Y: i32 = CONTENT_Y + 124;
 pub const RECENT_CHIPS_Y: i32 = CONTENT_Y + 150;
 
@@ -164,6 +166,25 @@ pub const fn temp_storage_badge_rect_for_size(
     )
 }
 
+/// Right edge of the footer hint text rect after reserving space for right-side controls/badges.
+pub const fn footer_hint_right_for_size(
+    win_w: i32,
+    win_h: i32,
+    show_gear: bool,
+    has_update_chip: bool,
+    has_temp_badge: bool,
+) -> i32 {
+    if has_temp_badge {
+        temp_storage_badge_rect_for_size(win_w, win_h, show_gear, has_update_chip).left - 8
+    } else if has_update_chip {
+        update_chip_rect_for_size(win_w, win_h).left - 8
+    } else if show_gear {
+        gear_btn_rect_for_size(win_w, win_h).left - 12
+    } else {
+        win_w - OUTER_PAD
+    }
+}
+
 // ── Geometry primitive ───────────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,8 +241,58 @@ pub const fn search_clear_btn_rect_for(win_w: i32) -> Rect {
     )
 }
 
-/// Rect of the `index`-th recent-search chip (row centered horizontally inside `win_w`).
-pub const fn recent_chip_rect(index: usize, count: usize, win_w: i32) -> Rect {
+/// Vertical positions of the `SearchList` empty-state title, subtitle, recent label, and chips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchEmptyLayout {
+    pub title_y: i32,
+    pub subtitle_y: i32,
+    pub recent_label_y: i32,
+    pub recent_chips_y: i32,
+}
+
+/// Computes vertical positions for the `SearchList` empty state so recent chips stay at least
+/// [`RECENT_FOOTER_MARGIN`] above the footer on compact heights (e.g. `4×2` = `280px`) while
+/// preserving the existing offsets at `WIN_H` (`440px`) and larger.
+pub const fn search_empty_layout(win_h: i32) -> SearchEmptyLayout {
+    let content_bottom = win_h - FOOTER_H;
+    let max_chips_y = content_bottom - RECENT_FOOTER_MARGIN - RECENT_CHIP_H;
+    if RECENT_CHIPS_Y <= max_chips_y {
+        return SearchEmptyLayout {
+            title_y: CONTENT_Y + 40,
+            subtitle_y: CONTENT_Y + 68,
+            recent_label_y: RECENT_LABEL_Y,
+            recent_chips_y: RECENT_CHIPS_Y,
+        };
+    }
+
+    let recent_chips_y = max_chips_y;
+    let recent_label_y = recent_chips_y - (RECENT_CHIPS_Y - RECENT_LABEL_Y);
+    let shift = RECENT_CHIPS_Y - recent_chips_y;
+    let raw_title_y = CONTENT_Y + 40 - shift;
+    let max_title_y = recent_label_y - 68;
+    let title_y = if raw_title_y > max_title_y {
+        max_title_y
+    } else {
+        raw_title_y
+    };
+    let title_y = if title_y < CONTENT_Y + 8 {
+        CONTENT_Y + 8
+    } else {
+        title_y
+    };
+    SearchEmptyLayout {
+        title_y,
+        subtitle_y: title_y + 28,
+        recent_label_y,
+        recent_chips_y,
+    }
+}
+
+/// Rect of the `index`-th recent-search chip, viewport-aware for `(win_w, win_h)`.
+///
+/// Chip width scales down to fit `win_w - OUTER_PAD * 2` (clamped between [`RECENT_CHIP_MIN_W`]
+/// and [`RECENT_CHIP_W`]) and vertical placement stays above the footer via [`search_empty_layout`].
+pub const fn recent_chip_rect(index: usize, count: usize, win_w: i32, win_h: i32) -> Rect {
     let count = if count == 0 {
         1
     } else if count > RECENT_MAX {
@@ -229,15 +300,21 @@ pub const fn recent_chip_rect(index: usize, count: usize, win_w: i32) -> Rect {
     } else {
         count
     };
-    let total = count as i32 * RECENT_CHIP_W + (count as i32 - 1) * RECENT_CHIP_GAP;
+    let avail_w = win_w - OUTER_PAD * 2;
+    let gaps = (count as i32 - 1) * RECENT_CHIP_GAP;
+    let max_chip_w = (avail_w - gaps) / count as i32;
+    let chip_w = if max_chip_w > RECENT_CHIP_W {
+        RECENT_CHIP_W
+    } else if max_chip_w < RECENT_CHIP_MIN_W {
+        RECENT_CHIP_MIN_W
+    } else {
+        max_chip_w
+    };
+    let total = count as i32 * chip_w + gaps;
     let x0 = (win_w - total) / 2;
-    let x = x0 + index as i32 * (RECENT_CHIP_W + RECENT_CHIP_GAP);
-    Rect::new(
-        x,
-        RECENT_CHIPS_Y,
-        x + RECENT_CHIP_W,
-        RECENT_CHIPS_Y + RECENT_CHIP_H,
-    )
+    let x = x0 + index as i32 * (chip_w + RECENT_CHIP_GAP);
+    let y = search_empty_layout(win_h).recent_chips_y;
+    Rect::new(x, y, x + chip_w, y + RECENT_CHIP_H)
 }
 
 pub const fn grid_cell_rect(visible_row: usize, col: usize) -> Rect {
@@ -537,4 +614,86 @@ pub const fn web_engine_save_btn_rect() -> Rect {
 
 pub const fn web_engine_cancel_btn_rect() -> Rect {
     Rect::new(244, 316, 344, 354)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_chips_fit_inside_4x2_viewport_without_clipping_or_footer_overlap() {
+        let win_w = grid_win_w(4);
+        let win_h = grid_win_h(2);
+        assert_eq!((win_w, win_h), (424, 280));
+
+        let footer_top = win_h - FOOTER_H;
+        let empty = search_empty_layout(win_h);
+        assert!(empty.title_y >= CONTENT_Y);
+        assert!(empty.title_y + 28 <= empty.subtitle_y);
+        assert!(empty.subtitle_y + 24 <= empty.recent_label_y);
+        assert!(empty.recent_label_y + 22 <= empty.recent_chips_y);
+        assert!(
+            empty.recent_chips_y + RECENT_CHIP_H <= footer_top - RECENT_FOOTER_MARGIN,
+            "chips bottom {} must stay at least {}px above footer {}",
+            empty.recent_chips_y + RECENT_CHIP_H,
+            RECENT_FOOTER_MARGIN,
+            footer_top
+        );
+
+        for count in 1..=RECENT_MAX {
+            let mut prev_right: Option<i32> = None;
+            for i in 0..count {
+                let r = recent_chip_rect(i, count, win_w, win_h);
+                assert!(
+                    r.width() >= RECENT_CHIP_MIN_W && r.width() <= RECENT_CHIP_W,
+                    "count={count} chip={i} width={} out of [{RECENT_CHIP_MIN_W}, {RECENT_CHIP_W}]",
+                    r.width()
+                );
+                assert!(
+                    r.left >= OUTER_PAD,
+                    "count={count} chip={i} left={} clipped past OUTER_PAD={OUTER_PAD}",
+                    r.left
+                );
+                assert!(
+                    r.right <= win_w - OUTER_PAD,
+                    "count={count} chip={i} right={} clipped past {}",
+                    r.right,
+                    win_w - OUTER_PAD
+                );
+                assert!(
+                    r.bottom <= footer_top - RECENT_FOOTER_MARGIN,
+                    "count={count} chip={i} bottom={} overlaps footer margin {}",
+                    r.bottom,
+                    footer_top - RECENT_FOOTER_MARGIN
+                );
+                if let Some(pr) = prev_right {
+                    assert_eq!(r.left - pr, RECENT_CHIP_GAP);
+                }
+                prev_right = Some(r.right);
+            }
+        }
+
+        // At 4x2 with 4 chips, each chip narrows cleanly to 92px.
+        assert_eq!(recent_chip_rect(0, 4, win_w, win_h).width(), 92);
+    }
+
+    #[test]
+    fn recent_chips_preserve_default_geometry_at_7x4() {
+        for (win_w, win_h) in [(grid_win_w(7), grid_win_h(4)), (WIN_W, WIN_H)] {
+            let empty = search_empty_layout(win_h);
+            assert_eq!(empty.title_y, CONTENT_Y + 40);
+            assert_eq!(empty.subtitle_y, CONTENT_Y + 68);
+            assert_eq!(empty.recent_label_y, RECENT_LABEL_Y);
+            assert_eq!(empty.recent_chips_y, RECENT_CHIPS_Y);
+
+            for count in 1..=RECENT_MAX {
+                for i in 0..count {
+                    let r = recent_chip_rect(i, count, win_w, win_h);
+                    assert_eq!(r.width(), RECENT_CHIP_W);
+                    assert_eq!(r.top, RECENT_CHIPS_Y);
+                    assert_eq!(r.bottom, RECENT_CHIPS_Y + RECENT_CHIP_H);
+                }
+            }
+        }
+    }
 }
