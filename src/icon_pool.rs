@@ -435,10 +435,18 @@ mod tests {
 
         // Submit 20 slow HTTP jobs first, then 100 local jobs.
         for i in 0..20 {
-            assert!(pool.enqueue(IconPoolKind::Http, (format!("favicon://host{i}.test"), false), i));
+            assert!(pool.enqueue(
+                IconPoolKind::Http,
+                (format!("favicon://host{i}.test"), false),
+                i
+            ));
         }
         for i in 0..100 {
-            assert!(pool.enqueue(IconPoolKind::Local, (format!("c:\\app\\file{i}.exe"), true), i));
+            assert!(pool.enqueue(
+                IconPoolKind::Local,
+                (format!("c:\\app\\file{i}.exe"), true),
+                i
+            ));
         }
 
         // Wait for all 100 local jobs to finish while HTTP jobs are still blocked.
@@ -448,14 +456,21 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !*done {
                 let rem = deadline.saturating_duration_since(Instant::now());
-                assert!(!rem.is_zero(), "local jobs timed out waiting behind HTTP jobs");
+                assert!(
+                    !rem.is_zero(),
+                    "local jobs timed out waiting behind HTTP jobs"
+                );
                 let (g, _) = cv.wait_timeout(done, rem).unwrap();
                 done = g;
             }
         }
 
         assert_eq!(local_done.load(Ordering::SeqCst), 100);
-        assert_eq!(http_done.load(Ordering::SeqCst), 0, "local jobs must finish while HTTP is blocked");
+        assert_eq!(
+            http_done.load(Ordering::SeqCst),
+            0,
+            "local jobs must finish while HTTP is blocked"
+        );
         assert!(local_peak.load(Ordering::SeqCst) <= LOCAL_ICON_WORKERS);
         assert!(http_peak.load(Ordering::SeqCst) <= HTTP_ICON_WORKERS);
         assert_eq!(local_init_count.load(Ordering::SeqCst), LOCAL_ICON_WORKERS);
@@ -531,9 +546,10 @@ mod tests {
         }
 
         // Scroll: `item_2` and `item_4` remain visible; `item_1`, `item_3`, `item_5` leave viewport.
-        let visible: HashSet<IconKey> = [("item_2".to_string(), true), ("item_4".to_string(), true)]
-            .into_iter()
-            .collect();
+        let visible: HashSet<IconKey> =
+            [("item_2".to_string(), true), ("item_4".to_string(), true)]
+                .into_iter()
+                .collect();
         let stats = pool.sync_pending_and_prune(&visible, &mut pending);
         assert_eq!(stats.view_gen, 1);
         assert_eq!(stats.pruned_local, 3);
