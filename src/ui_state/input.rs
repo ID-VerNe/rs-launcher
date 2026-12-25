@@ -12,6 +12,7 @@ use super::layout::{
     settings_autostart_toggle_rect_w, settings_confirm_sys_toggle_rect_w,
     settings_everything_btn_rect_w, settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w,
     settings_hotkey_custom_btn_rect_w, settings_theme_btn_rect_w, settings_update_btn_rect_w,
+    settings_web_engine_default_btn_rect_w, settings_web_engine_edit_config_btn_rect_w,
     settings_web_engines_btn_rect_w, url_title_input_w, url_value_input_w,
     web_engine_action_btn_rect_w, web_engine_add_btn_rect_w, web_engine_cancel_btn_rect,
     web_engine_field_rect_w, web_engine_reset_btn_rect_w, web_engine_row_rect_w,
@@ -166,8 +167,16 @@ impl UiState {
         {
             return Some(SettingsHit::UpdateAction);
         }
-        if row_vis(8) && offset_rect_y(settings_web_engines_btn_rect_w(win_w), dy).contains(x, y) {
-            return Some(SettingsHit::OpenWebEngines);
+        if row_vis(8) {
+            if offset_rect_y(settings_web_engine_default_btn_rect_w(win_w), dy).contains(x, y) {
+                return Some(SettingsHit::CycleDefaultWebEngine);
+            }
+            if offset_rect_y(settings_web_engine_edit_config_btn_rect_w(win_w), dy).contains(x, y) {
+                return Some(SettingsHit::EditWebEnginesConfig);
+            }
+            if offset_rect_y(settings_web_engines_btn_rect_w(win_w), dy).contains(x, y) {
+                return Some(SettingsHit::OpenWebEngines);
+            }
         }
         None
     }
@@ -714,7 +723,27 @@ impl UiState {
                 self.settings_focus = 6;
                 return UiCommand::UpdateAction;
             }
+            Some(SettingsHit::CycleDefaultWebEngine) => {
+                self.settings_focus = 8;
+                if let Some(next_kw) =
+                    crate::search::web::next_default_web_engine(&self.web_engines, 1)
+                {
+                    self.settings.default_web_engine = next_kw;
+                    crate::search::web::apply_default_web_engine(
+                        &mut self.web_engines,
+                        &self.settings.default_web_engine,
+                    );
+                    true
+                } else {
+                    false
+                }
+            }
+            Some(SettingsHit::EditWebEnginesConfig) => {
+                self.settings_focus = 8;
+                return UiCommand::EditWebEnginesConfig;
+            }
             Some(SettingsHit::OpenWebEngines) => {
+                self.settings_focus = 8;
                 self.open_web_engines();
                 return UiCommand::None;
             }
@@ -1484,13 +1513,28 @@ impl UiState {
                 }
                 false
             }
-            8 => {
-                if key == Key::Enter {
+            8 => match key {
+                Key::Left | Key::Right => {
+                    let delta = if key == Key::Left { -1 } else { 1 };
+                    if let Some(next_kw) =
+                        crate::search::web::next_default_web_engine(&self.web_engines, delta)
+                    {
+                        self.settings.default_web_engine = next_kw;
+                        crate::search::web::apply_default_web_engine(
+                            &mut self.web_engines,
+                            &self.settings.default_web_engine,
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Key::Enter => {
                     self.open_web_engines();
                     return UiCommand::None;
                 }
-                false
-            }
+                _ => false,
+            },
             _ => false,
         };
 
@@ -2764,5 +2808,59 @@ mod tests {
             }
         );
         assert!(s.web_engine_form.is_none());
+    }
+
+    #[test]
+    fn settings_web_search_row_cycles_default_and_opens_config_without_overlap() {
+        let mut s = UiState::default();
+        s.open_settings();
+        let (win_w, _) = s.window_size();
+        let def_btn = settings_web_engine_default_btn_rect_w(win_w);
+        let edit_btn = settings_web_engine_edit_config_btn_rect_w(win_w);
+        let manage_btn = settings_web_engines_btn_rect_w(win_w);
+
+        // Buttons sit strictly left-to-right without overlap and leave ample room for title/subtitle.
+        assert!(def_btn.left > 240);
+        assert!(def_btn.right < edit_btn.left);
+        assert!(edit_btn.right < manage_btn.left);
+
+        assert_eq!(
+            s.hit_test_settings(def_btn.left + 4, def_btn.top + 4),
+            Some(SettingsHit::CycleDefaultWebEngine)
+        );
+        assert_eq!(
+            s.hit_test_settings(edit_btn.left + 4, edit_btn.top + 4),
+            Some(SettingsHit::EditWebEnginesConfig)
+        );
+
+        // Clicking default selector cycles Google AI ("") -> Google ("gg") and persists via UpdateSettings.
+        let cmd = s.handle_click(def_btn.left + 4, def_btn.top + 4);
+        assert!(matches!(
+            cmd,
+            UiCommand::UpdateSettings { ref settings, .. } if settings.default_web_engine == "gg"
+        ));
+        assert_eq!(s.settings.default_web_engine, "gg");
+        let bare = crate::search::parse_web_search_with_engines("? rust", &s.web_engines).unwrap();
+        assert_eq!(bare.label, "Google");
+        assert_eq!(bare.url, "https://www.google.com/search?q=rust");
+
+        // Clicking Edit Config emits EditWebEnginesConfig.
+        assert_eq!(
+            s.handle_click(edit_btn.left + 4, edit_btn.top + 4),
+            UiCommand::EditWebEnginesConfig
+        );
+
+        // Keyboard Right/Left on row 8 cycles default engine forward/backward.
+        s.settings_focus = 8;
+        let cmd_right = s.handle_key(Key::Right);
+        assert!(matches!(
+            cmd_right,
+            UiCommand::UpdateSettings { ref settings, .. } if settings.default_web_engine == "bd"
+        ));
+        let cmd_left = s.handle_key(Key::Left);
+        assert!(matches!(
+            cmd_left,
+            UiCommand::UpdateSettings { ref settings, .. } if settings.default_web_engine == "gg"
+        ));
     }
 }

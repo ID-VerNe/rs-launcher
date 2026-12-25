@@ -425,6 +425,7 @@ pub struct AppSettings {
     pub max_results: usize,
     pub grid_cols: usize,
     pub grid_rows: usize,
+    pub default_web_engine: String,
 }
 
 impl Default for AppSettings {
@@ -437,6 +438,7 @@ impl Default for AppSettings {
             max_results: 50,
             grid_cols: DEFAULT_GRID_COLS,
             grid_rows: DEFAULT_GRID_ROWS,
+            default_web_engine: String::new(),
         }
     }
 }

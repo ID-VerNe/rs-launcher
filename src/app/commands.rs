@@ -751,6 +751,10 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
             App::with(|app| match app.db.set_default_web_engine(id) {
                 Ok(()) => {
                     if let Ok(list) = app.db.list_web_engines() {
+                        if let Some(def) = list.iter().find(|e| e.is_default) {
+                            app.ui.settings.default_web_engine = def.keyword.clone();
+                            let _ = app.db.save_settings(&app.ui.settings);
+                        }
                         app.ui.set_web_engines(list);
                     }
                     app.ui.web_engine_error = None;
@@ -826,6 +830,15 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                     app.show_toast(msg);
                 }
             });
+        }
+        UiCommand::EditWebEnginesConfig => {
+            let path = App::with(|app| app.web_engines_watcher.path().to_path_buf())
+                .unwrap_or_else(launcher::db::default_web_engines_config_path);
+            if launcher::search::ensure_web_engines_config(&path).is_err() {
+                App::with(|app| app.show_toast("无法创建配置文件"));
+                return;
+            }
+            spawn_open_target(hwnd, path.to_string_lossy().into_owned(), None, false);
         }
     }
 }

@@ -18,6 +18,7 @@ const SETTING_CONFIRM_SYS_COMMANDS: &str = "confirm_sys_commands";
 const SETTING_MAX_RESULTS: &str = "max_results";
 const SETTING_GRID_COLS: &str = "grid_cols";
 const SETTING_GRID_ROWS: &str = "grid_rows";
+const SETTING_DEFAULT_WEB_ENGINE: &str = "default_web_engine";
 
 const APP_DIR_NAME: &str = "rs-launcher";
 const MAX_SEARCH_HISTORY: i64 = 200;
@@ -464,6 +465,9 @@ impl Database {
                             n.clamp(crate::model::MIN_GRID_ROWS, crate::model::MAX_GRID_ROWS);
                     }
                 }
+                SETTING_DEFAULT_WEB_ENGINE => {
+                    settings.default_web_engine = v.trim().to_string();
+                }
                 _ => {}
             }
         }
@@ -502,6 +506,10 @@ impl Database {
                     .grid_rows
                     .clamp(crate::model::MIN_GRID_ROWS, crate::model::MAX_GRID_ROWS)
                     .to_string(),
+            ),
+            (
+                SETTING_DEFAULT_WEB_ENGINE,
+                settings.default_web_engine.trim().to_string(),
             ),
         ];
         for (key, value) in entries {
@@ -773,6 +781,10 @@ pub fn default_data_dir() -> PathBuf {
 
 pub fn default_db_path() -> PathBuf {
     default_data_dir().join("launcher.db")
+}
+
+pub fn default_web_engines_config_path() -> PathBuf {
+    default_data_dir().join(crate::search::web::WEB_ENGINES_CONF_NAME)
 }
 
 /// Performs a one-time lossless copy from legacy `%APPDATA%\rs-launcher` to
@@ -1048,6 +1060,7 @@ mod tests {
             max_results: 25,
             grid_cols: 9,
             grid_rows: 5,
+            default_web_engine: "gg".to_string(),
         };
         db.save_settings(&custom).unwrap();
         assert_eq!(db.load_settings().unwrap(), custom);

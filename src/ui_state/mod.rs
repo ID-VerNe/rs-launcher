@@ -95,6 +95,11 @@ impl Default for UiState {
 
 impl UiState {
     pub fn new(settings: AppSettings) -> Self {
+        let mut web_engines = crate::search::web::default_web_engines();
+        crate::search::web::apply_default_web_engine(
+            &mut web_engines,
+            &settings.default_web_engine,
+        );
         Self {
             view: ViewMode::Grid,
             prev_view_before_action: ViewMode::SearchList,
@@ -139,7 +144,7 @@ impl UiState {
             edit_target_edit: TextEdit::new(),
             edit_focus: EditField::Name,
             edit_error: None,
-            web_engines: crate::search::web::default_web_engines(),
+            web_engines,
             web_engine_sel: 0,
             web_engine_scroll: 0,
             web_engine_form: None,
