@@ -41,16 +41,6 @@ pub enum IpcQueryOutcome {
     Timeout,
 }
 
-impl IpcQueryOutcome {
-    /// Extracts hits if `Ok`, otherwise returns an empty `Vec`.
-    pub fn into_hits(self) -> Vec<(String, bool)> {
-        match self {
-            Self::Ok(hits) => hits,
-            Self::NotRunning | Self::Timeout => Vec::new(),
-        }
-    }
-}
-
 struct CacheEntry {
     key: (String, usize),
     hits: Vec<(String, bool)>,
@@ -373,7 +363,10 @@ pub fn send_ipc_query(ipc_query: &str, max_results: usize, timeout_ms: u32) -> I
 /// Returns an empty `Vec` gracefully if Everything is not running, the query is empty,
 /// or the timeout expires.
 pub fn query_everything(query: &str, max_results: usize, timeout_ms: u32) -> Vec<(String, bool)> {
-    query_everything_status(query, max_results, timeout_ms).into_hits()
+    match query_everything_status(query, max_results, timeout_ms) {
+        IpcQueryOutcome::Ok(hits) => hits,
+        IpcQueryOutcome::NotRunning | IpcQueryOutcome::Timeout => Vec::new(),
+    }
 }
 
 /// Convenience wrapper for `query_everything` using `Duration`.

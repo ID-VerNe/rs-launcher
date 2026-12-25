@@ -21,19 +21,15 @@ pub const fn concentric_radius(outer: i32, pad: i32) -> i32 {
 }
 
 // Search header
-pub const SEARCH_X: i32 = OUTER_PAD;
 pub const SEARCH_Y: i32 = OUTER_PAD;
-pub const SEARCH_W: i32 = WIN_W - OUTER_PAD * 2;
 pub const SEARCH_H: i32 = 48;
 
 // Main content area (below search bar, above footer)
 pub const CONTENT_Y: i32 = SEARCH_Y + SEARCH_H + 12; // 76
 pub const FOOTER_H: i32 = 38;
-pub const CONTENT_BOTTOM: i32 = WIN_H - FOOTER_H; // 402
 
 // Grid (default 7 columns)
 pub const GRID_COLS: usize = 7;
-pub const GRID_VISIBLE_ROWS: usize = 4;
 pub const GRID_CELL_W: i32 = (WIN_W - OUTER_PAD * 2) / GRID_COLS as i32; // 98
 pub const GRID_CELL_H: i32 = 78;
 pub const GRID_ORIGIN_X: i32 = (WIN_W - GRID_CELL_W * GRID_COLS as i32) / 2; // 17
@@ -42,10 +38,8 @@ pub const GRID_PAD: i32 = 4;
 
 // Search list
 pub const LIST_ROW_H: i32 = 52;
-pub const LIST_VISIBLE_ROWS: usize = 6;
 pub const LIST_ORIGIN_X: i32 = OUTER_PAD;
 pub const LIST_ORIGIN_Y: i32 = CONTENT_Y;
-pub const LIST_W: i32 = WIN_W - OUTER_PAD * 2;
 pub const QUICK_BTN_SIZE: i32 = 28;
 pub const QUICK_BTN_GAP: i32 = 6;
 pub const QUICK_BTN_MARGIN_R: i32 = 12;
@@ -65,7 +59,6 @@ pub const ACTION_LEFT_X: i32 = OUTER_PAD;
 pub const ACTION_LEFT_Y: i32 = CONTENT_Y;
 pub const ACTION_ROW_H: i32 = 38;
 pub const ACTION_PREVIEW_X: i32 = ACTION_LEFT_X + ACTION_LEFT_W + 14;
-pub const ACTION_PREVIEW_W: i32 = WIN_W - OUTER_PAD - ACTION_PREVIEW_X;
 
 // Header used by AddView and Settings
 pub const SUB_HEADER_Y: i32 = 16;
@@ -84,15 +77,11 @@ pub const ADD_TAB_H: i32 = 34;
 pub const ADD_TAB_GAP: i32 = 10;
 
 // AddView -> Software grid
-pub const ADD_SW_VISIBLE_ROWS: usize = 3;
 pub const ADD_SW_ORIGIN_Y: i32 = 68;
 pub const ADD_SW_CELL_H: i32 = 88;
-pub const ADD_PORTABLE_BTN: Rect = Rect::new(OUTER_PAD, WIN_H - 54, OUTER_PAD + 244, WIN_H - 18);
 
 // AddView -> Url form (right edge = win_w - 32, mirroring the 32px label column on the left)
 pub const URL_FORM_PAD_R: i32 = 32;
-pub const URL_TITLE_INPUT: Rect = Rect::new(112, 114, WIN_W - URL_FORM_PAD_R, 154);
-pub const URL_VALUE_INPUT: Rect = Rect::new(112, 182, WIN_W - URL_FORM_PAD_R, 222);
 pub const URL_SUBMIT_BTN: Rect = Rect::new(112, 268, 248, 308);
 
 // AddView -> Files picker buttons
@@ -103,9 +92,6 @@ pub const PICK_FOLDER_BTN: Rect = Rect::new(340, 130, 540, 180);
 pub const SETTINGS_ROW_Y0: i32 = 58;
 pub const SETTINGS_ROW_H: i32 = 42;
 pub const SETTINGS_ROW_GAP: i32 = 6;
-
-// Footer gear button (default bottom-right)
-pub const GEAR_BTN_RECT: Rect = Rect::new(WIN_W - 44, WIN_H - 35, WIN_W - 12, WIN_H - 3);
 
 // 「新版本」 chip in the grid footer, left of the gear button. Shown only while an update
 // awaits user action (see `UiState::update_pending`), so a pending update is persistently
@@ -177,10 +163,6 @@ impl Rect {
     }
 }
 
-pub const fn search_bar_rect() -> Rect {
-    search_bar_rect_w(WIN_W)
-}
-
 pub const fn search_bar_rect_w(win_w: i32) -> Rect {
     Rect::new(OUTER_PAD, SEARCH_Y, win_w - OUTER_PAD, SEARCH_Y + SEARCH_H)
 }
@@ -227,20 +209,12 @@ pub const fn add_sw_cell_rect(visible_row: usize, col: usize) -> Rect {
     Rect::new(x, y, x + GRID_CELL_W, y + ADD_SW_CELL_H)
 }
 
-pub const fn list_row_rect(visible_row: usize) -> Rect {
-    list_row_rect_w(visible_row, WIN_W)
-}
-
 pub const fn list_row_rect_w(visible_row: usize, win_w: i32) -> Rect {
     let y = LIST_ORIGIN_Y + visible_row as i32 * LIST_ROW_H;
     Rect::new(LIST_ORIGIN_X, y, win_w - OUTER_PAD, y + LIST_ROW_H)
 }
 
 /// Returns `(pin_rect, reveal_rect)` for a visible row in `SearchList`.
-pub const fn list_quick_btn_rects(visible_row: usize) -> (Rect, Rect) {
-    list_quick_btn_rects_w(visible_row, WIN_W)
-}
-
 pub const fn list_quick_btn_rects_w(visible_row: usize, win_w: i32) -> (Rect, Rect) {
     let row = list_row_rect_w(visible_row, win_w);
     let cy = row.top + (row.height() - QUICK_BTN_SIZE) / 2;
@@ -269,10 +243,6 @@ pub const fn action_row_rect(index: usize) -> Rect {
         ACTION_LEFT_X + ACTION_LEFT_W,
         y + ACTION_ROW_H,
     )
-}
-
-pub const fn action_preview_rect() -> Rect {
-    action_preview_rect_sz(WIN_W, WIN_H)
 }
 
 pub const fn action_preview_rect_sz(win_w: i32, win_h: i32) -> Rect {
@@ -307,17 +277,9 @@ pub const fn add_tab_rect(tab: AddTab) -> Rect {
     Rect::new(x, y, x + ADD_TAB_W, y + ADD_TAB_H)
 }
 
-pub const fn settings_row_rect(row: usize) -> Rect {
-    settings_row_rect_w(row, WIN_W)
-}
-
 pub const fn settings_row_rect_w(row: usize, win_w: i32) -> Rect {
     let y = SETTINGS_ROW_Y0 + row as i32 * (SETTINGS_ROW_H + SETTINGS_ROW_GAP);
     Rect::new(OUTER_PAD, y, win_w - OUTER_PAD, y + SETTINGS_ROW_H)
-}
-
-pub const fn settings_hotkey_btn_rect(mode: HotkeyMode) -> Rect {
-    settings_hotkey_btn_rect_w(mode, WIN_W)
 }
 
 pub const fn settings_hotkey_btn_rect_w(mode: HotkeyMode, win_w: i32) -> Rect {
@@ -329,10 +291,6 @@ pub const fn settings_hotkey_btn_rect_w(mode: HotkeyMode, win_w: i32) -> Rect {
         HotkeyMode::DoubleCtrl => Rect::new(right - w, cy, right, cy + 32),
         HotkeyMode::AltSpace => Rect::new(right - w * 2 - 10, cy, right - w - 10, cy + 32),
     }
-}
-
-pub const fn settings_theme_btn_rect(mode: ThemeMode) -> Rect {
-    settings_theme_btn_rect_w(mode, WIN_W)
 }
 
 pub const fn settings_theme_btn_rect_w(mode: ThemeMode, win_w: i32) -> Rect {
@@ -353,10 +311,6 @@ pub const fn settings_theme_btn_rect_w(mode: ThemeMode, win_w: i32) -> Rect {
     }
 }
 
-pub const fn settings_autostart_toggle_rect() -> Rect {
-    settings_autostart_toggle_rect_w(WIN_W)
-}
-
 pub const fn settings_autostart_toggle_rect_w(win_w: i32) -> Rect {
     let row = settings_row_rect_w(2, win_w);
     let cy = row.top + (row.height() - 28) / 2;
@@ -364,17 +318,12 @@ pub const fn settings_autostart_toggle_rect_w(win_w: i32) -> Rect {
     Rect::new(right - 52, cy, right, cy + 28)
 }
 
-/// Returns `(minus_rect, value_rect, plus_rect)` for grid cols (left group) or rows (right group).
 /// Horizontal gap between the cols stepper group and the rows group (including its 「行」 label).
 /// 32px keeps the label visibly attached to its own minus button (4px) rather than to the
 /// previous group's plus button (previously 9px ink gap at 24px spacing, which read ambiguous).
 pub const SETTINGS_STEPPER_GROUP_GAP: i32 = 32;
 
 /// Returns `(minus_rect, value_rect, plus_rect)` for grid cols (left group) or rows (right group).
-pub const fn settings_grid_stepper_rects(is_rows: bool) -> (Rect, Rect, Rect) {
-    settings_grid_stepper_rects_w(is_rows, WIN_W)
-}
-
 pub const fn settings_grid_stepper_rects_w(is_rows: bool, win_w: i32) -> (Rect, Rect, Rect) {
     let row = settings_row_rect_w(3, win_w);
     let cy = row.top + (row.height() - 30) / 2;
@@ -395,6 +344,12 @@ pub const fn settings_grid_stepper_rects_w(is_rows: bool, win_w: i32) -> (Rect, 
 pub const fn settings_status_badge_rect_w(row: usize, win_w: i32) -> Rect {
     let r = settings_row_rect_w(row, win_w);
     Rect::new(r.right - 98, r.top + 8, r.right - 16, r.bottom - 8)
+}
+
+pub const fn settings_everything_btn_rect_w(win_w: i32) -> Rect {
+    let row = settings_row_rect_w(4, win_w);
+    let cy = row.top + (row.height() - 28) / 2;
+    Rect::new(row.right - 120, cy, row.right - 16, cy + 28)
 }
 
 pub const fn settings_admin_btn_rect_w(win_w: i32) -> Rect {

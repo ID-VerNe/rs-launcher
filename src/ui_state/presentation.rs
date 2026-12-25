@@ -89,7 +89,7 @@ pub fn search_empty_copy(state: &UiState) -> SearchEmptyCopy {
         };
     }
     let q = state.query.trim();
-    let subtitle = if state.everything_running {
+    let subtitle = if state.everything_running() {
         "在搜索框最前面加 ? 可在线搜索".to_string()
     } else {
         "Everything 未运行，只搜了应用和快捷方式；加 ? 可在线搜索".to_string()
@@ -97,6 +97,32 @@ pub fn search_empty_copy(state: &UiState) -> SearchEmptyCopy {
     SearchEmptyCopy {
         title: format!("没有找到「{q}」"),
         subtitle,
+    }
+}
+
+/// Plain Chinese subtitle for Settings row 4 describing each `EverythingStatus` state.
+pub fn everything_settings_subtitle(
+    status: &crate::everything_mgr::EverythingStatus,
+) -> &'static str {
+    use crate::everything_mgr::EverythingStatus;
+    match status {
+        EverythingStatus::Running => "已就绪，支持全盘文件搜索",
+        EverythingStatus::Starting(_) => "正在启动 Everything，请稍候…",
+        EverythingStatus::StartFailed { .. } => "启动失败，仅搜索快捷方式与已安装应用",
+        EverythingStatus::NotInstalled => "未安装 Everything，仅搜索快捷方式与已安装应用",
+    }
+}
+
+/// Button label for Settings row 4, or `None` when Everything is `Running` (badge shown instead).
+pub fn everything_settings_button_label(
+    status: &crate::everything_mgr::EverythingStatus,
+) -> Option<&'static str> {
+    use crate::everything_mgr::EverythingStatus;
+    match status {
+        EverythingStatus::Running => None,
+        EverythingStatus::Starting(_) => Some("正在启动…"),
+        EverythingStatus::StartFailed { .. } => Some("重新启动"),
+        EverythingStatus::NotInstalled => Some("下载安装"),
     }
 }
 
@@ -297,16 +323,96 @@ mod tests {
         assert!(pending.subtitle.is_empty());
 
         s.search_pending = false;
-        s.everything_running = true;
+        s.everything_status = crate::everything_mgr::EverythingStatus::Running;
         let no_match = search_empty_copy(&s);
         assert_eq!(no_match.title, "没有找到「qqzzxxjj」");
         assert_eq!(no_match.subtitle, "在搜索框最前面加 ? 可在线搜索");
 
-        s.everything_running = false;
+        s.everything_status = crate::everything_mgr::EverythingStatus::NotInstalled;
         let offline = search_empty_copy(&s);
         assert_eq!(offline.title, "没有找到「qqzzxxjj」");
         assert!(offline.subtitle.contains("Everything 未运行"));
         assert!(offline.subtitle.contains('?'));
+    }
+
+    #[test]
+    fn everything_settings_copy_distinguishes_all_four_states() {
+        use crate::everything_mgr::EverythingStatus;
+        use std::path::PathBuf;
+
+        let running = EverythingStatus::Running;
+        let starting = EverythingStatus::Starting(PathBuf::from(r"C:\Everything.exe"));
+        let failed = EverythingStatus::StartFailed {
+            path: PathBuf::from(r"C:\Everything.exe"),
+            error: "access denied".into(),
+        };
+        let not_installed = EverythingStatus::NotInstalled;
+
+        let subs = [
+            everything_settings_subtitle(&running),
+            everything_settings_subtitle(&starting),
+            everything_settings_subtitle(&failed),
+            everything_settings_subtitle(&not_installed),
+        ];
+        // All four subtitles must be distinct non-empty plain Chinese strings.
+        for i in 0..subs.len() {
+            assert!(!subs[i].is_empty());
+            for j in (i + 1)..subs.len() {
+                assert_ne!(subs[i], subs[j]);
+            }
+        }
+        assert!(subs[0].contains("已就绪"));
+        assert!(subs[1].contains("正在启动"));
+        assert!(subs[2].contains("启动失败"));
+        assert!(subs[3].contains("未安装"));
+
+        assert_eq!(everything_settings_button_label(&running), None);
+        assert_eq!(
+            everything_settings_button_label(&starting),
+            Some("正在启动…")
+        );
+        assert_eq!(everything_settings_button_label(&failed), Some("重新启动"));
+        assert_eq!(
+            everything_settings_button_label(&not_installed),
+            Some("下载安装")
+        );
+    }
+
+    #[test]
+    fn sync_everything_running_upgrades_without_clobbering_offline_details() {
+        use crate::everything_mgr::EverythingStatus;
+        use std::path::PathBuf;
+
+        let mut s = UiState::default();
+        s.everything_status = EverythingStatus::NotInstalled;
+        s.sync_everything_running(false);
+        assert_eq!(s.everything_status, EverythingStatus::NotInstalled);
+
+        let failed = EverythingStatus::StartFailed {
+            path: PathBuf::from(r"C:\Everything.exe"),
+            error: "timeout".into(),
+        };
+        s.everything_status = failed.clone();
+        s.sync_everything_running(false);
+        assert_eq!(s.everything_status, failed);
+
+        let starting = EverythingStatus::Starting(PathBuf::from(r"C:\Everything.exe"));
+        s.everything_status = starting.clone();
+        s.sync_everything_running(false);
+        assert_eq!(s.everything_status, starting);
+
+        // Live search confirming Everything is running upgrades any offline state.
+        s.sync_everything_running(true);
+        assert_eq!(s.everything_status, EverythingStatus::Running);
+        assert!(s.everything_running());
+
+        // Dropping from Running transitions to StartFailed so Settings offers retry.
+        s.sync_everything_running(false);
+        assert!(!s.everything_running());
+        assert!(matches!(
+            s.everything_status,
+            EverythingStatus::StartFailed { .. }
+        ));
     }
 
     #[test]

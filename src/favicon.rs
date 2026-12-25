@@ -36,12 +36,6 @@ unsafe extern "system" {
 }
 
 #[cfg(windows)]
-#[link(name = "ole32")]
-unsafe extern "system" {
-    // Only Release is needed via IUnknown vtable slot 2.
-}
-
-#[cfg(windows)]
 unsafe fn release_iunknown(ptr: *mut c_void) {
     if ptr.is_null() {
         return;

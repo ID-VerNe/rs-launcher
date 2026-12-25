@@ -14,6 +14,7 @@ pub use presentation::*;
 pub use text_edit::TextEdit;
 pub use types::*;
 
+use crate::everything_mgr::EverythingStatus;
 use crate::model::{AppSettings, FileMeta, SearchResult, Shortcut};
 use grid::clamp_scroll_window;
 
@@ -46,7 +47,7 @@ pub struct UiState {
     pub url_focus: UrlField,
     pub url_error: Option<String>,
     pub settings: AppSettings,
-    pub everything_running: bool,
+    pub everything_status: EverythingStatus,
     /// `true` while phase 2 (Everything IPC) for the current query is still in flight, i.e. the
     /// rendered `results` are the fast local phase-1 batch and a merged refresh will follow.
     pub search_pending: bool,
@@ -93,7 +94,7 @@ impl UiState {
             url_focus: UrlField::Title,
             url_error: None,
             settings,
-            everything_running: false,
+            everything_status: EverythingStatus::NotInstalled,
             search_pending: false,
             is_admin: false,
             update_status: crate::updater::UpdateStatus::Idle,
@@ -108,6 +109,24 @@ impl UiState {
     /// Total items in the Grid view including the trailing `+ 添加` tile.
     pub fn grid_total_items(&self) -> usize {
         self.shortcuts.len() + 1
+    }
+
+    /// Returns `true` when Everything IPC is confirmed active.
+    pub fn everything_running(&self) -> bool {
+        matches!(self.everything_status, EverythingStatus::Running)
+    }
+
+    /// Synchronizes `everything_status` with a live IPC probe without clobbering detailed
+    /// offline states (`NotInstalled`, `StartFailed`, or `Starting`).
+    pub fn sync_everything_running(&mut self, running: bool) {
+        if running {
+            self.everything_status = EverythingStatus::Running;
+        } else if matches!(self.everything_status, EverythingStatus::Running) {
+            self.everything_status = EverythingStatus::StartFailed {
+                path: std::path::PathBuf::new(),
+                error: String::new(),
+            };
+        }
     }
 
     pub fn grid_cols(&self) -> usize {
@@ -717,19 +736,20 @@ mod tests {
             s.hit_test_grid(c1.left + 10, c1.top + 10),
             Some(GridHit::AddTile)
         );
-        s.handle_click(GEAR_BTN_RECT.left + 5, GEAR_BTN_RECT.top + 5);
+        let gear = gear_btn_rect_for_size(WIN_W, WIN_H);
+        s.handle_click(gear.left + 5, gear.top + 5);
         assert_eq!(s.view, ViewMode::Settings);
 
-        let dk = settings_theme_btn_rect(ThemeMode::Dark);
+        let dk = settings_theme_btn_rect_w(ThemeMode::Dark, WIN_W);
         let cmd = s.handle_click(dk.left + 10, dk.top + 10);
         assert_eq!(s.settings.theme, ThemeMode::Dark);
         assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
 
-        let dc = settings_hotkey_btn_rect(HotkeyMode::DoubleCtrl);
+        let dc = settings_hotkey_btn_rect_w(HotkeyMode::DoubleCtrl, WIN_W);
         s.handle_click(dc.left + 10, dc.top + 10);
         assert_eq!(s.settings.hotkey, HotkeyMode::DoubleCtrl);
 
-        let tg = settings_autostart_toggle_rect();
+        let tg = settings_autostart_toggle_rect_w(WIN_W);
         let cmd = s.handle_click(tg.left + 10, tg.top + 10);
         assert!(s.settings.autostart);
         assert!(matches!(
@@ -749,7 +769,7 @@ mod tests {
             r"C:\Notes.txt",
             ResultSource::Everything,
         )]);
-        let (pin, reveal) = list_quick_btn_rects(0);
+        let (pin, reveal) = list_quick_btn_rects_w(0, WIN_W);
         assert_eq!(
             s.hit_test_list_quick_btn(pin.left + 5, pin.top + 5),
             Some((0, ListQuickBtn::Pin))
@@ -903,7 +923,7 @@ mod tests {
     #[test]
     fn clicking_search_bar_on_grid_browses_blank_search_and_esc_returns() {
         let mut s = UiState::default();
-        let bar = search_bar_rect();
+        let bar = search_bar_rect_w(WIN_W);
         let cmd = s.handle_click(bar.left + 30, bar.top + 20);
         assert_eq!(cmd, UiCommand::None);
         assert_eq!(s.view, ViewMode::SearchList);
@@ -993,7 +1013,8 @@ mod tests {
     #[test]
     fn blank_query_empty_state_offers_help_and_recent_chips() {
         let mut s = UiState::default();
-        s.handle_click(search_bar_rect().left + 20, search_bar_rect().top + 20);
+        let bar = search_bar_rect_w(WIN_W);
+        s.handle_click(bar.left + 20, bar.top + 20);
         assert_eq!(s.view, ViewMode::SearchList);
         let copy = search_empty_copy(&s);
         assert_eq!(copy.title, "输入关键词开始搜索");

@@ -94,6 +94,7 @@ pub enum SettingsHit {
     AutostartToggle,
     GridCols(i32),
     GridRows(i32),
+    EverythingAction,
     RestartAsAdmin,
     UpdateAction,
 }
@@ -151,6 +152,7 @@ pub enum UiCommand {
         settings: AppSettings,
         prev_autostart: bool,
     },
+    EverythingAction,
     RestartAsAdmin,
     UpdateAction,
     ScanInstalledApps,

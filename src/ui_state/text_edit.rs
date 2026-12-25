@@ -62,10 +62,6 @@ impl TextEdit {
         Some(&s[sb..eb])
     }
 
-    pub fn clear_selection(&mut self) {
-        self.anchor = None;
-    }
-
     pub fn select_all(&mut self, len: usize) {
         if len == 0 {
             self.cursor = 0;
