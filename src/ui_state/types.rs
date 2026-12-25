@@ -102,6 +102,62 @@ pub enum EditField {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsRow {
+    Hotkey,
+    Theme,
+    Autostart,
+    GridSize,
+    ConfirmSysCommands,
+    Everything,
+    Admin,
+    Update,
+    WebEngines,
+}
+
+impl SettingsRow {
+    pub const ALL: [Self; 9] = [
+        Self::Hotkey,
+        Self::Theme,
+        Self::Autostart,
+        Self::GridSize,
+        Self::ConfirmSysCommands,
+        Self::Everything,
+        Self::Admin,
+        Self::Update,
+        Self::WebEngines,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Hotkey => 0,
+            Self::Theme => 1,
+            Self::Autostart => 2,
+            Self::GridSize => 3,
+            Self::ConfirmSysCommands => 4,
+            Self::Everything => 5,
+            Self::Admin => 6,
+            Self::Update => 7,
+            Self::WebEngines => 8,
+        }
+    }
+
+    pub const fn from_index(idx: usize) -> Option<Self> {
+        match idx {
+            0 => Some(Self::Hotkey),
+            1 => Some(Self::Theme),
+            2 => Some(Self::Autostart),
+            3 => Some(Self::GridSize),
+            4 => Some(Self::ConfirmSysCommands),
+            5 => Some(Self::Everything),
+            6 => Some(Self::Admin),
+            7 => Some(Self::Update),
+            8 => Some(Self::WebEngines),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsHit {
     Hotkey(HotkeyMode),
     HotkeyCustom,

@@ -55,6 +55,8 @@ pub struct UiState {
     pub everything_status: EverythingStatus,
     /// `true` while Settings row 0 is actively listening for a custom hotkey combination.
     pub hotkey_recording: bool,
+    /// Cached last custom hotkey binding so keyboard arrow cycling does not discard it.
+    pub last_custom_hotkey: Option<crate::model::HotkeyMode>,
     pub settings_focus: usize,
     pub settings_grid_axis_rows: bool,
     pub settings_scroll: usize,
@@ -95,6 +97,8 @@ impl Default for UiState {
 
 impl UiState {
     pub fn new(settings: AppSettings) -> Self {
+        let last_custom_hotkey = matches!(settings.hotkey, crate::model::HotkeyMode::Custom { .. })
+            .then_some(settings.hotkey);
         Self {
             view: ViewMode::Grid,
             prev_view_before_action: ViewMode::SearchList,
@@ -127,6 +131,7 @@ impl UiState {
             settings,
             everything_status: EverythingStatus::NotInstalled,
             hotkey_recording: false,
+            last_custom_hotkey,
             settings_focus: 0,
             settings_grid_axis_rows: false,
             settings_scroll: 0,
@@ -243,6 +248,16 @@ impl UiState {
         ((win_h - FOOTER_H - SETTINGS_ROW_Y0 + SETTINGS_ROW_GAP)
             / (SETTINGS_ROW_H + SETTINGS_ROW_GAP))
             .max(1) as usize
+    }
+
+    pub fn ensure_settings_visible(&mut self) {
+        let vis = self.settings_visible_rows();
+        clamp_scroll_window(
+            self.settings_focus,
+            &mut self.settings_scroll,
+            vis,
+            SETTINGS_ROW_COUNT,
+        );
     }
 
     /// Dynamic visible row capacity for `ViewMode::WebEngines` list based on current window height.

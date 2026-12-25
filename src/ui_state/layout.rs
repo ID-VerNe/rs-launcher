@@ -3,7 +3,7 @@
 //! All dimensions are in logical pixels (at 100% DPI).
 
 use crate::model::{HotkeyMode, ThemeMode};
-use crate::ui_state::types::{AddTab, WebEngineAction, WebEngineField};
+use crate::ui_state::types::{AddTab, SettingsRow, WebEngineAction, WebEngineField};
 
 pub const WIN_W: i32 = 720;
 pub const WIN_H: i32 = 440;
@@ -99,7 +99,7 @@ pub const PICK_FILE_BTN: Rect = Rect::new(112, 130, 312, 180);
 pub const PICK_FOLDER_BTN: Rect = Rect::new(340, 130, 540, 180);
 
 // Settings rows (9 rows: hotkey, theme, autostart, grid size, sys confirm, everything status, admin, updater, web engines)
-pub const SETTINGS_ROW_COUNT: usize = 9;
+pub const SETTINGS_ROW_COUNT: usize = SettingsRow::ALL.len();
 pub const SETTINGS_ROW_Y0: i32 = 52;
 pub const SETTINGS_ROW_H: i32 = 36;
 pub const SETTINGS_ROW_GAP: i32 = 3;
@@ -366,19 +366,19 @@ pub const fn settings_hotkey_btn_rect_w(mode: HotkeyMode, win_w: i32) -> Rect {
 }
 
 pub const fn settings_theme_btn_rect_w(mode: ThemeMode, win_w: i32) -> Rect {
-    let row = settings_row_rect_w(1, win_w);
+    let row = settings_row_rect_w(SettingsRow::Theme.index(), win_w);
     let cy = row.top + (row.height() - 28) / 2;
     let w = 84;
     let right = row.right - 16;
     let gap = 8;
     match mode {
-        ThemeMode::System => Rect::new(right - w, cy, right, cy + 32),
-        ThemeMode::Dark => Rect::new(right - w * 2 - gap, cy, right - w - gap, cy + 32),
+        ThemeMode::System => Rect::new(right - w, cy, right, cy + 28),
+        ThemeMode::Dark => Rect::new(right - w * 2 - gap, cy, right - w - gap, cy + 28),
         ThemeMode::Light => Rect::new(
             right - w * 3 - gap * 2,
             cy,
             right - w * 2 - gap * 2,
-            cy + 32,
+            cy + 28,
         ),
     }
 }

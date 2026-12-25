@@ -19,8 +19,8 @@ use super::layout::{
 };
 use super::presentation::{result_can_pin, result_can_reveal, result_supports_action_panel};
 use super::types::{
-    ActionItem, AddTab, EditField, FilesBtn, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand,
-    UrlField, ViewMode, WebEngineAction, WebEngineField, WebEngineForm, WebEngineHit,
+    ActionItem, AddTab, EditField, FilesBtn, GridHit, Key, ListQuickBtn, SettingsHit, SettingsRow,
+    UiCommand, UrlField, ViewMode, WebEngineAction, WebEngineField, WebEngineForm, WebEngineHit,
 };
 
 impl UiState {
@@ -99,9 +99,12 @@ impl UiState {
         let scroll = self.settings_scroll;
         let vis = self.settings_visible_rows();
         let dy = -(scroll as i32) * (SETTINGS_ROW_H + SETTINGS_ROW_GAP);
-        let row_vis = |r: usize| r >= scroll && r < scroll + vis;
+        let row_vis = |r: SettingsRow| {
+            let idx = r.index();
+            idx >= scroll && idx < scroll + vis
+        };
 
-        if row_vis(0) {
+        if row_vis(SettingsRow::Hotkey) {
             for mode in [HotkeyMode::AltSpace, HotkeyMode::DoubleCtrl] {
                 if offset_rect_y(settings_hotkey_btn_rect_w(mode, win_w), dy).contains(x, y) {
                     return Some(SettingsHit::Hotkey(mode));
@@ -111,23 +114,26 @@ impl UiState {
                 return Some(SettingsHit::HotkeyCustom);
             }
         }
-        if row_vis(1) {
+        if row_vis(SettingsRow::Theme) {
             for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
                 if offset_rect_y(settings_theme_btn_rect_w(mode, win_w), dy).contains(x, y) {
                     return Some(SettingsHit::Theme(mode));
                 }
             }
         }
-        if row_vis(2) && offset_rect_y(settings_autostart_toggle_rect_w(win_w), dy).contains(x, y) {
+        if row_vis(SettingsRow::Autostart)
+            && offset_rect_y(settings_autostart_toggle_rect_w(win_w), dy).contains(x, y)
+        {
             return Some(SettingsHit::AutostartToggle);
         }
-        if row_vis(4) && offset_rect_y(settings_confirm_sys_toggle_rect_w(win_w), dy).contains(x, y)
+        if row_vis(SettingsRow::ConfirmSysCommands)
+            && offset_rect_y(settings_confirm_sys_toggle_rect_w(win_w), dy).contains(x, y)
         {
             return Some(SettingsHit::ConfirmSysCommandsToggle);
         }
         // Disabled steppers (already at min/max) are not hit-testable so clicking them is a
         // no-op and never emits a redundant `UpdateSettings` command.
-        if row_vis(3) {
+        if row_vis(SettingsRow::GridSize) {
             let cols = self.grid_cols();
             let (cm, _, cp) = settings_grid_stepper_rects_w(false, win_w);
             if offset_rect_y(cm, dy).contains(x, y) && cols > crate::model::MIN_GRID_COLS {
@@ -145,7 +151,7 @@ impl UiState {
                 return Some(SettingsHit::GridRows(1));
             }
         }
-        if row_vis(5)
+        if row_vis(SettingsRow::Everything)
             && matches!(
                 self.everything_status,
                 EverythingStatus::StartFailed { .. } | EverythingStatus::NotInstalled
@@ -154,19 +160,21 @@ impl UiState {
         {
             return Some(SettingsHit::EverythingAction);
         }
-        if row_vis(6)
+        if row_vis(SettingsRow::Admin)
             && !self.is_admin
             && offset_rect_y(settings_admin_btn_rect_w(win_w), dy).contains(x, y)
         {
             return Some(SettingsHit::RestartAsAdmin);
         }
-        if row_vis(7)
+        if row_vis(SettingsRow::Update)
             && !self.update_status.is_busy()
             && offset_rect_y(settings_update_btn_rect_w(win_w), dy).contains(x, y)
         {
             return Some(SettingsHit::UpdateAction);
         }
-        if row_vis(8) && offset_rect_y(settings_web_engines_btn_rect_w(win_w), dy).contains(x, y) {
+        if row_vis(SettingsRow::WebEngines)
+            && offset_rect_y(settings_web_engines_btn_rect_w(win_w), dy).contains(x, y)
+        {
             return Some(SettingsHit::OpenWebEngines);
         }
         None
@@ -658,33 +666,38 @@ impl UiState {
         let was_recording = self.hotkey_recording;
         let hit = self.hit_test_settings(x, y);
         if matches!(hit, Some(SettingsHit::HotkeyCustom)) {
+            self.settings_focus = SettingsRow::Hotkey.index();
             self.hotkey_recording = !self.hotkey_recording;
             return UiCommand::SetHotkeyRecording(self.hotkey_recording);
         }
         self.hotkey_recording = false;
         let changed = match hit {
             Some(SettingsHit::Hotkey(mode)) => {
-                self.settings_focus = 0;
+                self.settings_focus = SettingsRow::Hotkey.index();
+                if matches!(self.settings.hotkey, HotkeyMode::Custom { .. }) {
+                    self.last_custom_hotkey = Some(self.settings.hotkey);
+                }
                 self.settings.hotkey = mode;
                 true
             }
             Some(SettingsHit::HotkeyCustom) => unreachable!(),
             Some(SettingsHit::Theme(mode)) => {
-                self.settings_focus = 1;
+                self.settings_focus = SettingsRow::Theme.index();
                 self.settings.theme = mode;
                 true
             }
             Some(SettingsHit::AutostartToggle) => {
-                self.settings_focus = 2;
+                self.settings_focus = SettingsRow::Autostart.index();
                 self.settings.autostart = !self.settings.autostart;
                 true
             }
             Some(SettingsHit::ConfirmSysCommandsToggle) => {
+                self.settings_focus = SettingsRow::ConfirmSysCommands.index();
                 self.settings.confirm_sys_commands = !self.settings.confirm_sys_commands;
                 true
             }
             Some(SettingsHit::GridCols(delta)) => {
-                self.settings_focus = 3;
+                self.settings_focus = SettingsRow::GridSize.index();
                 self.settings_grid_axis_rows = false;
                 self.settings.grid_cols = (self.grid_cols() as isize + delta as isize).clamp(
                     crate::model::MIN_GRID_COLS as isize,
@@ -694,7 +707,7 @@ impl UiState {
                 true
             }
             Some(SettingsHit::GridRows(delta)) => {
-                self.settings_focus = 3;
+                self.settings_focus = SettingsRow::GridSize.index();
                 self.settings_grid_axis_rows = true;
                 self.settings.grid_rows = (self.grid_rows() as isize + delta as isize).clamp(
                     crate::model::MIN_GRID_ROWS as isize,
@@ -704,19 +717,25 @@ impl UiState {
                 true
             }
             Some(SettingsHit::EverythingAction) => {
+                self.settings_focus = SettingsRow::Everything.index();
                 return UiCommand::EverythingAction;
             }
             Some(SettingsHit::RestartAsAdmin) => {
-                self.settings_focus = 5;
+                self.settings_focus = SettingsRow::Admin.index();
                 return UiCommand::RestartAsAdmin;
             }
             Some(SettingsHit::UpdateAction) => {
-                self.settings_focus = 6;
+                self.settings_focus = SettingsRow::Update.index();
                 return UiCommand::UpdateAction;
             }
             Some(SettingsHit::OpenWebEngines) => {
+                self.settings_focus = SettingsRow::WebEngines.index();
                 self.open_web_engines();
-                return UiCommand::None;
+                return if was_recording {
+                    UiCommand::SetHotkeyRecording(false)
+                } else {
+                    UiCommand::None
+                };
             }
             None => false,
         };
@@ -1371,38 +1390,60 @@ impl UiState {
             return UiCommand::None;
         }
         match key {
-            Key::Up => {
-                self.settings_focus = self.settings_focus.saturating_sub(1);
-                return UiCommand::None;
-            }
-            Key::Down => {
-                self.settings_focus = (self.settings_focus + 1).min(SETTINGS_ROW_COUNT - 1);
-                return UiCommand::None;
-            }
-            Key::Home => {
-                self.settings_focus = 0;
-                return UiCommand::None;
-            }
-            Key::End => {
-                self.settings_focus = SETTINGS_ROW_COUNT - 1;
-                return UiCommand::None;
+            Key::Up | Key::Down | Key::Home | Key::End => {
+                let was_recording = self.hotkey_recording;
+                self.hotkey_recording = false;
+                match key {
+                    Key::Up => {
+                        self.settings_focus = self.settings_focus.saturating_sub(1);
+                    }
+                    Key::Down => {
+                        self.settings_focus = (self.settings_focus + 1).min(SETTINGS_ROW_COUNT - 1);
+                    }
+                    Key::Home => {
+                        self.settings_focus = 0;
+                    }
+                    Key::End => {
+                        self.settings_focus = SETTINGS_ROW_COUNT - 1;
+                    }
+                    _ => unreachable!(),
+                }
+                self.ensure_settings_visible();
+                return if was_recording {
+                    UiCommand::SetHotkeyRecording(false)
+                } else {
+                    UiCommand::None
+                };
             }
             _ => {}
         }
 
         let prev_autostart = self.settings.autostart;
-        let changed = match self.settings_focus {
-            0 => match key {
-                Key::Left | Key::Right | Key::Enter => {
-                    self.settings.hotkey = match self.settings.hotkey {
-                        HotkeyMode::AltSpace => HotkeyMode::DoubleCtrl,
-                        HotkeyMode::DoubleCtrl | HotkeyMode::Custom { .. } => HotkeyMode::AltSpace,
-                    };
+        let changed = match SettingsRow::from_index(self.settings_focus) {
+            Some(SettingsRow::Hotkey) => match key {
+                Key::Enter => {
+                    self.hotkey_recording = !self.hotkey_recording;
+                    return UiCommand::SetHotkeyRecording(self.hotkey_recording);
+                }
+                Key::Left | Key::Right => {
+                    self.hotkey_recording = false;
+                    if matches!(self.settings.hotkey, HotkeyMode::Custom { .. }) {
+                        self.last_custom_hotkey = Some(self.settings.hotkey);
+                    }
+                    self.settings.hotkey =
+                        match (self.settings.hotkey, self.last_custom_hotkey, key) {
+                            (HotkeyMode::AltSpace, Some(custom), Key::Left) => custom,
+                            (HotkeyMode::AltSpace, _, _) => HotkeyMode::DoubleCtrl,
+                            (HotkeyMode::DoubleCtrl, Some(custom), Key::Right) => custom,
+                            (HotkeyMode::DoubleCtrl, _, _) => HotkeyMode::AltSpace,
+                            (HotkeyMode::Custom { .. }, _, Key::Left) => HotkeyMode::DoubleCtrl,
+                            (HotkeyMode::Custom { .. }, _, _) => HotkeyMode::AltSpace,
+                        };
                     true
                 }
                 _ => false,
             },
-            1 => match key {
+            Some(SettingsRow::Theme) => match key {
                 Key::Left => {
                     self.settings.theme = match self.settings.theme {
                         ThemeMode::Light => ThemeMode::System,
@@ -1421,14 +1462,14 @@ impl UiState {
                 }
                 _ => false,
             },
-            2 => match key {
+            Some(SettingsRow::Autostart) => match key {
                 Key::Left | Key::Right | Key::Enter => {
                     self.settings.autostart = !self.settings.autostart;
                     true
                 }
                 _ => false,
             },
-            3 => match key {
+            Some(SettingsRow::GridSize) => match key {
                 Key::Tab | Key::Enter => {
                     self.settings_grid_axis_rows = !self.settings_grid_axis_rows;
                     false
@@ -1465,33 +1506,44 @@ impl UiState {
                 }
                 _ => false,
             },
-            4 => match key {
+            Some(SettingsRow::ConfirmSysCommands) => match key {
                 Key::Left | Key::Right | Key::Enter => {
                     self.settings.confirm_sys_commands = !self.settings.confirm_sys_commands;
                     true
                 }
                 _ => false,
             },
-            6 => {
+            Some(SettingsRow::Everything) => {
+                if key == Key::Enter
+                    && matches!(
+                        self.everything_status,
+                        EverythingStatus::StartFailed { .. } | EverythingStatus::NotInstalled
+                    )
+                {
+                    return UiCommand::EverythingAction;
+                }
+                false
+            }
+            Some(SettingsRow::Admin) => {
                 if key == Key::Enter && !self.is_admin {
                     return UiCommand::RestartAsAdmin;
                 }
                 false
             }
-            7 => {
+            Some(SettingsRow::Update) => {
                 if key == Key::Enter && !self.update_status.is_busy() {
                     return UiCommand::UpdateAction;
                 }
                 false
             }
-            8 => {
+            Some(SettingsRow::WebEngines) => {
                 if key == Key::Enter {
                     self.open_web_engines();
                     return UiCommand::None;
                 }
                 false
             }
-            _ => false,
+            None => false,
         };
 
         if changed {
@@ -1575,6 +1627,9 @@ impl UiState {
         };
         self.hotkey_recording = false;
         let prev_autostart = self.settings.autostart;
+        if matches!(mode, HotkeyMode::Custom { .. }) {
+            self.last_custom_hotkey = Some(mode);
+        }
         self.settings.hotkey = mode;
         UiCommand::UpdateSettings {
             settings: self.settings.clone(),
@@ -2290,18 +2345,115 @@ mod tests {
 
     #[test]
     fn settings_keyboard_navigation_controls_all_rows() {
+        use crate::model::{HOTKEY_MOD_CONTROL, HOTKEY_MOD_SHIFT};
+        use crate::ui_state::layout::settings_row_rect_w;
+
         let mut s = UiState::default();
         s.open_settings();
-        assert_eq!(s.settings_focus, 0);
+        assert_eq!(s.settings_focus, SettingsRow::Hotkey.index());
 
-        // Row 0: Hotkey toggle
+        // Row 0: Hotkey preset toggle when no custom hotkey is set
         let cmd = s.handle_key(Key::Right);
         assert_eq!(s.settings.hotkey, HotkeyMode::DoubleCtrl);
         assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+        let cmd = s.handle_key(Key::Left);
+        assert_eq!(s.settings.hotkey, HotkeyMode::AltSpace);
+        assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
 
-        // Row 1: Theme cycle forward & backward
+        // Row 0: Key::Enter toggles hotkey recording, and navigation keys cancel recording
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        assert!(s.hotkey_recording);
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::SetHotkeyRecording(false)
+        );
+        assert!(!s.hotkey_recording);
+
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        assert!(s.hotkey_recording);
+        assert_eq!(
+            s.handle_key(Key::Down),
+            UiCommand::SetHotkeyRecording(false)
+        );
+        assert!(!s.hotkey_recording);
+        assert_eq!(s.settings_focus, SettingsRow::Theme.index());
+        assert_eq!(s.handle_key(Key::Up), UiCommand::None);
+        assert_eq!(s.settings_focus, SettingsRow::Hotkey.index());
+
+        // Row 0: Capture custom hotkey and verify Left/Right cycles without losing it
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        let custom = HotkeyMode::Custom {
+            modifiers: HOTKEY_MOD_CONTROL | HOTKEY_MOD_SHIFT,
+            vk: b'K' as u32,
+        };
+        let cmd = s.handle_hotkey_capture(HOTKEY_MOD_CONTROL | HOTKEY_MOD_SHIFT, b'K' as u32);
+        assert!(!s.hotkey_recording);
+        assert_eq!(s.settings.hotkey, custom);
+        assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+
+        assert!(matches!(
+            s.handle_key(Key::Right),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings.hotkey, HotkeyMode::AltSpace);
+        assert!(matches!(
+            s.handle_key(Key::Right),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings.hotkey, HotkeyMode::DoubleCtrl);
+        assert!(matches!(
+            s.handle_key(Key::Right),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings.hotkey, custom);
+
+        assert!(matches!(
+            s.handle_key(Key::Left),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings.hotkey, HotkeyMode::DoubleCtrl);
+        assert!(matches!(
+            s.handle_key(Key::Left),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings.hotkey, HotkeyMode::AltSpace);
+        assert!(matches!(
+            s.handle_key(Key::Left),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings.hotkey, custom);
+
+        // Home/End also cancel recording when active
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        assert_eq!(s.handle_key(Key::End), UiCommand::SetHotkeyRecording(false));
+        assert!(!s.hotkey_recording);
+        assert_eq!(s.settings_focus, SettingsRow::WebEngines.index());
+        assert_eq!(s.handle_key(Key::Home), UiCommand::None);
+        assert_eq!(s.settings_focus, SettingsRow::Hotkey.index());
+
+        // Row 1: Theme cycle forward & backward + vertical centering geometry check
+        let win_w = s.window_size().0;
+        let theme_row = settings_row_rect_w(SettingsRow::Theme.index(), win_w);
+        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
+            let btn = settings_theme_btn_rect_w(mode, win_w);
+            assert_eq!(btn.height(), 28);
+            assert_eq!(btn.top - theme_row.top, theme_row.bottom - btn.bottom);
+        }
+
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, 1);
+        assert_eq!(s.settings_focus, SettingsRow::Theme.index());
         let cmd = s.handle_key(Key::Right);
         assert_eq!(s.settings.theme, ThemeMode::Dark);
         assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
@@ -2311,7 +2463,7 @@ mod tests {
 
         // Row 2: Autostart toggle
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, 2);
+        assert_eq!(s.settings_focus, SettingsRow::Autostart.index());
         let cmd = s.handle_key(Key::Enter);
         assert!(s.settings.autostart);
         assert!(matches!(
@@ -2324,7 +2476,7 @@ mod tests {
 
         // Row 3: Grid cols & rows steppers (Enter toggles axis)
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, 3);
+        assert_eq!(s.settings_focus, SettingsRow::GridSize.index());
         let orig_cols = s.grid_cols();
         let orig_rows = s.grid_rows();
         assert!(matches!(
@@ -2342,7 +2494,7 @@ mod tests {
 
         // Row 4: Confirm system commands toggle
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, 4);
+        assert_eq!(s.settings_focus, SettingsRow::ConfirmSysCommands.index());
         let before_confirm = s.settings.confirm_sys_commands;
         let cmd = s.handle_key(Key::Enter);
         assert_ne!(s.settings.confirm_sys_commands, before_confirm);
@@ -2350,14 +2502,25 @@ mod tests {
         s.handle_key(Key::Enter);
         assert_eq!(s.settings.confirm_sys_commands, before_confirm);
 
-        // Row 5: Everything status (informational, no-op)
+        // Row 5: Everything action on NotInstalled / StartFailed, no-op on Starting / Running
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, 5);
+        assert_eq!(s.settings_focus, SettingsRow::Everything.index());
+        s.everything_status = EverythingStatus::NotInstalled;
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::EverythingAction);
+        s.everything_status = EverythingStatus::StartFailed {
+            path: std::path::PathBuf::from(r"C:\Everything.exe"),
+            error: "boom".into(),
+        };
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::EverythingAction);
+        s.everything_status =
+            EverythingStatus::Starting(std::path::PathBuf::from(r"C:\Everything.exe"));
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        s.everything_status = EverythingStatus::Running;
         assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
 
         // Row 6: Admin restart when not elevated, no-op when elevated
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, 6);
+        assert_eq!(s.settings_focus, SettingsRow::Admin.index());
         s.is_admin = false;
         assert_eq!(s.handle_key(Key::Enter), UiCommand::RestartAsAdmin);
         s.is_admin = true;
@@ -2365,10 +2528,89 @@ mod tests {
 
         // Row 7: Update action when idle, no-op when busy
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, 7);
+        assert_eq!(s.settings_focus, SettingsRow::Update.index());
         assert_eq!(s.handle_key(Key::Enter), UiCommand::UpdateAction);
         s.update_status = crate::updater::UpdateStatus::Checking;
         assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+
+        // Mouse click focus synchronization across all 9 rows
+        s.is_admin = false;
+        s.everything_status = EverythingStatus::NotInstalled;
+        s.update_status = crate::updater::UpdateStatus::Idle;
+        let win_w = s.window_size().0;
+
+        let click_center = |st: &mut UiState, r: crate::ui_state::Rect| {
+            st.handle_click(r.left + r.width() / 2, r.top + r.height() / 2)
+        };
+
+        // Row 8: OpenWebEngines
+        let web_btn = settings_web_engines_btn_rect_w(win_w);
+        assert_eq!(click_center(&mut s, web_btn), UiCommand::None);
+        assert_eq!(s.settings_focus, SettingsRow::WebEngines.index());
+        assert_eq!(s.view, ViewMode::WebEngines);
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Settings);
+
+        // Row 0: HotkeyCustom
+        let custom_btn = settings_hotkey_custom_btn_rect_w(win_w);
+        assert_eq!(
+            click_center(&mut s, custom_btn),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        assert_eq!(s.settings_focus, SettingsRow::Hotkey.index());
+        // Click again to stop recording
+        assert_eq!(
+            click_center(&mut s, custom_btn),
+            UiCommand::SetHotkeyRecording(false)
+        );
+
+        // Row 1: Theme
+        let theme_btn = settings_theme_btn_rect_w(ThemeMode::Dark, win_w);
+        assert!(matches!(
+            click_center(&mut s, theme_btn),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings_focus, SettingsRow::Theme.index());
+
+        // Row 2: AutostartToggle
+        let auto_tg = settings_autostart_toggle_rect_w(win_w);
+        assert!(matches!(
+            click_center(&mut s, auto_tg),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings_focus, SettingsRow::Autostart.index());
+
+        // Row 3: GridCols / GridRows
+        let (cols_minus, _, _) = settings_grid_stepper_rects_w(false, win_w);
+        assert!(matches!(
+            click_center(&mut s, cols_minus),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings_focus, SettingsRow::GridSize.index());
+        let win_w = s.window_size().0;
+
+        // Row 4: ConfirmSysCommandsToggle
+        let confirm_tg = settings_confirm_sys_toggle_rect_w(win_w);
+        assert!(matches!(
+            click_center(&mut s, confirm_tg),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings_focus, SettingsRow::ConfirmSysCommands.index());
+
+        // Row 5: EverythingAction
+        let ev_btn = settings_everything_btn_rect_w(win_w);
+        assert_eq!(click_center(&mut s, ev_btn), UiCommand::EverythingAction);
+        assert_eq!(s.settings_focus, SettingsRow::Everything.index());
+
+        // Row 6: RestartAsAdmin
+        let admin_btn = settings_admin_btn_rect_w(win_w);
+        assert_eq!(click_center(&mut s, admin_btn), UiCommand::RestartAsAdmin);
+        assert_eq!(s.settings_focus, SettingsRow::Admin.index());
+
+        // Row 7: UpdateAction
+        let upd_btn = settings_update_btn_rect_w(win_w);
+        assert_eq!(click_center(&mut s, upd_btn), UiCommand::UpdateAction);
+        assert_eq!(s.settings_focus, SettingsRow::Update.index());
 
         // Home/End/Escape
         s.handle_key(Key::Home);
