@@ -10,6 +10,7 @@ use std::os::windows::process::CommandExt;
 
 use sha2::{Digest, Sha256};
 
+use super::feed::{is_allowed_release_url, sanitize_asset_name, system_curl_path};
 use super::state::{cleanup_old_downloads, updates_dir};
 use super::types::UpdateInfo;
 #[cfg(windows)]
@@ -34,13 +35,25 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 /// Downloads `info.installer_url` to `%LOCALAPPDATA%\rs-launcher\updates\`, verifies SHA-256
 /// when present in the manifest, and atomically renames `.part` to the final `.exe`.
 pub fn download_and_verify(info: &UpdateInfo) -> Result<PathBuf, String> {
+    let installer_name =
+        sanitize_asset_name(&info.installer_name).ok_or_else(|| "无效的安装包文件名".to_string())?;
+    if !is_allowed_release_url(&info.installer_url) {
+        return Err("安装包下载地址不在允许的域名白名单内".to_string());
+    }
+    let expected = info
+        .installer_sha256
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| "更新清单缺少有效的 SHA-256 校验值，已取消安装".to_string())?;
+
     let dir = updates_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("创建更新目录失败: {e}"))?;
-    let final_path = dir.join(&info.installer_name);
-    let part_path = dir.join(format!("{}.part", info.installer_name));
+    let final_path = dir.join(&installer_name);
+    let part_path = dir.join(format!("{installer_name}.part"));
 
     let _ = fs::remove_file(&part_path);
-    let mut cmd = Command::new("curl.exe");
+    let mut cmd = Command::new(system_curl_path());
     cmd.args([
         "-fsSL",
         "--proto",
@@ -67,13 +80,6 @@ pub fn download_and_verify(info: &UpdateInfo) -> Result<PathBuf, String> {
         return Err("下载安装包失败".to_string());
     }
 
-    let expected = info
-        .installer_sha256
-        .as_deref()
-        .ok_or_else(|| {
-            let _ = fs::remove_file(&part_path);
-            "更新清单缺少 SHA-256 校验值，已取消安装".to_string()
-        })?;
     let actual = sha256_file(&part_path)?;
     if actual != expected {
         let _ = fs::remove_file(&part_path);
@@ -84,7 +90,7 @@ pub fn download_and_verify(info: &UpdateInfo) -> Result<PathBuf, String> {
         let _ = fs::remove_file(&part_path);
         format!("保存安装包失败: {e}")
     })?;
-    cleanup_old_downloads(&dir, Some(&info.installer_name));
+    cleanup_old_downloads(&dir, Some(&installer_name));
     Ok(final_path)
 }
 
@@ -102,5 +108,30 @@ mod tests {
             digest,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn download_and_verify_rejects_traversal_and_untrusted_url() {
+        let valid_sha = "0".repeat(64);
+        let traversal = UpdateInfo {
+            version: "1.0.0".to_string(),
+            html_url: "https://github.com/ID-VerNe/rs-launcher/releases/tag/v1.0.0".to_string(),
+            installer_name: r"..\evil.exe".to_string(),
+            installer_url: "https://github.com/ID-VerNe/rs-launcher/releases/download/v1.0.0/setup.exe"
+                .to_string(),
+            installer_sha256: Some(valid_sha.clone()),
+            notes: String::new(),
+        };
+        assert!(download_and_verify(&traversal).is_err());
+
+        let bad_url = UpdateInfo {
+            version: "1.0.0".to_string(),
+            html_url: "https://github.com/ID-VerNe/rs-launcher/releases/tag/v1.0.0".to_string(),
+            installer_name: "rs-launcher-setup-1.0.0.exe".to_string(),
+            installer_url: "https://evilgithub.com/setup.exe".to_string(),
+            installer_sha256: Some(valid_sha),
+            notes: String::new(),
+        };
+        assert!(download_and_verify(&bad_url).is_err());
     }
 }

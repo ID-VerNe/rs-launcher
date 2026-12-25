@@ -1,10 +1,16 @@
 param(
     [string]$BundleVersion = "v0.11.0",
     [string]$BundleAsset = "Everything.v1.5.0.1416b_IbEverythingExt_v0.11.0.zip",
+    [string]$ExpectedSha256 = "36ed74988d47f8577d19f329659141630509e05cc3a47be3c95100694289cebf",
     [string]$OutDir = (Join-Path $PSScriptRoot "..\vendor\everything")
 )
 
 $ErrorActionPreference = "Stop"
+
+$expectedHash = $ExpectedSha256.Trim().ToLowerInvariant()
+if ($expectedHash -notmatch '^[0-9a-f]{64}$') {
+    throw "Invalid ExpectedSha256 value: '$ExpectedSha256'. Must be a 64-character hex SHA-256 digest."
+}
 
 $url = "https://github.com/Chaoses-Ib/IbEverythingExt/releases/download/$BundleVersion/$BundleAsset"
 $tmpZip = Join-Path $env:TEMP $BundleAsset
@@ -12,8 +18,9 @@ $tmpZip = Join-Path $env:TEMP $BundleAsset
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 Write-Host "Downloading $url ..."
-if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
-    & curl.exe -fsSL --retry 3 --proto =https --proto-redir =https -o $tmpZip -- $url
+$systemCurl = if ($env:SystemRoot) { Join-Path $env:SystemRoot "System32\curl.exe" } else { "C:\Windows\System32\curl.exe" }
+if (Test-Path $systemCurl) {
+    & $systemCurl -fsSL --retry 3 --proto =https --proto-redir =https -o $tmpZip -- $url
     if ($LASTEXITCODE -ne 0) {
         Invoke-WebRequest -Uri $url -OutFile $tmpZip -UseBasicParsing
     }
@@ -21,8 +28,12 @@ if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
     Invoke-WebRequest -Uri $url -OutFile $tmpZip -UseBasicParsing
 }
 
-$hash = (Get-FileHash -Path $tmpZip -Algorithm SHA256).Hash
+$hash = (Get-FileHash -Path $tmpZip -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host "SHA256: $hash"
+if ($hash -ne $expectedHash) {
+    Remove-Item -Force $tmpZip -ErrorAction SilentlyContinue
+    throw "SHA-256 mismatch for $BundleAsset! Expected: $expectedHash, Actual: $hash"
+}
 
 $extractTmp = Join-Path $env:TEMP "everything_extract_$PID"
 if (Test-Path $extractTmp) { Remove-Item -Recurse -Force $extractTmp }

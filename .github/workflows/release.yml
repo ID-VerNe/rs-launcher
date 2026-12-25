@@ -103,6 +103,9 @@ jobs:
             --dist-dir dist `
             --notes-file 'dist\release-notes.md'
           if ($LASTEXITCODE -ne 0) { throw "update manifest generation failed" }
+          if ($env:UPDATE_SIGNING_KEY -and -not (Test-Path 'dist\SHA256SUMS.sig')) {
+            throw "UPDATE_SIGNING_KEY is set but dist\SHA256SUMS.sig was not generated"
+          }
           Get-Content 'dist\SHA256SUMS'
           Get-Content 'dist\update.json' -TotalCount 16
 
@@ -116,5 +119,5 @@ jobs:
           files: |
             dist/rs-launcher-setup-${{ steps.version.outputs.version }}.exe
             dist/rs-launcher-${{ steps.version.outputs.version }}-portable-x64.zip
-            dist/SHA256SUMS
+            dist/SHA256SUMS*
             dist/update.json
