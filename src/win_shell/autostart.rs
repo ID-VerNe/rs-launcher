@@ -36,6 +36,18 @@ fn open_run_key(access: u32) -> Result<RegKeyGuard, u32> {
     }
 }
 
+fn is_valid_reg_sz(status: u32, data_type: u32, data_len: u32) -> bool {
+    status == ERROR_SUCCESS && data_type == REG_SZ && data_len > 2
+}
+
+fn format_autostart_command(exe_path: &str) -> String {
+    if exe_path.starts_with('"') {
+        exe_path.to_string()
+    } else {
+        format!("\"{exe_path}\"")
+    }
+}
+
 /// Checks whether an autostart entry exists for `app_name` in `HKCU\...\Run`.
 pub fn is_autostart_enabled(app_name: &str) -> bool {
     let Ok(guard) = open_run_key(KEY_READ) else {
@@ -54,7 +66,7 @@ pub fn is_autostart_enabled(app_name: &str) -> bool {
             &mut data_len,
         )
     };
-    status == ERROR_SUCCESS && data_type == REG_SZ && data_len > 2
+    is_valid_reg_sz(status, data_type, data_len)
 }
 
 /// Enables or disables autostart for `app_name` in `HKCU\...\Run`.
@@ -64,11 +76,7 @@ pub fn set_autostart(app_name: &str, exe_path: &str, enable: bool) -> Result<(),
     let name_w = to_wide(app_name);
 
     if enable {
-        let cmd = if exe_path.starts_with('"') {
-            exe_path.to_string()
-        } else {
-            format!("\"{exe_path}\"")
-        };
+        let cmd = format_autostart_command(exe_path);
         let cmd_w = to_wide(&cmd);
         let byte_len = (cmd_w.len() * 2) as u32;
         let status = unsafe {
@@ -94,5 +102,43 @@ pub fn set_autostart(app_name: &str, exe_path: &str, enable: bool) -> Result<(),
         } else {
             Err(format!("无法移除开机自启（错误码 {status}）"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_autostart_command_quotes_unquoted_and_preserves_quoted() {
+        assert_eq!(
+            format_autostart_command(r"C:\Apps\launcher.exe"),
+            r#""C:\Apps\launcher.exe""#
+        );
+        assert_eq!(
+            format_autostart_command(r"C:\Program Files\rs-launcher\launcher.exe"),
+            r#""C:\Program Files\rs-launcher\launcher.exe""#
+        );
+        assert_eq!(
+            format_autostart_command(r#""C:\Program Files\rs-launcher\launcher.exe""#),
+            r#""C:\Program Files\rs-launcher\launcher.exe""#
+        );
+        assert_eq!(
+            format_autostart_command(r#""C:\Program Files\rs-launcher\launcher.exe" --silent"#),
+            r#""C:\Program Files\rs-launcher\launcher.exe" --silent"#
+        );
+    }
+
+    #[test]
+    fn is_valid_reg_sz_checks_status_type_and_length_boundary() {
+        assert!(!is_valid_reg_sz(ERROR_SUCCESS, REG_SZ, 0));
+        assert!(!is_valid_reg_sz(ERROR_SUCCESS, REG_SZ, 1));
+        assert!(!is_valid_reg_sz(ERROR_SUCCESS, REG_SZ, 2));
+        assert!(is_valid_reg_sz(ERROR_SUCCESS, REG_SZ, 3));
+        assert!(is_valid_reg_sz(ERROR_SUCCESS, REG_SZ, 4));
+        assert!(is_valid_reg_sz(ERROR_SUCCESS, REG_SZ, 64));
+
+        assert!(!is_valid_reg_sz(ERROR_FILE_NOT_FOUND, REG_SZ, 64));
+        assert!(!is_valid_reg_sz(ERROR_SUCCESS, REG_SZ + 1, 64));
     }
 }
