@@ -120,6 +120,33 @@ pub fn parse_web_search(input: &str) -> Option<WebSearchHit> {
     None
 }
 
+/// File extensions that must NOT be treated as bare web domain TLDs (e.g. `main.go`, `data.csv`).
+pub const NON_DOMAIN_EXTS: &[&str] = &[
+    // Executables, scripts, and system binaries
+    "exe", "lnk", "bat", "cmd", "ps1", "dll", "sys", "msi", "sh", "bash", "zsh", "wasm", "lib",
+    "obj", "pdb", "jar", "pyc",
+    // Source code
+    "rs", "py", "js", "ts", "tsx", "jsx", "mjs", "cjs", "go", "c", "h", "cpp", "cxx", "hpp",
+    "hxx", "cs", "java", "kt", "kts", "swift", "rb", "php", "lua", "scala", "zig", "nim", "dart",
+    "vue", "html", "htm", "css", "scss", "sass", "less", "sql", "ipynb",
+    // Data, config, and text
+    "txt", "md", "rst", "rtf", "tex", "json", "toml", "yaml", "yml", "xml", "csv", "tsv", "ini",
+    "cfg", "conf", "env", "db", "sqlite", "log", "lock", "bak", "tmp", "url",
+    // Documents and e-books
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "epub",
+    // Archives and disk images
+    "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso",
+    // Images, audio, video, fonts, and keys
+    "png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp", "tiff", "mp3", "mp4", "mkv", "wav",
+    "flac", "ogg", "avi", "mov", "webm", "ttf", "otf", "woff", "woff2", "pem", "crt", "key",
+];
+
+fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &s[prefix.len()..])
+}
+
 /// Heuristic omnibox URL detector ported from `bookmark/frontend/src/utils/url.ts`.
 ///
 /// Matches `http(s)://...`, `localhost`, `127.0.0.1`, IPv4 addresses, `host:port`, and bare
@@ -158,18 +185,11 @@ pub fn is_omnibox_url(input: &str) -> bool {
     {
         return true;
     }
-    // Domain with 2..=6 ASCII-letter TLD (avoid treating plain filenames like `a.rs` or
-    // `foo.exe` as URLs by checking common web TLDs or excluding known file extensions).
+    // Domain with 2..=6 ASCII-letter TLD (avoid treating plain filenames like `a.rs`, `main.go`,
+    // `data.csv`, or `foo.exe` as URLs by excluding known file extensions).
     if octets.len() >= 2 {
         let tld = octets[octets.len() - 1];
-        let is_file_ext = matches!(
-            tld,
-            "exe" | "lnk" | "bat" | "cmd" | "ps1" | "dll" | "sys" | "txt" | "md" | "rs" | "py"
-                | "js" | "ts" | "tsx" | "json" | "toml" | "yaml" | "yml" | "ini" | "db" | "log"
-                | "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "zip" | "rar" | "7z"
-                | "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "mp3" | "mp4" | "mkv" | "wav"
-                | "url" | "html" | "htm" | "css"
-        );
+        let is_file_ext = NON_DOMAIN_EXTS.contains(&tld);
         if !is_file_ext && (2..=6).contains(&tld.len()) && tld.bytes().all(|b| b.is_ascii_alphabetic())
         {
             return true;
@@ -185,8 +205,10 @@ pub fn parse_direct_url(input: &str) -> Option<WebSearchHit> {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    let url = if lower.starts_with("http://") || lower.starts_with("https://") {
-        trimmed.to_string()
+    let url = if let Some(rest) = strip_prefix_ignore_ascii_case(trimmed, "https://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = strip_prefix_ignore_ascii_case(trimmed, "http://") {
+        format!("http://{rest}")
     } else if lower.starts_with("localhost")
         || lower.starts_with("127.0.0.1")
         || lower
@@ -208,11 +230,10 @@ pub fn parse_direct_url(input: &str) -> Option<WebSearchHit> {
 /// Converts a `WebSearchHit` into a top-ranked `SearchResult` row.
 pub fn to_search_result(hit: WebSearchHit) -> SearchResult {
     let name = if hit.label == "打开网址" {
-        // Drop the scheme so the title reads like a human address ("打开网址：github.com").
-        let shown = hit
-            .url
-            .strip_prefix("https://")
-            .or_else(|| hit.url.strip_prefix("http://"))
+        // Drop the scheme (case-insensitively) so the title reads like a human address
+        // ("打开网址：github.com").
+        let shown = strip_prefix_ignore_ascii_case(&hit.url, "https://")
+            .or_else(|| strip_prefix_ignore_ascii_case(&hit.url, "http://"))
             .unwrap_or(&hit.url)
             .trim_end_matches('/');
         format!("打开网址：{shown}")
@@ -353,5 +374,69 @@ mod tests {
         assert!(parse_direct_url("hku").is_none());
         assert!(parse_direct_url("999.999.999.999").is_none());
         assert!(parse_direct_url("256.1.1.1").is_none());
+    }
+
+    #[test]
+    fn non_domain_exts_exclude_common_code_and_data_filenames() {
+        for filename in [
+            "main.go",
+            "data.csv",
+            "hello.c",
+            "header.h",
+            "engine.cpp",
+            "engine.hpp",
+            "deploy.sh",
+            "schema.sql",
+            "script.rb",
+            "index.php",
+            "Main.kt",
+            "App.swift",
+            "init.lua",
+            "settings.ini",
+            "app.cfg",
+            "nginx.conf",
+            "prod.env",
+            "server.log",
+            "build.bat",
+            "setup.ps1",
+        ] {
+            assert!(
+                !is_omnibox_url(filename),
+                "expected `{filename}` to be excluded as a filename"
+            );
+            assert!(
+                parse_direct_url(filename).is_none(),
+                "expected `{filename}` not to parse as a direct URL"
+            );
+        }
+        // Explicit schemes still work even when TLD matches an extension (e.g. `https://bun.sh`).
+        assert_eq!(
+            parse_direct_url("https://bun.sh").unwrap().url,
+            "https://bun.sh"
+        );
+    }
+
+    #[test]
+    fn direct_url_normalizes_scheme_case_insensitively() {
+        let upper_https = parse_direct_url("HTTPS://example.com/Path").unwrap();
+        assert_eq!(upper_https.url, "https://example.com/Path");
+        assert_eq!(
+            to_search_result(upper_https).name,
+            "打开网址：example.com/Path"
+        );
+
+        let mixed_http = parse_direct_url("Http://Example.com/Foo?Bar=1").unwrap();
+        assert_eq!(mixed_http.url, "http://Example.com/Foo?Bar=1");
+        assert_eq!(
+            to_search_result(mixed_http).name,
+            "打开网址：Example.com/Foo?Bar=1"
+        );
+
+        let mixed_https = parse_direct_url("hTtPs://github.com/rust-lang/rust/").unwrap();
+        assert_eq!(mixed_https.url, "https://github.com/rust-lang/rust/");
+        assert_eq!(
+            to_search_result(mixed_https).name,
+            "打开网址：github.com/rust-lang/rust"
+        );
     }
 }

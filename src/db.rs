@@ -60,6 +60,36 @@ pub struct Database {
     conn: Connection,
 }
 
+/// RAII SQLite `BEGIN IMMEDIATE` transaction guard that rolls back automatically on error or drop.
+struct TxGuard<'a> {
+    conn: &'a Connection,
+    committed: bool,
+}
+
+impl<'a> TxGuard<'a> {
+    fn begin(conn: &'a Connection) -> DbResult<Self> {
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        Ok(Self {
+            conn,
+            committed: false,
+        })
+    }
+
+    fn commit(mut self) -> DbResult<()> {
+        self.conn.execute_batch("COMMIT;")?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for TxGuard<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = self.conn.execute_batch("ROLLBACK;");
+        }
+    }
+}
+
 impl Database {
     pub fn open(path: impl AsRef<Path>) -> DbResult<Self> {
         let path = path.as_ref();
@@ -98,6 +128,7 @@ impl Database {
             .query_row("PRAGMA user_version;", [], |row| row.get(0))?;
 
         if version < 1 {
+            let tx = TxGuard::begin(&self.conn)?;
             self.conn.execute_batch(
                 "CREATE TABLE IF NOT EXISTS shortcuts (
                     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -126,9 +157,11 @@ impl Database {
                 CREATE INDEX IF NOT EXISTS idx_search_history_time ON search_history(created_at DESC, id DESC);",
             )?;
             self.conn.pragma_update(None, "user_version", 1)?;
+            tx.commit()?;
         }
 
         if version < 2 {
+            let tx = TxGuard::begin(&self.conn)?;
             let mut has_grid_col = false;
             let mut has_grid_row = false;
             {
@@ -152,6 +185,7 @@ impl Database {
             }
             self.conn
                 .pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
         }
 
         Ok(())
@@ -209,6 +243,7 @@ impl Database {
         icon_path: Option<&str>,
     ) -> DbResult<Shortcut> {
         let (name, target, norm, icon) = validate_shortcut_input(name, target, icon_path)?;
+        let tx = TxGuard::begin(&self.conn)?;
         if self.has_target(&norm)? {
             return Err(DbError::DuplicateTarget(target.to_string()));
         }
@@ -226,6 +261,7 @@ impl Database {
             params![name, target, norm, kind.as_str(), icon, next_order, now],
         )?;
         let id = self.conn.last_insert_rowid();
+        tx.commit()?;
         Ok(Shortcut {
             id,
             name: name.to_string(),
@@ -250,6 +286,7 @@ impl Database {
         icon_path: Option<&str>,
     ) -> DbResult<Shortcut> {
         let (name, target, norm, icon) = validate_shortcut_input(name, target, icon_path)?;
+        let tx = TxGuard::begin(&self.conn)?;
         let conflict: Option<i64> = self
             .conn
             .query_row(
@@ -272,7 +309,9 @@ impl Database {
             return Err(DbError::NotFound(id));
         }
 
-        self.get_shortcut(id)?.ok_or(DbError::NotFound(id))
+        let shortcut = self.get_shortcut(id)?.ok_or(DbError::NotFound(id))?;
+        tx.commit()?;
+        Ok(shortcut)
     }
 
     pub fn delete_shortcut(&self, id: i64) -> DbResult<bool> {
@@ -428,6 +467,7 @@ impl Database {
             return Ok(());
         }
         let now = unix_now();
+        let tx = TxGuard::begin(&self.conn)?;
         // Keep the latest entry unique for the same query (case-insensitive).
         self.conn.execute(
             "DELETE FROM search_history WHERE LOWER(query) = LOWER(?1)",
@@ -446,6 +486,7 @@ impl Database {
              )",
             params![MAX_SEARCH_HISTORY],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -839,5 +880,44 @@ mod tests {
         let updated = db.get_shortcut(list[0].id).unwrap().unwrap();
         assert_eq!(updated.grid_col, Some(2));
         assert_eq!(updated.grid_row, Some(1));
+    }
+
+    #[test]
+    fn record_search_rolls_back_atomically_on_mid_operation_failure() {
+        let db = Database::open_in_memory().unwrap();
+        db.record_search("existing_query").unwrap();
+        db.record_search("other_query").unwrap();
+
+        // Inject a failure on the INSERT step after the leading DELETE has already run.
+        db.conn
+            .execute_batch(
+                "CREATE TRIGGER fail_insert_existing
+                 BEFORE INSERT ON search_history
+                 WHEN LOWER(NEW.query) = 'existing_query'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'injected insert failure');
+                 END;",
+            )
+            .unwrap();
+
+        let err = db.record_search("EXISTING_QUERY");
+        assert!(matches!(err, Err(DbError::Sqlite(_))));
+
+        // Because the transaction rolled back, the previous row must still be intact.
+        assert_eq!(
+            db.recent_searches(10).unwrap(),
+            vec!["other_query".to_string(), "existing_query".to_string()]
+        );
+
+        // Subsequent writes succeed cleanly (no dangling open transaction).
+        db.record_search("fresh_query").unwrap();
+        assert_eq!(
+            db.recent_searches(10).unwrap(),
+            vec![
+                "fresh_query".to_string(),
+                "other_query".to_string(),
+                "existing_query".to_string()
+            ]
+        );
     }
 }
