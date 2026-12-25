@@ -225,11 +225,11 @@ impl App {
         }
         if is_http {
             // Fast-path: embedded real PNG favicons for Google / Baidu / Translate / GitHub.
-            if let Some(bytes) = launcher::favicon::builtin_favicon_bytes(target) {
-                if let Some(hicon) = launcher::favicon::decode_bytes_to_hicon(bytes) {
-                    cache.insert(key, hicon);
-                    return;
-                }
+            if let Some(bytes) = launcher::favicon::builtin_favicon_bytes(target)
+                && let Some(hicon) = launcher::favicon::decode_bytes_to_hicon(bytes)
+            {
+                cache.insert(key, hicon);
+                return;
             }
         }
         let pending_key = (key.clone(), large);
@@ -639,10 +639,10 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                     (!picked.is_empty()).then(|| picked.to_string())
                 })
                 .flatten();
-                if let Some(t) = text {
-                    if !win_shell::copy_text_to_clipboard(hwnd as isize, &t) {
-                        App::with(|app| app.show_toast("复制到剪贴板失败"));
-                    }
+                if let Some(t) = text
+                    && !win_shell::copy_text_to_clipboard(hwnd as isize, &t)
+                {
+                    App::with(|app| app.show_toast("复制到剪贴板失败"));
                 }
                 return;
             }
@@ -683,8 +683,8 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                 return;
             }
             x if x == b'V' as u16 => {
-                if let Some(text) = win_shell::read_text_from_clipboard(hwnd as isize) {
-                    if let Some(cmd) = App::with(|app| {
+                if let Some(text) = win_shell::read_text_from_clipboard(hwnd as isize)
+                    && let Some(cmd) = App::with(|app| {
                         let Some((s, edit, is_search, max_chars)) =
                             active_input_edit_mut(&mut app.ui)
                         else {
@@ -696,12 +696,11 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                         app.ensure_visible_icons();
                         app.invalidate();
                         c
-                    }) {
-                        if cmd != UiCommand::None {
-                            app::commands::handle_command(hwnd, cmd);
-                            sync_window_size(hwnd);
-                        }
-                    }
+                    })
+                    && cmd != UiCommand::None
+                {
+                    app::commands::handle_command(hwnd, cmd);
+                    sync_window_size(hwnd);
                 }
                 return;
             }
@@ -732,11 +731,10 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                     } else {
                         UiCommand::None
                     }
-                }) {
-                    if cmd != UiCommand::None {
-                        app::commands::handle_command(hwnd, cmd);
-                        sync_window_size(hwnd);
-                    }
+                }) && cmd != UiCommand::None
+                {
+                    app::commands::handle_command(hwnd, cmd);
+                    sync_window_size(hwnd);
                 }
                 return;
             }
@@ -794,11 +792,10 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
             } else {
                 UiCommand::None
             }
-        }) {
-            if cmd != UiCommand::None {
-                app::commands::handle_command(hwnd, cmd);
-                sync_window_size(hwnd);
-            }
+        }) && cmd != UiCommand::None
+        {
+            app::commands::handle_command(hwnd, cmd);
+            sync_window_size(hwnd);
         }
         return;
     }
@@ -1285,15 +1282,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (x, y) = app::win_util::unpack_lparam_xy(lparam);
             let start_drag = App::with(|app| {
                 let (lx, ly) = app.to_logical(x, y);
-                if app.ui.view == ViewMode::Grid {
-                    if let Some(GridHit::Shortcut(idx)) = app.ui.hit_test_grid(lx, ly) {
-                        app.ui.grid_sel = idx;
-                        app.drag_grid = Some((idx, lx, ly, false));
-                        app.ui.drag_src = None;
-                        app.ui.drag_drop_cell = None;
-                        app.invalidate();
-                        return true;
-                    }
+                if app.ui.view == ViewMode::Grid
+                    && let Some(GridHit::Shortcut(idx)) = app.ui.hit_test_grid(lx, ly)
+                {
+                    app.ui.grid_sel = idx;
+                    app.drag_grid = Some((idx, lx, ly, false));
+                    app.ui.drag_src = None;
+                    app.ui.drag_drop_cell = None;
+                    app.invalidate();
+                    return true;
                 }
                 false
             })

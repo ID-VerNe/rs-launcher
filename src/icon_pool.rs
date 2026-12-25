@@ -341,10 +341,10 @@ pub fn apply_icon_done(
         pending_icons.remove(&lookup_key);
         if hicon != 0 {
             let cache = if large { icons_large } else { icons_small };
-            if let Some(old) = cache.insert(key, hicon) {
-                if old != 0 {
-                    destroy_hicon(old);
-                }
+            if let Some(old) = cache.insert(key, hicon)
+                && old != 0
+            {
+                destroy_hicon(old);
             }
             return true;
         }

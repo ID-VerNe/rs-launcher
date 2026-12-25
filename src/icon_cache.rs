@@ -164,14 +164,12 @@ pub fn save_hicon(dir: &Path, target: &str, large: bool, hicon: isize) -> bool {
                         // alpha channel is all zero; otherwise rebuilding with a blank mask draws
                         // them as a solid white rectangle.
                         let has_alpha = bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
-                        if has_alpha {
-                            if let Some(blob) = encode_ic32(w, h, &bgra) {
-                                saved = crate::win_shell::format::write_atomic(
-                                    &cache_file(dir, target, large),
-                                    &blob,
-                                )
-                                .is_ok();
-                            }
+                        if has_alpha && let Some(blob) = encode_ic32(w, h, &bgra) {
+                            saved = crate::win_shell::format::write_atomic(
+                                &cache_file(dir, target, large),
+                                &blob,
+                            )
+                            .is_ok();
                         }
                     }
                 }

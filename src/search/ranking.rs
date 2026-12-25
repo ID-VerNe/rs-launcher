@@ -80,10 +80,10 @@ pub fn is_junk_path(path: &str) -> bool {
         if is_single_junk_segment(prev1) {
             return true;
         }
-        if let Some(p2) = prev2 {
-            if is_double_junk_segment(p2, prev1) {
-                return true;
-            }
+        if let Some(p2) = prev2
+            && is_double_junk_segment(p2, prev1)
+        {
+            return true;
         }
         prev2 = Some(prev1);
         prev1 = next;
@@ -395,10 +395,10 @@ fn match_score_parsed(parsed: &ParsedQuery, pre: &PrecomputedName, path: &str) -
 
     let mut path_lower_cache: Option<String> = None;
     let full_query = parsed.full_str();
-    if let Some(full_score) = single_term_score(full_query, pre, path, &mut path_lower_cache) {
-        if parsed.terms.len() == 1 || full_score >= 400 {
-            return Some(full_score);
-        }
+    if let Some(full_score) = single_term_score(full_query, pre, path, &mut path_lower_cache)
+        && (parsed.terms.len() == 1 || full_score >= 400)
+    {
+        return Some(full_score);
     }
 
     if parsed.terms.len() == 1 {

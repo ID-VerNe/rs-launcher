@@ -85,12 +85,10 @@ impl TextEdit {
     pub fn move_left(&mut self, s: &str, extend: bool) {
         let len = char_len(s);
         self.clamp(len);
-        if !extend {
-            if let Some((start, _)) = self.selection_range(len) {
-                self.cursor = start;
-                self.anchor = None;
-                return;
-            }
+        if !extend && let Some((start, _)) = self.selection_range(len) {
+            self.cursor = start;
+            self.anchor = None;
+            return;
         }
         self.begin_or_clear_anchor(extend);
         self.cursor = self.cursor.saturating_sub(1);
@@ -100,12 +98,10 @@ impl TextEdit {
     pub fn move_right(&mut self, s: &str, extend: bool) {
         let len = char_len(s);
         self.clamp(len);
-        if !extend {
-            if let Some((_, end)) = self.selection_range(len) {
-                self.cursor = end;
-                self.anchor = None;
-                return;
-            }
+        if !extend && let Some((_, end)) = self.selection_range(len) {
+            self.cursor = end;
+            self.anchor = None;
+            return;
         }
         self.begin_or_clear_anchor(extend);
         self.cursor = (self.cursor + 1).min(len);

@@ -213,12 +213,12 @@ impl UiState {
         selected_id: Option<i64>,
     ) {
         self.shortcuts = shortcuts;
-        if let Some(id) = selected_id {
-            if let Some(idx) = self.shortcuts.iter().position(|s| s.id == id) {
-                self.grid_sel = idx;
-                self.ensure_grid_visible();
-                return;
-            }
+        if let Some(id) = selected_id
+            && let Some(idx) = self.shortcuts.iter().position(|s| s.id == id)
+        {
+            self.grid_sel = idx;
+            self.ensure_grid_visible();
+            return;
         }
         let total = self.grid_total_items();
         if self.grid_sel >= total {
@@ -291,12 +291,12 @@ impl UiState {
             self.list_scroll = 0;
             return;
         }
-        if let Some(target) = selected_target {
-            if let Some(idx) = self.results.iter().position(|r| r.target == target) {
-                self.list_sel = idx;
-                self.ensure_list_visible();
-                return;
-            }
+        if let Some(target) = selected_target
+            && let Some(idx) = self.results.iter().position(|r| r.target == target)
+        {
+            self.list_sel = idx;
+            self.ensure_list_visible();
+            return;
         }
         self.list_sel = self.list_sel.min(self.results.len() - 1);
         self.ensure_list_visible();
@@ -841,8 +841,10 @@ mod tests {
 
     #[test]
     fn list_scrolling_clamps_properly() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            ..Default::default()
+        };
         s.set_results(
             (0..15)
                 .map(|i| {

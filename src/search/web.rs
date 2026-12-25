@@ -169,10 +169,12 @@ pub fn is_omnibox_url(input: &str) -> bool {
         return false;
     }
     // host:port (e.g. my-server:8080)
-    if let Some((h, port)) = host_port.rsplit_once(':') {
-        if !h.is_empty() && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
-            return true;
-        }
+    if let Some((h, port)) = host_port.rsplit_once(':')
+        && !h.is_empty()
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+    {
+        return true;
     }
     // IPv4 literal
     let octets: Vec<&str> = host_port.split('.').collect();
