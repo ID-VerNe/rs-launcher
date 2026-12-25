@@ -675,5 +675,18 @@ mod tests {
             icon_request_key("C:\\Program Files\\App.exe", true),
             Some((("c:\\program files\\app.exe".to_string(), true), false))
         );
+        assert_eq!(
+            icon_request_key(
+                r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+                true
+            ),
+            Some((
+                (
+                    r"shell:appsfolder\microsoft.windowsterminal_8wekyb3d8bbwe!app".to_string(),
+                    true
+                ),
+                false
+            ))
+        );
     }
 }
