@@ -5,7 +5,7 @@ use crate::model::{HotkeyMode, ResultSource, SearchResult, ShortcutKind, ThemeMo
 use super::layout::{
     BACK_BTN_RECT, PICK_FILE_BTN, PICK_FOLDER_BTN, URL_SUBMIT_BTN, action_row_rect,
     add_portable_btn_h, add_sw_cell_rect, add_tab_rect, gear_btn_rect_for_size,
-    list_quick_btn_rects_w, list_row_rect_w, recent_chip_rect, search_bar_rect,
+    list_quick_btn_rects_w, list_row_rect_w, recent_chip_rect, search_bar_rect_w,
     settings_admin_btn_rect_w, settings_autostart_toggle_rect_w,
     settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_theme_btn_rect_w,
     settings_update_btn_rect_w, url_title_input_w, url_value_input_w,
@@ -162,15 +162,93 @@ impl UiState {
 
     // ── Hover handling ───────────────────────────────────────────────────────────────────────────
 
+    fn hover_target_at(&self, x: i32, y: i32) -> Option<HoverTarget> {
+        let (w, h) = self.window_size();
+        match self.view {
+            ViewMode::Grid => {
+                if gear_btn_rect_for_size(w, h).contains(x, y) {
+                    Some(HoverTarget::Gear)
+                } else if self.update_pending() && self.update_chip_rect().contains(x, y) {
+                    Some(HoverTarget::UpdateChip)
+                } else {
+                    self.hit_test_grid(x, y).map(HoverTarget::Grid)
+                }
+            }
+            ViewMode::SearchList => {
+                if gear_btn_rect_for_size(w, h).contains(x, y) {
+                    return Some(HoverTarget::Gear);
+                }
+                if !self.query.is_empty() && self.search_clear_btn_rect().contains(x, y) {
+                    return Some(HoverTarget::SearchClear);
+                }
+                if self.recent_chips_visible() {
+                    let n = self.visible_recent_count();
+                    for i in 0..n {
+                        if recent_chip_rect(i, n, w).contains(x, y) {
+                            return Some(HoverTarget::RecentChip(i));
+                        }
+                    }
+                }
+                if let Some((idx, btn)) = self.hit_test_list_quick_btn(x, y) {
+                    return Some(HoverTarget::ListQuick(idx, btn));
+                }
+                self.hit_test_list(x, y).map(HoverTarget::ListRow)
+            }
+            ViewMode::ActionPanel => self.hit_test_action(x, y).map(HoverTarget::Action),
+            ViewMode::AddView(tab) => {
+                if BACK_BTN_RECT.contains(x, y) {
+                    return Some(HoverTarget::Back);
+                }
+                if let Some(t) = self.hit_test_add_tab(x, y) {
+                    return Some(HoverTarget::AddTab(t));
+                }
+                match tab {
+                    AddTab::Software => {
+                        if add_portable_btn_h(h).contains(x, y) {
+                            Some(HoverTarget::AddPortable)
+                        } else {
+                            self.hit_test_add_software(x, y).map(HoverTarget::AddSwCell)
+                        }
+                    }
+                    AddTab::Url => URL_SUBMIT_BTN
+                        .contains(x, y)
+                        .then_some(HoverTarget::UrlSubmit),
+                    AddTab::Files => {
+                        if PICK_FILE_BTN.contains(x, y) {
+                            Some(HoverTarget::PickFile)
+                        } else if PICK_FOLDER_BTN.contains(x, y) {
+                            Some(HoverTarget::PickFolder)
+                        } else {
+                            None
+                        }
+                    }
+                }
+            }
+            ViewMode::Settings => {
+                if BACK_BTN_RECT.contains(x, y) {
+                    Some(HoverTarget::Back)
+                } else {
+                    self.hit_test_settings(x, y).map(HoverTarget::Settings)
+                }
+            }
+        }
+    }
+
     /// Updates hover position; in `SearchList`, moving over a row promotes it to `list_sel` so
     /// the blue selection bar and quick action buttons (pin / reveal) follow the pointer.
-    pub fn handle_hover(&mut self, x: i32, y: i32) {
+    /// Returns `true` when the hovered visual control or selection actually changed (and a repaint
+    /// is needed).
+    pub fn handle_hover(&mut self, x: i32, y: i32) -> bool {
+        let prev_target = self.hover_pos.and_then(|(px, py)| self.hover_target_at(px, py));
+        let prev_list_sel = self.list_sel;
         self.hover_pos = Some((x, y));
         if self.view == ViewMode::SearchList {
             if let Some(idx) = self.hit_test_list(x, y) {
                 self.list_sel = idx;
             }
         }
+        let next_target = self.hover_target_at(x, y);
+        prev_target != next_target || prev_list_sel != self.list_sel
     }
 
     // ── Click handling ───────────────────────────────────────────────────────────────────────────
@@ -197,7 +275,7 @@ impl UiState {
         }
         // Clicking the (empty) search bar opens the search view with an empty query, which
         // shows a short trigger cheatsheet plus clickable recent searches.
-        if search_bar_rect().contains(x, y) {
+        if search_bar_rect_w(w).contains(x, y) {
             self.view = ViewMode::SearchList;
             self.hover_pos = None;
             return UiCommand::None;
@@ -750,6 +828,26 @@ impl UiState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoverTarget {
+    Gear,
+    UpdateChip,
+    SearchClear,
+    RecentChip(usize),
+    Grid(GridHit),
+    ListRow(usize),
+    ListQuick(usize, ListQuickBtn),
+    Action(ActionItem),
+    Back,
+    AddTab(AddTab),
+    AddPortable,
+    AddSwCell(usize),
+    UrlSubmit,
+    PickFile,
+    PickFolder,
+    Settings(SettingsHit),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -913,5 +1011,47 @@ mod tests {
             assert_eq!(url_value_input_w(w).right, w - 32);
             assert_eq!(url_title_input_w(w).left, 112);
         }
+    }
+
+    #[test]
+    fn dynamic_search_bar_hit_test_works_on_wide_grids() {
+        use crate::ui_state::layout::{OUTER_PAD, SEARCH_H, SEARCH_Y, WIN_W, search_bar_rect};
+
+        assert_eq!(search_bar_rect_w(WIN_W), search_bar_rect());
+
+        for cols in [8, 10, 12] {
+            let mut s = UiState::default();
+            s.settings.grid_cols = cols;
+            s.view = ViewMode::Grid;
+            let (win_w, _) = s.window_size();
+            assert!(win_w > WIN_W);
+            let bar = search_bar_rect_w(win_w);
+            assert_eq!(bar.left, OUTER_PAD);
+            assert_eq!(bar.right, win_w - OUTER_PAD);
+
+            // Click near the right edge of the widened search bar (past the default 720px width).
+            let right_click_x = bar.right - 20;
+            assert!(right_click_x > WIN_W);
+            let cmd = s.handle_click(right_click_x, SEARCH_Y + SEARCH_H / 2);
+            assert_eq!(cmd, UiCommand::None);
+            assert_eq!(s.view, ViewMode::SearchList);
+        }
+    }
+
+    #[test]
+    fn handle_hover_reports_change_only_when_target_or_selection_changes() {
+        let mut s = UiState::default();
+        s.view = ViewMode::Grid;
+        let (w, h) = s.window_size();
+        let gear = gear_btn_rect_for_size(w, h);
+
+        // Moving inside empty background does not request redraw.
+        assert!(!s.handle_hover(2, 2));
+        assert!(!s.handle_hover(3, 3));
+
+        // Entering the gear button requests redraw, moving within it does not, leaving does.
+        assert!(s.handle_hover(gear.left + 4, gear.top + 4));
+        assert!(!s.handle_hover(gear.left + 8, gear.top + 8));
+        assert!(s.handle_hover(2, 2));
     }
 }

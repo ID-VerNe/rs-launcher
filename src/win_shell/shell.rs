@@ -6,10 +6,14 @@ use std::ptr::null;
 
 use crate::model::{FileMeta, ShortcutKind};
 
-use windows_sys::Win32::Foundation::{FILETIME, HWND, MAX_PATH, SYSTEMTIME};
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::SYSTEMTIME;
+use windows_sys::Win32::Foundation::{FILETIME, HWND, MAX_PATH};
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FileTimeToLocalFileTime, GetFileAttributesExW,
-    GetFileExInfoStandard, WIN32_FILE_ATTRIBUTE_DATA,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, GetFileAttributesExW, GetFileExInfoStandard,
+    WIN32_FILE_ATTRIBUTE_DATA,
 };
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -18,16 +22,17 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::Shell::{
-    BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, SEE_MASK_INVOKEIDLIST,
-    SHBrowseForFolderW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON,
-    SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetPathFromIDListW, SHELLEXECUTEINFOW,
-    ShellExecuteExW, ShellExecuteW,
+    BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, ILCreateFromPathW, ILFree,
+    OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO, SEE_MASK_INVOKEIDLIST, SHBrowseForFolderW,
+    SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES,
+    SHGetFileInfoW, SHGetPathFromIDListW, SHOpenFolderAndSelectItems, SHOpenWithDialog,
+    SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON, SW_SHOWNORMAL};
 
-use super::format::{
-    display_name_from_path, file_type_label, format_size, format_systemtime, from_wide, to_wide,
-};
+#[cfg(windows)]
+use super::format::format_systemtime;
+use super::format::{display_name_from_path, file_type_label, format_size, from_wide, to_wide};
 
 // ============================================================================
 // Shell actions (8-item action panel + shared helper)
@@ -68,10 +73,19 @@ pub fn open_target(target: &str) -> bool {
     shell_execute(0, "open", target, None, None, SW_SHOWNORMAL) > 32
 }
 
-/// Opens the Windows "Open with" dialog for the target file.
+/// Opens the Windows "Open with" dialog for the target file using `SHOpenWithDialog`
+/// (avoiding `rundll32.exe` command-line interpolation).
 pub fn open_with(target: &str) {
-    let params = format!(r#"shell32.dll,OpenAs_RunDLL "{target}""#);
-    shell_execute(0, "open", "rundll32.exe", Some(&params), None, SW_SHOWNORMAL);
+    let _com = ComGuard::init_sta();
+    let target_w = to_wide(target);
+    let info = OPENASINFO {
+        pcszFile: target_w.as_ptr(),
+        pcszClass: null(),
+        oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC,
+    };
+    unsafe {
+        SHOpenWithDialog(std::ptr::null_mut(), &info);
+    }
 }
 
 /// Launches the target with elevated privileges via UAC prompt.
@@ -79,38 +93,28 @@ pub fn run_as_admin(target: &str) {
     shell_execute(0, "runas", target, None, None, SW_SHOWNORMAL);
 }
 
-/// Reveals the target in File Explorer (`/select` for files, direct open for directories).
+/// Reveals the target in File Explorer (`SHOpenFolderAndSelectItems` for files, direct folder
+/// open for directories) without raw command-line string interpolation.
 /// Returns `true` when the target or its parent directory exists and Explorer launches successfully.
 pub fn reveal_in_explorer(target: &str) -> bool {
     let p = Path::new(target);
     if p.is_dir() {
-        shell_execute(
-            0,
-            "open",
-            "explorer.exe",
-            Some(&format!(r#""{target}""#)),
-            None,
-            SW_SHOWNORMAL,
-        ) > 32
+        shell_execute(0, "open", target, None, None, SW_SHOWNORMAL) > 32
     } else if p.exists() {
-        shell_execute(
-            0,
-            "open",
-            "explorer.exe",
-            Some(&format!(r#"/select,"{target}""#)),
-            None,
-            SW_SHOWNORMAL,
-        ) > 32
+        let _com = ComGuard::init_sta();
+        let target_w = to_wide(target);
+        unsafe {
+            let pidl = ILCreateFromPathW(target_w.as_ptr());
+            if pidl.is_null() {
+                return false;
+            }
+            let hr = SHOpenFolderAndSelectItems(pidl, 0, null(), 0);
+            ILFree(pidl);
+            hr >= 0
+        }
     } else if let Some(parent) = p.parent().and_then(|d| d.to_str()) {
         if !parent.is_empty() && Path::new(parent).exists() {
-            return shell_execute(
-                0,
-                "open",
-                "explorer.exe",
-                Some(&format!(r#""{parent}""#)),
-                None,
-                SW_SHOWNORMAL,
-            ) > 32;
+            return shell_execute(0, "open", parent, None, None, SW_SHOWNORMAL) > 32;
         }
         false
     } else {
@@ -139,6 +143,7 @@ pub fn show_properties(hwnd: isize, target: &str) {
 // File metadata preview
 // ============================================================================
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn FileTimeToSystemTime(
@@ -148,6 +153,7 @@ unsafe extern "system" {
 }
 
 fn filetime_to_string(ft: FILETIME) -> String {
+    #[cfg(windows)]
     unsafe {
         let mut local_ft = FILETIME {
             dwLowDateTime: 0,
@@ -160,6 +166,8 @@ fn filetime_to_string(ft: FILETIME) -> String {
             return format_systemtime(st);
         }
     }
+    #[cfg(not(windows))]
+    let _ = ft;
     String::new()
 }
 

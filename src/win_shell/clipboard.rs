@@ -29,6 +29,16 @@ impl Drop for ClipboardGuard {
     }
 }
 
+struct GlobalLockGuard(*mut c_void);
+
+impl Drop for GlobalLockGuard {
+    fn drop(&mut self) {
+        unsafe {
+            GlobalUnlock(self.0);
+        }
+    }
+}
+
 fn alloc_global_bytes(bytes: &[u8]) -> Option<*mut c_void> {
     if bytes.is_empty() {
         return None;
@@ -104,12 +114,15 @@ pub fn read_text_from_clipboard(hwnd: isize) -> Option<String> {
         }
         let bytes_len = GlobalSize(hmem);
         let ptr = GlobalLock(hmem) as *const u16;
-        if ptr.is_null() || bytes_len < 2 {
+        if ptr.is_null() {
+            return None;
+        }
+        let _lock_guard = GlobalLockGuard(hmem);
+        if bytes_len < 2 {
             return None;
         }
         let units = std::slice::from_raw_parts(ptr, bytes_len / 2);
         let text = super::format::from_wide(units);
-        GlobalUnlock(hmem);
         if text.is_empty() { None } else { Some(text) }
     }
 }

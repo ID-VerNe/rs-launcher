@@ -167,8 +167,14 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
             shortcut_id,
         } => {
             if let Some(val) = target.strip_prefix("calc:") {
-                win_shell::copy_text_to_clipboard(hwnd as isize, val);
-                App::with(|app| app.show_toast("已复制计算结果"));
+                let ok = win_shell::copy_text_to_clipboard(hwnd as isize, val);
+                App::with(|app| {
+                    app.show_toast(if ok {
+                        "已复制计算结果"
+                    } else {
+                        "复制计算结果失败"
+                    });
+                });
                 return;
             }
             if let Some(raw_cmd) = target.strip_prefix("cmd:") {
@@ -269,24 +275,58 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
         UiCommand::OpenFilePicker => pick_and_add_file(hwnd, false),
         UiCommand::OpenFolderPicker => pick_and_add_folder(hwnd),
         UiCommand::UpdateSettings {
-            settings: new_settings,
+            settings: mut new_settings,
             prev_autostart,
         } => {
+            let mut saved_ok = false;
             App::with(|app| {
+                let prev_persisted = app.db.load_settings().ok();
+                let mut autostart_updated = false;
                 if new_settings.autostart != prev_autostart {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let _ = win_shell::set_autostart(
-                            APP_NAME,
-                            &exe.to_string_lossy(),
-                            new_settings.autostart,
-                        );
+                    let autostart_res = std::env::current_exe()
+                        .map_err(|e| e.to_string())
+                        .and_then(|exe| {
+                            win_shell::set_autostart(
+                                APP_NAME,
+                                &exe.to_string_lossy(),
+                                new_settings.autostart,
+                            )
+                        });
+                    if autostart_res.is_err() {
+                        new_settings.autostart = prev_autostart;
+                        app.ui.settings = new_settings;
+                        app.show_toast("设置开机自启动失败");
+                        return;
                     }
+                    autostart_updated = true;
                 }
-                let _ = app.db.save_settings(&new_settings);
+                if app.db.save_settings(&new_settings).is_err() {
+                    if autostart_updated {
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = win_shell::set_autostart(
+                                APP_NAME,
+                                &exe.to_string_lossy(),
+                                prev_autostart,
+                            );
+                        }
+                    }
+                    if let Some(mut rolled_back) = prev_persisted {
+                        rolled_back.autostart = prev_autostart;
+                        app.ui.settings = rolled_back;
+                    } else {
+                        new_settings.autostart = prev_autostart;
+                        app.ui.settings = new_settings;
+                    }
+                    app.show_toast("保存设置失败");
+                    return;
+                }
                 app.ui.settings = new_settings;
                 app.invalidate();
+                saved_ok = true;
             });
-            apply_hotkey_setting(hwnd);
+            if saved_ok {
+                apply_hotkey_setting(hwnd);
+            }
         }
         UiCommand::ScanInstalledApps => spawn_apps_scan(hwnd),
     }
@@ -298,8 +338,10 @@ unsafe fn execute_action(hwnd: HWND, action: ActionItem, target: String) {
             spawn_open_target(hwnd, target, None, false);
         }
         ActionItem::OpenWith => {
-            win_shell::open_with(&target);
             hide_window(hwnd);
+            std::thread::spawn(move || {
+                win_shell::open_with(&target);
+            });
         }
         ActionItem::RunAsAdmin => {
             win_shell::run_as_admin(&target);
@@ -309,16 +351,26 @@ unsafe fn execute_action(hwnd: HWND, action: ActionItem, target: String) {
             spawn_reveal_target(hwnd, target);
         }
         ActionItem::CopyPath => {
-            win_shell::copy_text_to_clipboard(hwnd as isize, &target);
-            App::with(|app| app.show_toast("已复制文件路径"));
+            let ok = win_shell::copy_text_to_clipboard(hwnd as isize, &target);
+            App::with(|app| {
+                app.show_toast(if ok {
+                    "已复制文件路径"
+                } else {
+                    "复制文件路径失败"
+                });
+            });
         }
         ActionItem::Copy => {
-            win_shell::copy_files_to_clipboard(hwnd as isize, &[target], false);
-            App::with(|app| app.show_toast("已复制文件"));
+            let ok = win_shell::copy_files_to_clipboard(hwnd as isize, &[target], false);
+            App::with(|app| {
+                app.show_toast(if ok { "已复制文件" } else { "复制文件失败" });
+            });
         }
         ActionItem::Cut => {
-            win_shell::copy_files_to_clipboard(hwnd as isize, &[target], true);
-            App::with(|app| app.show_toast("已剪切文件"));
+            let ok = win_shell::copy_files_to_clipboard(hwnd as isize, &[target], true);
+            App::with(|app| {
+                app.show_toast(if ok { "已剪切文件" } else { "剪切文件失败" });
+            });
         }
         ActionItem::Properties => {
             win_shell::show_properties(hwnd as isize, &target);

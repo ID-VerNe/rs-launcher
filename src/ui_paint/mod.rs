@@ -21,7 +21,7 @@ use crate::theme::Palette;
 use crate::ui_state::{Rect, UiState, ViewMode};
 
 pub use primitives::{
-    F_COUNT, F_ICON, F_ICON_LARGE, F_INPUT, F_NAME, F_SMALL, F_SUB, F_TITLE, create_fonts,
+    F_COUNT, F_ICON, F_ICON_LARGE, F_INPUT, F_NAME, F_SMALL, F_SUB, F_TITLE, Fonts, create_fonts,
     destroy_fonts,
 };
 
@@ -29,7 +29,7 @@ pub struct PaintCtx<'a> {
     pub state: &'a UiState,
     pub pal: &'a Palette,
     pub scale: f32,
-    pub fonts: &'a [isize; F_COUNT],
+    pub fonts: &'a Fonts,
     pub icons_large: &'a HashMap<String, isize>,
     pub icons_small: &'a HashMap<String, isize>,
 }
@@ -106,8 +106,11 @@ unsafe fn draw_scene(dc: HDC, w: i32, h: i32, ctx: &PaintCtx<'_>) {
     primitives::fill_rect_gdi(dc, 0, 0, w, h, ctx.pal.bg);
 
     let mut g: *mut GpGraphics = null_mut();
-    GdipCreateFromHDC(dc, &mut g);
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        return;
+    }
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    let _fonts_guard = primitives::ActiveFontsGuard::enter(ctx.fonts);
 
     match ctx.state.view {
         ViewMode::Grid => views::grid::draw(dc, g, ctx),
