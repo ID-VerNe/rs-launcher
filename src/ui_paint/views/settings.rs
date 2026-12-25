@@ -7,11 +7,12 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 
+use crate::everything_mgr::EverythingStatus;
 use crate::model::{HotkeyMode, ThemeMode};
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
-    F_NAME, F_SMALL, F_TITLE, draw_back_button, draw_button, draw_footer, draw_glyph_button,
-    draw_text, fill_circle, fill_round, stroke_round,
+    F_NAME, F_SMALL, F_TITLE, draw_back_button, draw_button, draw_button_ex, draw_footer,
+    draw_glyph_button, draw_text, fill_circle, fill_round, stroke_round,
 };
 use crate::ui_state::{self, RADIUS_ITEM, RADIUS_PANEL, Rect};
 
@@ -110,28 +111,32 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     draw_stepper(false, "列", ctx.state.grid_cols(), crate::model::MIN_GRID_COLS, crate::model::MAX_GRID_COLS);
     draw_stepper(true, "行", ctx.state.grid_rows(), crate::model::MIN_GRID_ROWS, crate::model::MAX_GRID_ROWS);
 
-    let ev_sub = if ctx.state.everything_running {
-        "已就绪，支持全盘文件搜索"
+    let ev_sub = ui_state::everything_settings_subtitle(&ctx.state.everything_status);
+    let ev_sub_color =
+        if matches!(ctx.state.everything_status, EverythingStatus::StartFailed { .. }) {
+            ctx.pal.danger
+        } else {
+            ctx.pal.dim
+        };
+    if let Some(btn_label) = ui_state::everything_settings_button_label(&ctx.state.everything_status)
+    {
+        let btn_r = ui_state::settings_everything_btn_rect_w(win_w);
+        row_card(4, "Everything 搜索加速", ev_sub, btn_r.left - 12, ev_sub_color);
+        let enabled = !matches!(ctx.state.everything_status, EverythingStatus::Starting(_));
+        draw_button_ex(dc, g, ctx, btn_r, btn_label, enabled, false, enabled);
     } else {
-        "未运行，仅搜索快捷方式与已安装应用"
-    };
-    let badge_r = ui_state::settings_status_badge_rect_w(4, win_w);
-    row_card(4, "Everything 搜索加速", ev_sub, badge_r.left - 12, ctx.pal.dim);
-    fill_round(
-        g,
-        ctx,
-        badge_r,
-        RADIUS_ITEM,
-        if ctx.state.everything_running { ctx.pal.success } else { ctx.pal.warning },
-    );
-    draw_text(
-        dc,
-        ctx.fonts[F_SMALL],
-        ctx.pal.accent_text,
-        ctx.rect(badge_r),
-        if ctx.state.everything_running { "已连接" } else { "未运行" },
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-    );
+        let badge_r = ui_state::settings_status_badge_rect_w(4, win_w);
+        row_card(4, "Everything 搜索加速", ev_sub, badge_r.left - 12, ev_sub_color);
+        fill_round(g, ctx, badge_r, RADIUS_ITEM, ctx.pal.success);
+        draw_text(
+            dc,
+            ctx.fonts[F_SMALL],
+            ctx.pal.accent_text,
+            ctx.rect(badge_r),
+            "已连接",
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+    }
 
     let admin_sub = if ctx.state.is_admin {
         "当前已提权，支持全软件热键与置顶显示"
@@ -173,7 +178,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         ctx.state.update_status,
         crate::updater::UpdateStatus::Available(_) | crate::updater::UpdateStatus::Ready { .. }
     );
-    draw_button(
+    draw_button_ex(
         dc,
         g,
         ctx,
@@ -181,6 +186,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         ctx.state.update_status.button_label(),
         is_primary,
         false,
+        !ctx.state.update_status.is_busy(),
     );
 
     draw_footer(dc, g, ctx, "Esc 返回", false);

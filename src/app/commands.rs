@@ -11,14 +11,14 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use launcher::db::Database;
-use launcher::everything_mgr;
+use launcher::everything_mgr::{self, EverythingStatus};
 use launcher::model::{AppSettings, SearchResult, Shortcut, ShortcutKind};
 use launcher::search;
 use launcher::ui_state::{ActionItem, UiCommand, UiState};
 use launcher::updater::{self, UpdateInfo, UpdateStatus};
 use launcher::win_shell;
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
+use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 use super::hotkey::apply_hotkey_setting;
 use super::win_util::post_boxed;
@@ -61,6 +61,7 @@ impl SearchSlot {
 
 const INSTALLER_SILENT_ARGS: &str =
     "/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /SP- /AUTORELAUNCH";
+const EVERYTHING_DOWNLOAD_URL: &str = "https://www.voidtools.com/downloads/";
 
 #[derive(Debug, PartialEq, Eq)]
 enum LaunchOutcome {
@@ -231,6 +232,54 @@ where
         |s| db.save_settings(s).map_err(|e| e.to_string()),
         set_autostart,
     )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EverythingActionOutcome {
+    NoOp,
+    RetryBootstrap,
+    OpenedUrl,
+    ShowToast(&'static str),
+}
+
+fn plan_everything_action(
+    status: &EverythingStatus,
+    open_url: impl FnOnce(&str) -> bool,
+) -> EverythingActionOutcome {
+    match status {
+        EverythingStatus::Running | EverythingStatus::Starting(_) => EverythingActionOutcome::NoOp,
+        EverythingStatus::StartFailed { .. } => EverythingActionOutcome::RetryBootstrap,
+        EverythingStatus::NotInstalled => {
+            if open_url(EVERYTHING_DOWNLOAD_URL) {
+                EverythingActionOutcome::OpenedUrl
+            } else {
+                EverythingActionOutcome::ShowToast("无法打开 Everything 下载页面")
+            }
+        }
+    }
+}
+
+fn resolve_everything_bootstrap(
+    initial: EverythingStatus,
+    mut is_running: impl FnMut() -> bool,
+    mut sleep_step: impl FnMut(),
+) -> EverythingStatus {
+    match initial {
+        EverythingStatus::Running => EverythingStatus::Running,
+        EverythingStatus::Starting(path) => {
+            for _ in 0..20 {
+                if is_running() {
+                    return EverythingStatus::Running;
+                }
+                sleep_step();
+            }
+            EverythingStatus::StartFailed {
+                path,
+                error: "启动超时，未检测到 Everything 响应".to_string(),
+            }
+        }
+        other @ (EverythingStatus::StartFailed { .. } | EverythingStatus::NotInstalled) => other,
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -444,6 +493,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                 app.show_toast(msg);
             });
         }
+        UiCommand::EverythingAction => handle_everything_action(hwnd),
         UiCommand::RestartAsAdmin => {
             if let Ok(exe) = std::env::current_exe() {
                 let res = win_shell::shell_execute(
@@ -623,24 +673,33 @@ pub unsafe fn spawn_search(hwnd: HWND) {
 pub unsafe fn spawn_everything_bootstrap(hwnd: HWND) {
     let hw = hwnd as isize;
     std::thread::spawn(move || {
-        let status = everything_mgr::ensure_running();
-        let running = match status {
-            everything_mgr::EverythingStatus::Running => true,
-            everything_mgr::EverythingStatus::Starting(_) => {
-                let mut ok = false;
-                for _ in 0..20 {
-                    if search::is_everything_running() {
-                        ok = true;
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-                ok
-            }
-            _ => false,
-        };
-        PostMessageW(hw as HWND, WM_EV_STATUS, usize::from(running), 0);
+        let final_status = resolve_everything_bootstrap(
+            everything_mgr::ensure_running(),
+            search::is_everything_running,
+            || std::thread::sleep(Duration::from_millis(200)),
+        );
+        unsafe {
+            post_boxed(hw as HWND, WM_EV_STATUS, final_status);
+        }
     });
+}
+
+pub unsafe fn handle_everything_action(hwnd: HWND) {
+    let status = App::with(|app| app.ui.everything_status.clone())
+        .unwrap_or(EverythingStatus::NotInstalled);
+    match plan_everything_action(&status, win_shell::open_target) {
+        EverythingActionOutcome::NoOp | EverythingActionOutcome::OpenedUrl => {}
+        EverythingActionOutcome::RetryBootstrap => {
+            App::with(|app| {
+                app.ui.everything_status = EverythingStatus::Starting(std::path::PathBuf::new());
+                app.invalidate();
+            });
+            spawn_everything_bootstrap(hwnd);
+        }
+        EverythingActionOutcome::ShowToast(msg) => {
+            App::with(|app| app.show_toast(msg));
+        }
+    }
 }
 
 pub unsafe fn handle_update_action(hwnd: HWND) {
@@ -1052,5 +1111,93 @@ mod tests {
         let taken = slot.take_if_current(5).expect("matching seq should be taken");
         assert_eq!(taken.query, "note");
         assert!(slot.pending.is_none());
+    }
+
+    #[test]
+    fn resolve_everything_bootstrap_preserves_variants_and_handles_timeout() {
+        let exe = PathBuf::from(r"C:\Everything\Everything.exe");
+
+        assert_eq!(
+            resolve_everything_bootstrap(EverythingStatus::Running, || unreachable!(), || {}),
+            EverythingStatus::Running
+        );
+        assert_eq!(
+            resolve_everything_bootstrap(EverythingStatus::NotInstalled, || unreachable!(), || {}),
+            EverythingStatus::NotInstalled
+        );
+        let failed = EverythingStatus::StartFailed {
+            path: exe.clone(),
+            error: "UAC declined".into(),
+        };
+        assert_eq!(
+            resolve_everything_bootstrap(failed.clone(), || unreachable!(), || {}),
+            failed
+        );
+
+        // Starting polls until running succeeds.
+        let mut checks = 0;
+        let started = resolve_everything_bootstrap(
+            EverythingStatus::Starting(exe.clone()),
+            || {
+                checks += 1;
+                checks >= 3
+            },
+            || {},
+        );
+        assert_eq!(started, EverythingStatus::Running);
+        assert_eq!(checks, 3);
+
+        // Starting falls back to StartFailed after 20 failed polls.
+        let mut sleeps = 0;
+        let timed_out = resolve_everything_bootstrap(
+            EverythingStatus::Starting(exe.clone()),
+            || false,
+            || sleeps += 1,
+        );
+        assert_eq!(sleeps, 20);
+        assert!(matches!(
+            timed_out,
+            EverythingStatus::StartFailed { ref path, ref error }
+                if path == &exe && !error.is_empty()
+        ));
+    }
+
+    #[test]
+    fn plan_everything_action_covers_all_statuses_and_url_failure() {
+        let exe = PathBuf::from(r"C:\Everything.exe");
+
+        assert_eq!(
+            plan_everything_action(&EverythingStatus::Running, |_| unreachable!()),
+            EverythingActionOutcome::NoOp
+        );
+        assert_eq!(
+            plan_everything_action(&EverythingStatus::Starting(exe.clone()), |_| unreachable!()),
+            EverythingActionOutcome::NoOp
+        );
+        assert_eq!(
+            plan_everything_action(
+                &EverythingStatus::StartFailed {
+                    path: exe,
+                    error: "err".into(),
+                },
+                |_| unreachable!()
+            ),
+            EverythingActionOutcome::RetryBootstrap
+        );
+
+        let mut seen_url = String::new();
+        assert_eq!(
+            plan_everything_action(&EverythingStatus::NotInstalled, |url| {
+                seen_url = url.to_string();
+                true
+            }),
+            EverythingActionOutcome::OpenedUrl
+        );
+        assert_eq!(seen_url, EVERYTHING_DOWNLOAD_URL);
+
+        assert_eq!(
+            plan_everything_action(&EverythingStatus::NotInstalled, |_| false),
+            EverythingActionOutcome::ShowToast("无法打开 Everything 下载页面")
+        );
     }
 }
