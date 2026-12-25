@@ -388,11 +388,17 @@ mod tests {
 
     #[test]
     fn parse_manifest_extracts_all_fields() {
-        let info = parse_manifest(SAMPLE).unwrap();
+        let info = parse_manifest_with_key(SAMPLE, None).unwrap();
         assert_eq!(info.version, "2026.1224.102500");
         assert_eq!(info.installer_name, "rs-launcher-setup-2026.1224.102500.exe");
         assert!(info.installer_sha256.is_some());
         assert!(info.notes.contains("updater"));
+    }
+
+    #[test]
+    fn parse_manifest_rejects_unsigned_by_default() {
+        assert!(RELEASE_SIGNING_PUBLIC_KEY.is_some());
+        assert!(parse_manifest(SAMPLE).is_none());
     }
 
     #[test]
@@ -412,13 +418,13 @@ mod tests {
             r#""sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","#,
             "",
         );
-        assert!(parse_manifest(&missing).is_none());
+        assert!(parse_manifest_with_key(&missing, None).is_none());
 
         let short = SAMPLE.replace(
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             "deadbeef",
         );
-        assert!(parse_manifest(&short).is_none());
+        assert!(parse_manifest_with_key(&short, None).is_none());
     }
 
     #[test]
@@ -464,13 +470,13 @@ mod tests {
             "https://github.com/ID-VerNe/rs-launcher/releases/download/",
             "https://evilgithub.com/ID-VerNe/rs-launcher/releases/download/",
         );
-        assert!(parse_manifest(&bad_installer).is_none());
+        assert!(parse_manifest_with_key(&bad_installer, None).is_none());
 
         let bad_html = SAMPLE.replace(
             "https://github.com/ID-VerNe/rs-launcher/releases/tag/",
             "https://evil.example.com/releases/tag/",
         );
-        assert!(parse_manifest(&bad_html).is_none());
+        assert!(parse_manifest_with_key(&bad_html, None).is_none());
     }
 
     #[test]
@@ -539,5 +545,8 @@ mod tests {
         // Corrupting signature fails verification.
         let bad_sig = signed_manifest.replace("BpT/M/vCTKFe", "ApT/M/vCTKFe");
         assert!(parse_manifest_with_key(&bad_sig, Some(&pk)).is_none());
+
+        // Manifest signed with a non-matching key is rejected by default parse_manifest.
+        assert!(parse_manifest(signed_manifest).is_none());
     }
 }

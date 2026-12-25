@@ -6,16 +6,19 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-master
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     runs-on: windows-latest
     timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -81,12 +84,15 @@ jobs:
           & $iscc 'installer\rs-launcher.iss' "/DAppVersion=${{ steps.version.outputs.version }}"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
-      - name: Generate release notes, SHA256SUMS, and update.json
+      - name: Generate signed update manifest
         shell: pwsh
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if (-not $env:UPDATE_SIGNING_KEY) {
+            throw 'Repository secret UPDATE_SIGNING_KEY is required to sign update manifests.'
+          }
           $version = '${{ steps.version.outputs.version }}'
           $prevTag = git describe --tags --abbrev=0 2>$null
           $range = if ($prevTag) { "$prevTag..HEAD" } else { 'HEAD' }
@@ -94,30 +100,66 @@ jobs:
           if (-not $lines) { $lines = '- Initial release' }
           $notes = "## Changes`n`n$lines`n"
           Set-Content -Path 'dist\release-notes.md' -Value $notes -Encoding utf8
-          if ($env:UPDATE_SIGNING_KEY) {
-            python -m pip install --quiet cryptography
-          }
+          python -m pip install --quiet cryptography
           python scripts/generate_update_manifest.py `
             --version "$version" `
             --tag '${{ steps.version.outputs.tag }}' `
             --dist-dir dist `
             --notes-file 'dist\release-notes.md'
-          if ($LASTEXITCODE -ne 0) { throw "update manifest generation failed" }
-          if ($env:UPDATE_SIGNING_KEY -and -not (Test-Path 'dist\SHA256SUMS.sig')) {
-            throw "UPDATE_SIGNING_KEY is set but dist\SHA256SUMS.sig was not generated"
+          if ($LASTEXITCODE -ne 0) { throw "update manifest generation failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path 'dist\SHA256SUMS.sig')) {
+            throw 'dist\SHA256SUMS.sig was not generated'
           }
           Get-Content 'dist\SHA256SUMS'
           Get-Content 'dist\update.json' -TotalCount 16
 
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: rs-launcher-release-assets
+          path: |
+            dist/rs-launcher-setup-${{ steps.version.outputs.version }}.exe
+            dist/rs-launcher-${{ steps.version.outputs.version }}-portable-x64.zip
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sig
+            dist/update.json
+            dist/release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: rs-launcher-release-assets
+          path: dist
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/rs-launcher-setup-${{ needs.build.outputs.version }}.exe
+            dist/rs-launcher-${{ needs.build.outputs.version }}-portable-x64.zip
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: rs-launcher ${{ steps.version.outputs.tag }}
+          tag_name: ${{ needs.build.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: rs-launcher ${{ needs.build.outputs.tag }}
           body_path: dist/release-notes.md
           fail_on_unmatched_files: true
           files: |
-            dist/rs-launcher-setup-${{ steps.version.outputs.version }}.exe
-            dist/rs-launcher-${{ steps.version.outputs.version }}-portable-x64.zip
-            dist/SHA256SUMS*
+            dist/rs-launcher-setup-${{ needs.build.outputs.version }}.exe
+            dist/rs-launcher-${{ needs.build.outputs.version }}-portable-x64.zip
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sig
             dist/update.json

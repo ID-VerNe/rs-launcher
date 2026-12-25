@@ -1,8 +1,9 @@
-"""Generate SHA256SUMS, optional Ed25519 signature, and update.json for an rs-launcher release.
+"""Generate SHA256SUMS, its Ed25519 signature, and update.json for an rs-launcher release.
 
 Modeled after abdm-rs's scripts/generate_update_manifest.py.
-If UPDATE_SIGNING_KEY (PKCS#8 PEM Ed25519 private key) is present in the environment,
-SHA256SUMS.sig and the `signed` field inside update.json are populated automatically.
+The signing key is read from the UPDATE_SIGNING_KEY environment variable as a
+PKCS#8 PEM Ed25519 private key. The matching public key is embedded in
+src/updater/verify.rs; keep both in sync when rotating keys.
 """
 
 from __future__ import annotations
@@ -17,6 +18,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 REPO = "ID-VerNe/rs-launcher"
 SIGNING_CONTEXT = "rs-launcher release "
 
@@ -29,19 +34,16 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def try_sign(message: bytes) -> str | None:
+def load_signing_key() -> Ed25519PrivateKey:
     pem = os.environ.get("UPDATE_SIGNING_KEY", "").strip()
     if not pem:
-        return None
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
+        raise SystemExit(
+            "UPDATE_SIGNING_KEY is not set; configure the repository secret before releasing"
+        )
     key = serialization.load_pem_private_key(pem.encode("utf-8"), password=None)
     if not isinstance(key, Ed25519PrivateKey):
         raise SystemExit("UPDATE_SIGNING_KEY must be an Ed25519 private key")
-    sig = key.sign(message)
-    key.public_key().verify(sig, message)
-    return base64.b64encode(sig).decode("ascii")
+    return key
 
 
 def validate_token(name: str, value: str) -> str:
@@ -79,6 +81,15 @@ def main() -> int:
     portable_sha = sha256_file(portable)
     sums = f"{installer_sha}  {installer_name}\n{portable_sha}  {portable_name}\n"
 
+    signing_key = load_signing_key()
+    message = f"{SIGNING_CONTEXT}{version}\n{sums}".encode("utf-8")
+    signature = signing_key.sign(message)
+    try:
+        signing_key.public_key().verify(signature, message)
+    except InvalidSignature as exc:  # pragma: no cover - defensive self-check
+        raise SystemExit(f"generated signature failed verification: {exc}") from exc
+    sig_b64 = base64.b64encode(signature).decode("ascii")
+
     notes = Path(args.notes_file).read_text(encoding="utf-8").strip()
     base_url = f"https://github.com/{REPO}/releases/download/{quote(tag)}/"
     manifest: dict[str, object] = {
@@ -94,14 +105,11 @@ def main() -> int:
             "sha256": installer_sha,
             "url": base_url + quote(installer_name),
         },
+        "signed": {"sums": sums, "sig": sig_b64},
     }
 
-    sig_b64 = try_sign(f"{SIGNING_CONTEXT}{version}\n{sums}".encode("utf-8"))
-    if sig_b64 is not None:
-        manifest["signed"] = {"sums": sums, "sig": sig_b64}
-        (dist / "SHA256SUMS.sig").write_text(sig_b64 + "\n", encoding="utf-8", newline="\n")
-
     (dist / "SHA256SUMS").write_text(sums, encoding="utf-8", newline="\n")
+    (dist / "SHA256SUMS.sig").write_text(sig_b64 + "\n", encoding="utf-8", newline="\n")
     (dist / "update.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -109,8 +117,7 @@ def main() -> int:
     )
     print(
         f"generated update.json for v{version}: "
-        f"{installer_name} ({installer.stat().st_size} bytes, sha256 {installer_sha}, "
-        f"signed={sig_b64 is not None})"
+        f"{installer_name} ({installer.stat().st_size} bytes, sha256 {installer_sha})"
     )
     return 0
 

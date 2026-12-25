@@ -7,14 +7,14 @@ use sha2::{Digest, Sha512};
 /// Domain separation prefix matching `scripts/generate_update_manifest.py`.
 pub const SIGNING_CONTEXT: &str = "rs-launcher release ";
 
-/// Optional pinned 32-byte raw Ed25519 public key corresponding to `secrets.UPDATE_SIGNING_KEY`.
+/// Pinned 32-byte raw Ed25519 public key corresponding to `secrets.UPDATE_SIGNING_KEY`.
 ///
-/// To enable mandatory release signature verification:
-/// 1. Provision an Ed25519 PKCS#8 PEM private key in GitHub Actions secret `UPDATE_SIGNING_KEY`.
-/// 2. Export the raw 32-byte public key (e.g. via Python `cryptography`:
-///    `key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)`).
-/// 3. Set `RELEASE_SIGNING_PUBLIC_KEY = Some([...32 bytes...])` below.
-pub const RELEASE_SIGNING_PUBLIC_KEY: Option<[u8; 32]> = None;
+/// Base64: `uGN+jxFwUENcJMV7DzEZBEpdLCO/nF/Dt9hn4F9CSLY=` (rotate both the
+/// `UPDATE_SIGNING_KEY` repository secret and this constant together).
+pub const RELEASE_SIGNING_PUBLIC_KEY: Option<[u8; 32]> = Some([
+    0xb8, 0x63, 0x7e, 0x8f, 0x11, 0x70, 0x50, 0x43, 0x5c, 0x24, 0xc5, 0x7b, 0x0f, 0x31, 0x19, 0x04,
+    0x4a, 0x5d, 0x2c, 0x23, 0xbf, 0x9c, 0x5f, 0xc3, 0xb7, 0xd8, 0x67, 0xe0, 0x5f, 0x42, 0x48, 0xb6,
+]);
 
 /// Strict RFC 4648 Base64 decoder (ignores surrounding ASCII whitespace).
 pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
@@ -650,6 +650,13 @@ mod tests {
             sig[32 + i * 8..32 + (i + 1) * 8].copy_from_slice(&w.to_le_bytes());
         }
         assert!(!verify_ed25519(&pk, b"", &sig));
+    }
+
+    #[test]
+    fn pinned_release_public_key_is_configured_and_valid() {
+        let pk = RELEASE_SIGNING_PUBLIC_KEY
+            .expect("RELEASE_SIGNING_PUBLIC_KEY must be pinned for mandatory signature checks");
+        assert!(Point::decompress(&pk).is_some());
     }
 
     #[test]
