@@ -270,10 +270,15 @@ pub fn get_file_meta(target: &str, kind: ShortcutKind) -> FileMeta {
 // Icon extraction
 // ============================================================================
 
-struct ComGuard(bool);
+/// RAII guard for a thread-local COM Single-Threaded Apartment (STA).
+///
+/// Pooled icon worker threads construct one `ComGuard::init_sta()` before entering their loop so
+/// shell link (`.lnk`) resolution reuses the same STA apartment across jobs.
+pub struct ComGuard(bool);
 
 impl ComGuard {
-    fn init_sta() -> Self {
+    /// Initializes COM in STA mode (`COINIT_APARTMENTTHREADED`) for the current thread.
+    pub fn init_sta() -> Self {
         let hr = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
         // S_OK (0) or S_FALSE (1) require matching CoUninitialize; RPC_E_CHANGED_MODE does not.
         Self(hr == 0 || hr == 1)
@@ -290,13 +295,9 @@ impl Drop for ComGuard {
     }
 }
 
-/// Extracts a shell icon (`HICON` as `isize`) for a target file, folder, or URL.
-/// Caller owns the returned handle and should release it with `destroy_hicon`.
-pub fn extract_icon_hicon(target: &str, large: bool) -> Option<isize> {
-    // Worker threads calling SHGetFileInfoW on .lnk files need COM initialized (STA)
-    // so shell link handlers can resolve target executable icons instead of returning
-    // the generic blank document icon.
-    let _com = ComGuard::init_sta();
+/// Extracts a shell icon (`HICON` as `isize`) on a thread that already holds a [`ComGuard`] STA
+/// apartment. Caller owns the returned handle and should release it with [`destroy_hicon`].
+pub fn extract_icon_hicon_in_sta(_com: &ComGuard, target: &str, large: bool) -> Option<isize> {
     let target_w = to_wide(target);
     let size_flag = if large {
         SHGFI_LARGEICON
@@ -337,6 +338,16 @@ pub fn extract_icon_hicon(target: &str, large: bool) -> Option<isize> {
     } else {
         None
     }
+}
+
+/// Extracts a shell icon (`HICON` as `isize`) for a target file, folder, or URL.
+/// Caller owns the returned handle and should release it with `destroy_hicon`.
+pub fn extract_icon_hicon(target: &str, large: bool) -> Option<isize> {
+    // Worker threads calling SHGetFileInfoW on .lnk files need COM initialized (STA)
+    // so shell link handlers can resolve target executable icons instead of returning
+    // the generic blank document icon.
+    let com = ComGuard::init_sta();
+    extract_icon_hicon_in_sta(&com, target, large)
 }
 
 /// Destroys an `HICON` returned by `extract_icon_hicon`.
