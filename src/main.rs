@@ -35,8 +35,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT,
-    VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NUMPAD1,
+    VK_NUMPAD9, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -708,6 +708,28 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
         return true;
     }
     if is_syskeydown {
+        if vk == VK_PROCESSKEY || App::with(|app| app.ime_composing).unwrap_or(false) {
+            return false;
+        }
+        let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+        let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+        if !ctrl
+            && !shift
+            && let Some(offset) = quick_launch_digit_offset(vk)
+            && App::with(|app| app.ui.view == ViewMode::SearchList).unwrap_or(false)
+        {
+            if let Some(cmd) = App::with(|app| {
+                let c = app.ui.handle_key(Key::QuickLaunch(offset));
+                app.ensure_visible_icons();
+                app.invalidate();
+                c
+            }) {
+                app::commands::handle_command(hwnd, cmd);
+                sync_window_size(hwnd);
+            }
+            app::win_util::update_ime_position(hwnd);
+            return true;
+        }
         return false;
     }
     // Guard against IME mistouch: while composing (or when Windows reports VK_PROCESSKEY),
@@ -728,6 +750,21 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
                         app.invalidate();
                     }
                 });
+                return true;
+            }
+            x if x == b'C' as u16
+                && shift
+                && App::with(|app| app.ui.view == ViewMode::SearchList).unwrap_or(false) =>
+            {
+                if let Some(cmd) = App::with(|app| {
+                    let c = app.ui.handle_key(Key::CopyPath);
+                    app.ensure_visible_icons();
+                    app.invalidate();
+                    c
+                }) {
+                    app::commands::handle_command(hwnd, cmd);
+                    sync_window_size(hwnd);
+                }
                 return true;
             }
             x if x == b'C' as u16 => {
@@ -912,11 +949,14 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
         }
         return true;
     }
+    let in_search_list = App::with(|app| app.ui.view == ViewMode::SearchList).unwrap_or(false);
     let key = match vk {
         VK_UP => Key::Up,
         VK_DOWN => Key::Down,
         VK_LEFT => Key::Left,
         VK_RIGHT => Key::Right,
+        VK_RETURN if in_search_list && ctrl && shift => Key::RunAsAdmin,
+        VK_RETURN if in_search_list && !ctrl && shift => Key::OpenActions,
         VK_RETURN => Key::Enter,
         VK_TAB => Key::Tab,
         VK_ESCAPE => Key::Escape,
@@ -925,23 +965,21 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
         VK_END => Key::End,
         _ => return true,
     };
-    if ctrl && vk == VK_RETURN {
+    if ctrl && !shift && vk == VK_RETURN && in_search_list {
         // Ctrl+Enter reveals the selected result in Explorer. Only real filesystem targets can be
         // revealed; for virtual/URL rows the shortcut is swallowed instead of launching.
-        if App::with(|app| app.ui.view == ViewMode::SearchList).unwrap_or(false) {
-            let target = App::with(|app| {
-                app.ui
-                    .results
-                    .get(app.ui.list_sel)
-                    .filter(|r| ui_state::result_can_reveal(r))
-                    .map(|r| r.target.clone())
-            })
-            .flatten();
-            if let Some(target) = target {
-                app::commands::spawn_reveal_target(hwnd, target);
-            }
-            return true;
+        let target = App::with(|app| {
+            app.ui
+                .results
+                .get(app.ui.list_sel)
+                .filter(|r| ui_state::result_can_reveal(r))
+                .map(|r| r.target.clone())
+        })
+        .flatten();
+        if let Some(target) = target {
+            app::commands::spawn_reveal_target(hwnd, target);
         }
+        return true;
     }
     if let Some(cmd) = App::with(|app| {
         let c = app.ui.handle_key(key);
@@ -954,6 +992,16 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
     }
     app::win_util::update_ime_position(hwnd);
     true
+}
+
+fn quick_launch_digit_offset(vk: u16) -> Option<usize> {
+    if (b'1' as u16..=b'9' as u16).contains(&vk) {
+        Some((vk - b'1' as u16) as usize)
+    } else if (VK_NUMPAD1..=VK_NUMPAD9).contains(&vk) {
+        Some((vk - VK_NUMPAD1) as usize)
+    } else {
+        None
+    }
 }
 
 fn decode_wm_char(pending_surrogate: &mut Option<u16>, unit: u16) -> Option<char> {
@@ -1458,9 +1506,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
         }
         WM_SYSCHAR => {
-            if App::with(|app| app.ui.view == ViewMode::Settings && app.ui.hotkey_recording)
-                .unwrap_or(false)
-            {
+            let handled = App::with(|app| {
+                if app.ui.view == ViewMode::Settings && app.ui.hotkey_recording {
+                    return true;
+                }
+                if app.ui.view == ViewMode::SearchList && !app.ime_composing {
+                    let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+                    let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+                    if !ctrl && !shift && (b'1' as usize..=b'9' as usize).contains(&wparam) {
+                        return true;
+                    }
+                }
+                false
+            })
+            .unwrap_or(false);
+            if handled {
                 0
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1582,23 +1642,57 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_RBUTTONUP => {
             let (x, y) = app::win_util::unpack_lparam_xy(lparam);
-            let hit = App::with(|app| {
-                if app.ui.view != ViewMode::Grid {
-                    return None;
-                }
+            enum RClickOutcome {
+                None,
+                GridShortcut(usize),
+                ListCommand(UiCommand),
+            }
+            let outcome = App::with(|app| {
                 let (lx, ly) = app.to_logical(x, y);
-                match app.ui.hit_test_grid(lx, ly) {
-                    Some(GridHit::Shortcut(idx)) => {
-                        app.ui.grid_sel = idx;
+                match app.ui.view {
+                    ViewMode::Grid => match app.ui.hit_test_grid(lx, ly) {
+                        Some(GridHit::Shortcut(idx)) => {
+                            app.ui.grid_sel = idx;
+                            app.invalidate();
+                            RClickOutcome::GridShortcut(idx)
+                        }
+                        _ => RClickOutcome::None,
+                    },
+                    ViewMode::SearchList => {
+                        let Some(idx) = app.ui.hit_test_list(lx, ly) else {
+                            return RClickOutcome::None;
+                        };
+                        if idx != app.ui.list_sel {
+                            app.ui.pending_confirm_target = None;
+                        }
+                        app.ui.list_sel = idx;
+                        let cmd = if let Some(r) = app.ui.results.get(idx).cloned()
+                            && ui_state::result_supports_action_panel(&r)
+                        {
+                            app.ui.open_action_panel_for(r)
+                        } else {
+                            UiCommand::None
+                        };
+                        app.ensure_visible_icons();
                         app.invalidate();
-                        Some(idx)
+                        RClickOutcome::ListCommand(cmd)
                     }
-                    _ => None,
+                    _ => RClickOutcome::None,
                 }
             })
-            .flatten();
-            if let Some(idx) = hit {
-                app::tray_menu::show_grid_context_menu(hwnd, idx);
+            .unwrap_or(RClickOutcome::None);
+            match outcome {
+                RClickOutcome::GridShortcut(idx) => {
+                    app::tray_menu::show_grid_context_menu(hwnd, idx);
+                }
+                RClickOutcome::ListCommand(cmd) => {
+                    if cmd != UiCommand::None {
+                        app::commands::handle_command(hwnd, cmd);
+                        sync_window_size(hwnd);
+                        app::win_util::update_ime_position(hwnd);
+                    }
+                }
+                RClickOutcome::None => {}
             }
             0
         }

@@ -179,11 +179,12 @@ pub struct PinyinIndex {
     pub full: String,
 }
 
-/// Precomputed lowercase name, stripped stem boundary, and optional pinyin index.
+/// Precomputed lowercase name, stripped stem boundary, ASCII acronym, and optional pinyin index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrecomputedName {
     name_lower: String,
     stem_len: usize,
+    acronym: String,
     pinyin: Option<PinyinIndex>,
 }
 
@@ -199,14 +200,53 @@ impl PrecomputedName {
     }
 
     #[inline]
+    pub fn acronym(&self) -> &str {
+        &self.acronym
+    }
+
+    #[inline]
     pub fn pinyin(&self) -> Option<&PinyinIndex> {
         self.pinyin.as_ref()
     }
 }
 
-/// Computes the normalized lowercase name, stripped stem, and pinyin index (for non-ASCII stems).
+/// Extracts a lowercase ASCII acronym from an original-case stem.
+///
+/// Collects the first ASCII alphanumeric character, each ASCII alphanumeric character
+/// following a non-alphanumeric separator, and each CamelCase uppercase boundary without
+/// splitting all-uppercase words such as `README` or `CMD`.
+fn extract_ascii_acronym(stem: &str) -> String {
+    let mut acronym = String::new();
+    let mut chars = stem.chars().peekable();
+    let mut prev: Option<char> = None;
+
+    while let Some(ch) = chars.next() {
+        if ch.is_ascii_alphanumeric() {
+            let after_boundary = prev.is_none_or(|p| !p.is_ascii_alphanumeric());
+            let camel_boundary = ch.is_ascii_uppercase()
+                && prev.is_some_and(|p| {
+                    p.is_ascii_lowercase()
+                        || p.is_ascii_digit()
+                        || (p.is_ascii_uppercase()
+                            && chars.peek().is_some_and(|n| n.is_ascii_lowercase()))
+                });
+            if after_boundary || camel_boundary {
+                acronym.push(ch.to_ascii_lowercase());
+            }
+        }
+        prev = Some(ch);
+    }
+
+    acronym
+}
+
+/// Computes the normalized lowercase name, stripped stem, ASCII acronym, and pinyin index
+/// (for non-ASCII stems).
 pub fn precompute_name(name: &str) -> PrecomputedName {
-    let name_lower = name.trim().to_lowercase();
+    let trimmed = name.trim();
+    let orig_stem = strip_app_ext(trimmed);
+    let acronym = extract_ascii_acronym(orig_stem);
+    let name_lower = trimmed.to_lowercase();
     let stem_len = strip_app_ext(&name_lower).len();
     let stem = &name_lower[..stem_len];
     let pinyin = if stem.is_ascii() {
@@ -233,6 +273,7 @@ pub fn precompute_name(name: &str) -> PrecomputedName {
     PrecomputedName {
         name_lower,
         stem_len,
+        acronym,
         pinyin,
     }
 }
@@ -286,6 +327,111 @@ impl ParsedQuery {
             &self.full
         }
     }
+}
+
+fn acronym_term_score(term: &str, acronym: &str) -> Option<i32> {
+    if term.len() < 2 || !term.is_ascii() || acronym.len() < term.len() {
+        return None;
+    }
+    if acronym == term {
+        Some(550)
+    } else if acronym.starts_with(term) {
+        Some(480)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn is_word_boundary_at(text: &str, byte_idx: usize) -> bool {
+    text[..byte_idx]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !c.is_alphanumeric())
+}
+
+/// Scores an already-lowercased ASCII `term` (length >= 3) as a fuzzy subsequence of `stem`.
+///
+/// Returns a score in `260..=380` rewarding word-boundary hits and contiguous runs, or `None`
+/// if no subsequence match exists within tight gap limits.
+fn fuzzy_subsequence_score(term: &str, stem: &str) -> Option<i32> {
+    const MAX_SINGLE_GAP: usize = 3;
+
+    if term.len() < 3
+        || !term.is_ascii()
+        || stem.len() < term.len()
+        || term.bytes().any(|b| b.is_ascii_whitespace())
+    {
+        return None;
+    }
+
+    let pat = term.as_bytes();
+    let hay = stem.as_bytes();
+    let max_total_gap = pat.len();
+    let mut best: Option<i32> = None;
+
+    for start in 0..=hay.len() - pat.len() {
+        if hay[start] != pat[0] {
+            continue;
+        }
+        let mut prev = start;
+        let mut max_gap = 0usize;
+        let mut total_gap = 0usize;
+        let mut contiguous = 0usize;
+        let start_at_word = is_word_boundary_at(stem, start);
+        if !start_at_word && pat.len() < 4 {
+            continue;
+        }
+        let allowed_total_gap = if start_at_word { max_total_gap } else { 1 };
+        let allowed_single_gap = if start_at_word { MAX_SINGLE_GAP } else { 1 };
+        let mut word_hits = usize::from(start_at_word);
+        let mut matched = true;
+
+        for &b in &pat[1..] {
+            let mut found = None;
+            let search_end = (prev + 1 + allowed_single_gap + 1).min(hay.len());
+            for (idx, &h) in hay[prev + 1..search_end].iter().enumerate() {
+                if h == b {
+                    found = Some(prev + 1 + idx);
+                    break;
+                }
+            }
+            let Some(pos) = found else {
+                matched = false;
+                break;
+            };
+            let gap = pos - prev - 1;
+            if gap == 0 {
+                contiguous += 1;
+            } else {
+                max_gap = max_gap.max(gap);
+                total_gap += gap;
+                if total_gap > allowed_total_gap {
+                    matched = false;
+                    break;
+                }
+            }
+            if is_word_boundary_at(stem, pos) {
+                word_hits += 1;
+            }
+            prev = pos;
+        }
+
+        if !matched {
+            continue;
+        }
+
+        let contiguous_bonus = ((contiguous * 60) / (pat.len() - 1)) as i32;
+        let extra_word_hits = word_hits.saturating_sub(usize::from(start_at_word)) as i32;
+        let boundary_bonus = if start_at_word { 30 } else { 0 } + (extra_word_hits * 10).min(20);
+        let compactness_bonus = (20 - (total_gap as i32) * 4).max(0);
+        let gap_penalty = (max_gap as i32) * 5;
+        let score = (260 + contiguous_bonus + boundary_bonus + compactness_bonus - gap_penalty)
+            .clamp(260, 380);
+        best = Some(best.map_or(score, |cur| cur.max(score)));
+    }
+
+    best
 }
 
 fn pinyin_term_score(term: &str, pinyin: Option<&PinyinIndex>) -> Option<i32> {
@@ -380,9 +526,14 @@ fn single_term_score(
         None
     };
 
+    let acronym = acronym_term_score(term, pre.acronym());
     let py = pinyin_term_score(term, pre.pinyin());
-    if let Some(best) = ascii.into_iter().chain(py).max() {
+    if let Some(best) = ascii.into_iter().chain(acronym).chain(py).max() {
         return Some(best);
+    }
+
+    if let Some(fuzzy) = fuzzy_subsequence_score(term, stem) {
+        return Some(fuzzy);
     }
 
     path_term_score(term, path, path_lower_cache)
@@ -415,7 +566,8 @@ fn match_score_parsed(parsed: &ParsedQuery, pre: &PrecomputedName, path: &str) -
 
 /// Computes a case-insensitive relevance score for `query` against `name` and `path`.
 ///
-/// Higher scores indicate better matches: exact > prefix > word-start > substring > path match.
+/// Higher scores indicate better matches: exact > prefix > word-start > acronym > substring >
+/// fuzzy subsequence > path match.
 /// Returns `None` if any query term fails to match.
 pub fn match_score(query: &str, name: &str, path: &str) -> Option<i32> {
     let parsed = ParsedQuery::parse(query);
@@ -919,5 +1071,108 @@ mod tests {
         assert_eq!(score, Some(200));
         let word_score = match_score("文档", "readme.txt", r"D:\文档\readme.txt");
         assert_eq!(word_score, Some(250));
+    }
+
+    #[test]
+    fn precompute_name_extracts_ascii_acronyms_without_splitting_all_caps() {
+        let vsc = precompute_name("Visual Studio Code.lnk");
+        assert_eq!(vsc.acronym(), "vsc");
+        assert!(vsc.pinyin().is_none());
+
+        assert_eq!(precompute_name("Google Chrome.lnk").acronym(), "gc");
+        assert_eq!(precompute_name("HandBrake.exe").acronym(), "hb");
+        assert_eq!(precompute_name("HTTPServer.exe").acronym(), "hs");
+        assert_eq!(precompute_name("7-Zip.lnk").acronym(), "7z");
+        assert_eq!(precompute_name("my_cool_app").acronym(), "mca");
+
+        // All-uppercase names must not treat every uppercase letter as a CamelCase boundary.
+        assert_eq!(precompute_name("README").acronym(), "r");
+        assert_eq!(precompute_name("CMD.exe").acronym(), "c");
+    }
+
+    #[test]
+    fn match_score_supports_ascii_acronyms() {
+        // Multi-word exact acronyms
+        assert_eq!(
+            match_score("vsc", "Visual Studio Code", r"C:\Apps\code.exe"),
+            Some(550)
+        );
+        assert_eq!(
+            match_score("gc", "Google Chrome", r"C:\Apps\chrome.exe"),
+            Some(550)
+        );
+        // Acronym prefix
+        assert_eq!(
+            match_score("vs", "Visual Studio Code", r"C:\Apps\code.exe"),
+            Some(480)
+        );
+        // CamelCase acronym
+        assert_eq!(
+            match_score("hb", "HandBrake", r"C:\Apps\handbrake.exe"),
+            Some(550)
+        );
+        // All-uppercase names do not match arbitrary acronym pairs like "re" or "cm"
+        assert_eq!(
+            match_score("cm", "CMD.exe", r"C:\Windows\system32.exe"),
+            Some(800)
+        );
+        assert_eq!(
+            match_score("md", "CMD.exe", r"C:\Windows\system32.exe"),
+            Some(400)
+        );
+        assert_eq!(match_score("rm", "README", r"C:\Docs\file.txt"), None);
+    }
+
+    #[test]
+    fn match_score_supports_fuzzy_subsequence_typos_and_rejects_noise() {
+        let chrme = match_score("chrme", "Google Chrome", r"C:\Apps\browser.exe")
+            .expect("chrme should fuzzy-match Google Chrome");
+        assert!((260..=380).contains(&chrme));
+
+        let ntpd = match_score("ntpd", "Notepad", r"C:\Windows\editor.exe")
+            .expect("ntpd should fuzzy-match Notepad");
+        assert!((260..=380).contains(&ntpd));
+
+        // Short 1-char and 2-char queries must skip general fuzzy subsequence matching.
+        assert_eq!(match_score("ce", "Chrome", r"C:\Apps\browser.exe"), None);
+        assert_eq!(match_score("np", "Notepad", r"C:\Windows\editor.exe"), None);
+
+        // Excessive gaps and unrelated queries must return None.
+        assert_eq!(
+            match_score("cat", "Calculator", r"C:\Windows\calc.exe"),
+            None
+        );
+        assert_eq!(
+            match_score("xyz", "Visual Studio Code", r"C:\Apps\code.exe"),
+            None
+        );
+    }
+
+    #[test]
+    fn match_score_preserves_full_ranking_hierarchy_above_fuzzy() {
+        let exact = match_score("code", "Code", r"C:\Apps\a.exe").unwrap();
+        let pinyin_exact = match_score("wx", "微信", r"C:\Apps\a.exe").unwrap();
+        let prefix = match_score("code", "Code Helper", r"C:\Apps\a.exe").unwrap();
+        let pinyin_prefix = match_score("db", "豆包工作", r"C:\Apps\a.exe").unwrap();
+        let word_start = match_score("code", "Visual Studio Code", r"C:\Apps\a.exe").unwrap();
+        let pinyin_sub = match_score("gz", "豆包工作", r"C:\Apps\a.exe").unwrap();
+        let acronym_exact = match_score("vsc", "Visual Studio Code", r"C:\Apps\a.exe").unwrap();
+        let acronym_prefix = match_score("vs", "Visual Studio Code", r"C:\Apps\a.exe").unwrap();
+        let substring = match_score("code", "Unicode Tools", r"C:\Apps\a.exe").unwrap();
+        let fuzzy = match_score("chrme", "Google Chrome", r"C:\Apps\a.exe").unwrap();
+        let path_word = match_score("code", "readme.txt", r"D:\code\readme.txt").unwrap();
+        let path_sub = match_score("code", "readme.txt", r"D:\mycode\readme.txt").unwrap();
+
+        assert!(exact > pinyin_exact);
+        assert!(pinyin_exact > prefix);
+        assert!(prefix > pinyin_prefix);
+        assert!(pinyin_prefix > word_start);
+        assert!(word_start > pinyin_sub);
+        assert!(pinyin_sub > acronym_exact);
+        assert!(acronym_exact > acronym_prefix);
+        assert!(acronym_prefix > substring);
+        assert!(substring > fuzzy);
+        assert!(fuzzy > path_word);
+        assert!(path_word > path_sub);
     }
 }

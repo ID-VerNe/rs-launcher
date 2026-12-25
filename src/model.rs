@@ -443,11 +443,31 @@ impl Default for AppSettings {
     }
 }
 
+/// Canonical prefix for Windows Shell `AppsFolder` targets (`shell:AppsFolder\<AUMID>`).
+pub const APPS_FOLDER_PREFIX: &str = r"shell:AppsFolder\";
+
+/// Returns `true` when `target` is a Windows Shell `AppsFolder` UWP/MSIX target
+/// (`shell:AppsFolder\<AUMID>`, matched case-insensitively with a non-empty AUMID).
+pub fn is_uwp_target(target: &str) -> bool {
+    let trimmed = target.trim();
+    let prefix_len = APPS_FOLDER_PREFIX.len();
+    let Some(prefix) = trimmed.get(..prefix_len) else {
+        return false;
+    };
+    let matches_prefix = prefix.eq_ignore_ascii_case(APPS_FOLDER_PREFIX)
+        || prefix.eq_ignore_ascii_case("shell:AppsFolder/");
+    matches_prefix
+        && !trimmed[prefix_len..]
+            .trim_matches(['\\', '/', ' '])
+            .is_empty()
+}
+
 /// Normalizes a shortcut/search target for deduplication and cache keys.
 ///
 /// - URLs (`http://` / `https://`): trimmed, scheme and host lowercased while preserving
 ///   path/query/fragment case, trailing `/` removed.
-/// - Paths: trimmed, `/` replaced with `\`, trailing `\` removed, lowercased.
+/// - Paths and `shell:AppsFolder\<AUMID>` targets: trimmed, `/` replaced with `\`,
+///   trailing `\` removed, lowercased.
 pub fn normalize_target_key(target: &str) -> String {
     let trimmed = target.trim();
     if trimmed.is_empty() {
@@ -623,5 +643,40 @@ mod tests {
         );
         assert_eq!(normalize_target_key(r"D:\Docs\"), r"d:\docs");
         assert_eq!(normalize_target_key("中文路径"), "中文路径");
+    }
+
+    #[test]
+    fn uwp_target_detection_and_normalization_are_deterministic() {
+        let terminal = r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+        assert!(is_uwp_target(terminal));
+        assert!(is_uwp_target(
+            r"  SHELL:APPSFOLDER\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App  "
+        ));
+        assert!(is_uwp_target(
+            "shell:AppsFolder/Microsoft.WindowsStore_8wekyb3d8bbwe!App"
+        ));
+
+        assert!(!is_uwp_target(""));
+        assert!(!is_uwp_target(r"shell:AppsFolder\"));
+        assert!(!is_uwp_target(r"shell:AppsFolder\   "));
+        assert!(!is_uwp_target("shell:AppsFolder/"));
+        assert!(!is_uwp_target(r"C:\Program Files\WindowsApps\wt.exe"));
+        assert!(!is_uwp_target("ms-settings:display"));
+        assert!(!is_uwp_target("https://example.com"));
+
+        assert_eq!(
+            normalize_target_key(terminal),
+            r"shell:appsfolder\microsoft.windowsterminal_8wekyb3d8bbwe!app"
+        );
+        assert_eq!(
+            normalize_target_key(terminal),
+            normalize_target_key(
+                r"  SHELL:APPSFOLDER/microsoft.windowsterminal_8wekyb3d8bbwe!app\ "
+            )
+        );
+        assert_ne!(
+            normalize_target_key(terminal),
+            normalize_target_key(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
+        );
     }
 }
