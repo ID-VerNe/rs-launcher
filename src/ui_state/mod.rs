@@ -57,7 +57,13 @@ pub struct UiState {
     pub hotkey_recording: bool,
     /// Cached last custom hotkey binding so keyboard arrow cycling does not discard it.
     pub last_custom_hotkey: Option<crate::model::HotkeyMode>,
-    pub settings_focus: usize,
+    /// Keyboard anchor row in Settings (`None` until keyboard navigation or a pointer click
+    /// picks a row). The accent focus ring is drawn only while `settings_focus_visible` is true.
+    pub settings_focus: Option<usize>,
+    /// `true` while Settings is in keyboard-navigation mode (`:focus-visible` semantics): the
+    /// accent ring marks the focused row; pointer clicks hide the ring and only anchor
+    /// `settings_focus` at the clicked row so arrow keys continue from there.
+    pub settings_focus_visible: bool,
     pub settings_grid_axis_rows: bool,
     pub settings_scroll: usize,
     pub edit_shortcut_id: Option<i64>,
@@ -132,7 +138,8 @@ impl UiState {
             everything_status: EverythingStatus::NotInstalled,
             hotkey_recording: false,
             last_custom_hotkey,
-            settings_focus: 0,
+            settings_focus: None,
+            settings_focus_visible: false,
             settings_grid_axis_rows: false,
             settings_scroll: 0,
             edit_shortcut_id: None,
@@ -251,13 +258,11 @@ impl UiState {
     }
 
     pub fn ensure_settings_visible(&mut self) {
+        let Some(focus) = self.settings_focus else {
+            return;
+        };
         let vis = self.settings_visible_rows();
-        clamp_scroll_window(
-            self.settings_focus,
-            &mut self.settings_scroll,
-            vis,
-            SETTINGS_ROW_COUNT,
-        );
+        clamp_scroll_window(focus, &mut self.settings_scroll, vis, SETTINGS_ROW_COUNT);
     }
 
     /// Dynamic visible row capacity for `ViewMode::WebEngines` list based on current window height.
@@ -328,7 +333,8 @@ impl UiState {
         self.url_error = None;
         self.hotkey_recording = false;
         self.files_focus = FilesBtn::File;
-        self.settings_focus = 0;
+        self.settings_focus = None;
+        self.settings_focus_visible = false;
         self.settings_grid_axis_rows = false;
         self.settings_scroll = 0;
         self.clear_edit_shortcut();
@@ -526,11 +532,18 @@ impl UiState {
     pub fn open_settings(&mut self) {
         self.hover_pos = None;
         self.hotkey_recording = false;
-        self.settings_focus = 0;
+        self.settings_focus = None;
+        self.settings_focus_visible = false;
         self.settings_grid_axis_rows = false;
         self.settings_scroll = 0;
         self.pending_confirm_target = None;
         self.view = ViewMode::Settings;
+    }
+
+    /// True when the Settings keyboard focus ring (accent card outline) is drawn on `row`.
+    /// The ring is keyboard-only: pointer clicks anchor `settings_focus` without showing it.
+    pub fn settings_row_focused(&self, row: usize) -> bool {
+        self.settings_focus_visible && self.settings_focus == Some(row)
     }
 
     pub fn open_edit_shortcut(&mut self, shortcut: &Shortcut) {

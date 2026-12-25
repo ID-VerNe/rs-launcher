@@ -163,6 +163,7 @@ PRAGMA foreign_keys = ON;
 - 滚动条：位于 `win_w - 12 .. win_w - 6`，宽 6px、圆角 3px 的滑块，颜色 `pal.scrollbar`
 - 文本垂直居中统一采用 `DT_VCENTER | DT_SINGLELINE`；`draw_text` 对单行垂直居中文本自动施加**光学居中修正**：仅当所选字体 face 为 `Microsoft YaHei UI` 时，用 `GetTextMetricsW` + `GetGlyphOutlineW(U+4E2D, GGO_METRICS)` 计算 `delta = (tmAscent − tmHeight/2) + (bbH/2 − glyphOriginY)`（`optical_shift_from_metrics`，结果按字体句柄缓存），并把绘制矩形上移 `round(delta)` 物理像素 —— GDI 的 `DT_VCENTER` 居中整条 `tmHeight` 行盒，导致 YaHei 所有字号（16/15/13/12/11）墨迹中心偏低约 0.4–1.0 逻辑像素（125% DPI 实测）；MDL2 图标字形本身已在 em 盒内居中（实测 ±0.4px），不得参与平移。
 - 光学节奏（Apple UI 审计实测）：搜索结果行标题/路径两行盒为 `row.top + 5 .. +27` 与 `row.top + 27 .. row.bottom − 7`，墨迹距行上/下边约 10px 平衡；动作面板预览区标题盒为 `preview.top + 94 .. +122`、分隔线 `+134`、元数据首行 `+148`（行距 32），使图标→标题、标题→分隔线、分隔线→元数据三段留白均为 ~20px（标题归属图标一侧）；设置页 列/行 步进器两组间隔为 `SETTINGS_STEPPER_GROUP_GAP = 32`（列组整体左移 8px），让「行」标签紧贴自己的减号按钮（约 4px）而与上一组的加号按钮拉开约 17px。
+- 设置页键盘焦点框采用 `:focus-visible` 语义（`settings_focus_visible` + `settings_row_focused(row)`）：鼠标打开设置页或点击任意控件后不显示强调色描边，仅当用户开始键盘导航（`↑`/`↓`/`Home`/`End`，或对鼠标锚定的行按 `←`/`→`/`Enter`/`Tab`）时才在对应行显示；鼠标点击会把键盘锚点（`settings_focus: Option<usize>`）设为实际点击的那一行（由 `settings_row_at(x, y)` 按布局几何推导，禁止在点击分支手写行号），之后 `↑`/`↓` 从该行继续；`settings_focus` 为 `None` 时行操作键不产生任何修改。行 3 的活动轴标签强调色同样只在键盘焦点框可见时显示。
 
 ### 7.1 配色语义与无障碍对比度（`src/theme.rs`）
 

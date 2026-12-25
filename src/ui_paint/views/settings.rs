@@ -50,7 +50,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     let row_card = |row: SettingsRow, title: &str, subtitle: &str, text_right: i32, sub_color| {
         let row_idx = row.index();
         let r = shifted(ui_state::settings_row_rect_w(row_idx, win_w));
-        let focused = row_idx == ctx.state.settings_focus;
+        let focused = ctx.state.settings_row_focused(row_idx);
         fill_round(g, ctx, r, RADIUS_PANEL, ctx.pal.panel_bg);
         stroke_round(
             g,
@@ -211,7 +211,9 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
                     minus_r.left - 4,
                     minus_r.bottom,
                 );
-                let axis_focused = ctx.state.settings_focus == SettingsRow::GridSize.index()
+                let axis_focused = ctx
+                    .state
+                    .settings_row_focused(SettingsRow::GridSize.index())
                     && ctx.state.settings_grid_axis_rows == is_rows;
                 let lbl_color = if axis_focused {
                     ctx.pal.accent

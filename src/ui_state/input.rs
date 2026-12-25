@@ -11,11 +11,11 @@ use super::layout::{
     list_row_rect_w, offset_rect_y, recent_chip_rect, search_bar_rect_w, settings_admin_btn_rect_w,
     settings_autostart_toggle_rect_w, settings_confirm_sys_toggle_rect_w,
     settings_everything_btn_rect_w, settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w,
-    settings_hotkey_custom_btn_rect_w, settings_theme_btn_rect_w, settings_update_btn_rect_w,
-    settings_web_engines_btn_rect_w, url_title_input_w, url_value_input_w,
-    web_engine_action_btn_rect_w, web_engine_add_btn_rect_w, web_engine_cancel_btn_rect,
-    web_engine_field_rect_w, web_engine_reset_btn_rect_w, web_engine_row_rect_w,
-    web_engine_row_toggle_rect_w, web_engine_save_btn_rect,
+    settings_hotkey_custom_btn_rect_w, settings_row_rect_w, settings_theme_btn_rect_w,
+    settings_update_btn_rect_w, settings_web_engines_btn_rect_w, url_title_input_w,
+    url_value_input_w, web_engine_action_btn_rect_w, web_engine_add_btn_rect_w,
+    web_engine_cancel_btn_rect, web_engine_field_rect_w, web_engine_reset_btn_rect_w,
+    web_engine_row_rect_w, web_engine_row_toggle_rect_w, web_engine_save_btn_rect,
 };
 use super::presentation::{result_can_pin, result_can_reveal, result_supports_action_panel};
 use super::types::{
@@ -92,6 +92,18 @@ impl UiState {
             }
         }
         None
+    }
+
+    /// Visual row index whose card contains `(x, y)` (accounting for `settings_scroll`), or
+    /// `None` outside all visible rows. Pointer clicks anchor the keyboard focus to this row,
+    /// so the index always matches what is on screen no matter how rows are ordered.
+    pub fn settings_row_at(&self, x: i32, y: i32) -> Option<usize> {
+        let (win_w, _) = self.window_size();
+        let scroll = self.settings_scroll;
+        let vis = self.settings_visible_rows();
+        let dy = -(scroll as i32) * (SETTINGS_ROW_H + SETTINGS_ROW_GAP);
+        (scroll..(scroll + vis).min(SETTINGS_ROW_COUNT))
+            .find(|&row| offset_rect_y(settings_row_rect_w(row, win_w), dy).contains(x, y))
     }
 
     pub fn hit_test_settings(&self, x: i32, y: i32) -> Option<SettingsHit> {
@@ -665,15 +677,23 @@ impl UiState {
         let prev_autostart = self.settings.autostart;
         let was_recording = self.hotkey_recording;
         let hit = self.hit_test_settings(x, y);
+        // Pointer interaction is not keyboard navigation (`:focus-visible` semantics): hide the
+        // focus ring, and anchor subsequent keyboard navigation at the row actually clicked.
+        // The row index comes from layout geometry, never from hand-written indices, so it can
+        // not drift when rows are inserted or reordered.
+        self.settings_focus_visible = false;
+        if hit.is_some()
+            && let Some(row) = self.settings_row_at(x, y)
+        {
+            self.settings_focus = Some(row);
+        }
         if matches!(hit, Some(SettingsHit::HotkeyCustom)) {
-            self.settings_focus = SettingsRow::Hotkey.index();
             self.hotkey_recording = !self.hotkey_recording;
             return UiCommand::SetHotkeyRecording(self.hotkey_recording);
         }
         self.hotkey_recording = false;
         let changed = match hit {
             Some(SettingsHit::Hotkey(mode)) => {
-                self.settings_focus = SettingsRow::Hotkey.index();
                 if matches!(self.settings.hotkey, HotkeyMode::Custom { .. }) {
                     self.last_custom_hotkey = Some(self.settings.hotkey);
                 }
@@ -682,22 +702,18 @@ impl UiState {
             }
             Some(SettingsHit::HotkeyCustom) => unreachable!(),
             Some(SettingsHit::Theme(mode)) => {
-                self.settings_focus = SettingsRow::Theme.index();
                 self.settings.theme = mode;
                 true
             }
             Some(SettingsHit::AutostartToggle) => {
-                self.settings_focus = SettingsRow::Autostart.index();
                 self.settings.autostart = !self.settings.autostart;
                 true
             }
             Some(SettingsHit::ConfirmSysCommandsToggle) => {
-                self.settings_focus = SettingsRow::ConfirmSysCommands.index();
                 self.settings.confirm_sys_commands = !self.settings.confirm_sys_commands;
                 true
             }
             Some(SettingsHit::GridCols(delta)) => {
-                self.settings_focus = SettingsRow::GridSize.index();
                 self.settings_grid_axis_rows = false;
                 self.settings.grid_cols = (self.grid_cols() as isize + delta as isize).clamp(
                     crate::model::MIN_GRID_COLS as isize,
@@ -707,7 +723,6 @@ impl UiState {
                 true
             }
             Some(SettingsHit::GridRows(delta)) => {
-                self.settings_focus = SettingsRow::GridSize.index();
                 self.settings_grid_axis_rows = true;
                 self.settings.grid_rows = (self.grid_rows() as isize + delta as isize).clamp(
                     crate::model::MIN_GRID_ROWS as isize,
@@ -717,19 +732,15 @@ impl UiState {
                 true
             }
             Some(SettingsHit::EverythingAction) => {
-                self.settings_focus = SettingsRow::Everything.index();
                 return UiCommand::EverythingAction;
             }
             Some(SettingsHit::RestartAsAdmin) => {
-                self.settings_focus = SettingsRow::Admin.index();
                 return UiCommand::RestartAsAdmin;
             }
             Some(SettingsHit::UpdateAction) => {
-                self.settings_focus = SettingsRow::Update.index();
                 return UiCommand::UpdateAction;
             }
             Some(SettingsHit::OpenWebEngines) => {
-                self.settings_focus = SettingsRow::WebEngines.index();
                 self.open_web_engines();
                 return if was_recording {
                     UiCommand::SetHotkeyRecording(false)
@@ -752,6 +763,9 @@ impl UiState {
     }
 
     fn handle_click_web_engines(&mut self, x: i32, y: i32) -> UiCommand {
+        // Pointer activity inside the sub-view also leaves Settings' keyboard-navigation mode,
+        // so returning with Esc/Back never resurrects the focus ring.
+        self.settings_focus_visible = false;
         if BACK_BTN_RECT.contains(x, y) {
             if self.web_engine_form.is_some() {
                 self.web_engine_form = None;
@@ -1389,37 +1403,46 @@ impl UiState {
             self.view = ViewMode::Grid;
             return UiCommand::None;
         }
-        match key {
-            Key::Up | Key::Down | Key::Home | Key::End => {
-                let was_recording = self.hotkey_recording;
-                self.hotkey_recording = false;
-                match key {
-                    Key::Up => {
-                        self.settings_focus = self.settings_focus.saturating_sub(1);
-                    }
-                    Key::Down => {
-                        self.settings_focus = (self.settings_focus + 1).min(SETTINGS_ROW_COUNT - 1);
-                    }
-                    Key::Home => {
-                        self.settings_focus = 0;
-                    }
-                    Key::End => {
-                        self.settings_focus = SETTINGS_ROW_COUNT - 1;
-                    }
-                    _ => unreachable!(),
-                }
-                self.ensure_settings_visible();
-                return if was_recording {
-                    UiCommand::SetHotkeyRecording(false)
-                } else {
-                    UiCommand::None
-                };
-            }
-            _ => {}
+        // Arrow/Home/End navigation always engages keyboard mode and shows the focus ring.
+        // With no anchor yet (fresh mouse-opened Settings) ↓ picks the first row and ↑ the last;
+        // after a pointer click the first arrow continues from the clicked row.
+        let last_row = SETTINGS_ROW_COUNT - 1;
+        let nav = match key {
+            Key::Up => Some(match self.settings_focus {
+                Some(row) => row.saturating_sub(1),
+                None => last_row,
+            }),
+            Key::Down => Some(match self.settings_focus {
+                Some(row) => (row + 1).min(last_row),
+                None => 0,
+            }),
+            Key::Home => Some(0),
+            Key::End => Some(last_row),
+            _ => None,
+        };
+        if let Some(row) = nav {
+            let was_recording = self.hotkey_recording;
+            self.hotkey_recording = false;
+            self.settings_focus = Some(row);
+            self.settings_focus_visible = true;
+            self.ensure_settings_visible();
+            return if was_recording {
+                UiCommand::SetHotkeyRecording(false)
+            } else {
+                UiCommand::None
+            };
         }
 
+        // Row-targeted keys (← → Enter Tab) only act on a focused/anchored row; without either
+        // they must not silently mutate a row the user cannot see.
+        let Some(focus) = self.settings_focus else {
+            return UiCommand::None;
+        };
+        // Touching the anchored row with the keyboard reveals the ring on that row too.
+        self.settings_focus_visible = true;
+
         let prev_autostart = self.settings.autostart;
-        let changed = match SettingsRow::from_index(self.settings_focus) {
+        let changed = match SettingsRow::from_index(focus) {
             Some(SettingsRow::Hotkey) => match key {
                 Key::Enter => {
                     self.hotkey_recording = !self.hotkey_recording;
@@ -2350,7 +2373,19 @@ mod tests {
 
         let mut s = UiState::default();
         s.open_settings();
-        assert_eq!(s.settings_focus, SettingsRow::Hotkey.index());
+        // Opened via pointer: no row anchor and no focus ring, and row keys must not mutate a
+        // row the user cannot see.
+        assert_eq!(s.settings_focus, None);
+        assert!(!s.settings_focus_visible);
+        assert!(!s.settings_row_focused(0));
+        assert_eq!(s.handle_key(Key::Right), UiCommand::None);
+        assert_eq!(s.settings.hotkey, HotkeyMode::AltSpace);
+
+        // First ↓ engages keyboard mode on the first row and shows the ring.
+        assert_eq!(s.handle_key(Key::Down), UiCommand::None);
+        assert_eq!(s.settings_focus, Some(SettingsRow::Hotkey.index()));
+        assert!(s.settings_focus_visible);
+        assert!(s.settings_row_focused(SettingsRow::Hotkey.index()));
 
         // Row 0: Hotkey preset toggle when no custom hotkey is set
         let cmd = s.handle_key(Key::Right);
@@ -2382,9 +2417,9 @@ mod tests {
             UiCommand::SetHotkeyRecording(false)
         );
         assert!(!s.hotkey_recording);
-        assert_eq!(s.settings_focus, SettingsRow::Theme.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Theme.index()));
         assert_eq!(s.handle_key(Key::Up), UiCommand::None);
-        assert_eq!(s.settings_focus, SettingsRow::Hotkey.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Hotkey.index()));
 
         // Row 0: Capture custom hotkey and verify Left/Right cycles without losing it
         assert_eq!(
@@ -2439,9 +2474,9 @@ mod tests {
         );
         assert_eq!(s.handle_key(Key::End), UiCommand::SetHotkeyRecording(false));
         assert!(!s.hotkey_recording);
-        assert_eq!(s.settings_focus, SettingsRow::WebEngines.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::WebEngines.index()));
         assert_eq!(s.handle_key(Key::Home), UiCommand::None);
-        assert_eq!(s.settings_focus, SettingsRow::Hotkey.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Hotkey.index()));
 
         // Row 1: Theme cycle forward & backward + vertical centering geometry check
         let win_w = s.window_size().0;
@@ -2453,7 +2488,9 @@ mod tests {
         }
 
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, SettingsRow::Theme.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Theme.index()));
+        assert!(s.settings_row_focused(SettingsRow::Theme.index()));
+        assert!(!s.settings_row_focused(SettingsRow::Hotkey.index()));
         let cmd = s.handle_key(Key::Right);
         assert_eq!(s.settings.theme, ThemeMode::Dark);
         assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
@@ -2463,7 +2500,7 @@ mod tests {
 
         // Row 2: Autostart toggle
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, SettingsRow::Autostart.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Autostart.index()));
         let cmd = s.handle_key(Key::Enter);
         assert!(s.settings.autostart);
         assert!(matches!(
@@ -2476,7 +2513,7 @@ mod tests {
 
         // Row 3: Grid cols & rows steppers (Enter toggles axis)
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, SettingsRow::GridSize.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::GridSize.index()));
         let orig_cols = s.grid_cols();
         let orig_rows = s.grid_rows();
         assert!(matches!(
@@ -2494,7 +2531,10 @@ mod tests {
 
         // Row 4: Confirm system commands toggle
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, SettingsRow::ConfirmSysCommands.index());
+        assert_eq!(
+            s.settings_focus,
+            Some(SettingsRow::ConfirmSysCommands.index())
+        );
         let before_confirm = s.settings.confirm_sys_commands;
         let cmd = s.handle_key(Key::Enter);
         assert_ne!(s.settings.confirm_sys_commands, before_confirm);
@@ -2504,7 +2544,7 @@ mod tests {
 
         // Row 5: Everything action on NotInstalled / StartFailed, no-op on Starting / Running
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, SettingsRow::Everything.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Everything.index()));
         s.everything_status = EverythingStatus::NotInstalled;
         assert_eq!(s.handle_key(Key::Enter), UiCommand::EverythingAction);
         s.everything_status = EverythingStatus::StartFailed {
@@ -2520,7 +2560,7 @@ mod tests {
 
         // Row 6: Admin restart when not elevated, no-op when elevated
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, SettingsRow::Admin.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Admin.index()));
         s.is_admin = false;
         assert_eq!(s.handle_key(Key::Enter), UiCommand::RestartAsAdmin);
         s.is_admin = true;
@@ -2528,12 +2568,13 @@ mod tests {
 
         // Row 7: Update action when idle, no-op when busy
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, SettingsRow::Update.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Update.index()));
+        assert!(s.settings_row_focused(SettingsRow::Update.index()));
         assert_eq!(s.handle_key(Key::Enter), UiCommand::UpdateAction);
         s.update_status = crate::updater::UpdateStatus::Checking;
         assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
 
-        // Mouse click focus synchronization across all 9 rows
+        // Mouse click focus synchronization across all 9 rows (without showing keyboard ring)
         s.is_admin = false;
         s.everything_status = EverythingStatus::NotInstalled;
         s.update_status = crate::updater::UpdateStatus::Idle;
@@ -2546,7 +2587,8 @@ mod tests {
         // Row 8: OpenWebEngines
         let web_btn = settings_web_engines_btn_rect_w(win_w);
         assert_eq!(click_center(&mut s, web_btn), UiCommand::None);
-        assert_eq!(s.settings_focus, SettingsRow::WebEngines.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::WebEngines.index()));
+        assert!(!s.settings_focus_visible);
         assert_eq!(s.view, ViewMode::WebEngines);
         assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
         assert_eq!(s.view, ViewMode::Settings);
@@ -2557,7 +2599,8 @@ mod tests {
             click_center(&mut s, custom_btn),
             UiCommand::SetHotkeyRecording(true)
         );
-        assert_eq!(s.settings_focus, SettingsRow::Hotkey.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Hotkey.index()));
+        assert!(!s.settings_focus_visible);
         // Click again to stop recording
         assert_eq!(
             click_center(&mut s, custom_btn),
@@ -2570,7 +2613,8 @@ mod tests {
             click_center(&mut s, theme_btn),
             UiCommand::UpdateSettings { .. }
         ));
-        assert_eq!(s.settings_focus, SettingsRow::Theme.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Theme.index()));
+        assert!(!s.settings_focus_visible);
 
         // Row 2: AutostartToggle
         let auto_tg = settings_autostart_toggle_rect_w(win_w);
@@ -2578,7 +2622,8 @@ mod tests {
             click_center(&mut s, auto_tg),
             UiCommand::UpdateSettings { .. }
         ));
-        assert_eq!(s.settings_focus, SettingsRow::Autostart.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Autostart.index()));
+        assert!(!s.settings_focus_visible);
 
         // Row 3: GridCols / GridRows
         let (cols_minus, _, _) = settings_grid_stepper_rects_w(false, win_w);
@@ -2586,7 +2631,8 @@ mod tests {
             click_center(&mut s, cols_minus),
             UiCommand::UpdateSettings { .. }
         ));
-        assert_eq!(s.settings_focus, SettingsRow::GridSize.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::GridSize.index()));
+        assert!(!s.settings_focus_visible);
         let win_w = s.window_size().0;
 
         // Row 4: ConfirmSysCommandsToggle
@@ -2595,30 +2641,138 @@ mod tests {
             click_center(&mut s, confirm_tg),
             UiCommand::UpdateSettings { .. }
         ));
-        assert_eq!(s.settings_focus, SettingsRow::ConfirmSysCommands.index());
+        assert_eq!(
+            s.settings_focus,
+            Some(SettingsRow::ConfirmSysCommands.index())
+        );
+        assert!(!s.settings_focus_visible);
 
         // Row 5: EverythingAction
         let ev_btn = settings_everything_btn_rect_w(win_w);
         assert_eq!(click_center(&mut s, ev_btn), UiCommand::EverythingAction);
-        assert_eq!(s.settings_focus, SettingsRow::Everything.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Everything.index()));
+        assert!(!s.settings_focus_visible);
 
         // Row 6: RestartAsAdmin
         let admin_btn = settings_admin_btn_rect_w(win_w);
         assert_eq!(click_center(&mut s, admin_btn), UiCommand::RestartAsAdmin);
-        assert_eq!(s.settings_focus, SettingsRow::Admin.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Admin.index()));
+        assert!(!s.settings_focus_visible);
 
         // Row 7: UpdateAction
         let upd_btn = settings_update_btn_rect_w(win_w);
         assert_eq!(click_center(&mut s, upd_btn), UiCommand::UpdateAction);
-        assert_eq!(s.settings_focus, SettingsRow::Update.index());
+        assert_eq!(s.settings_focus, Some(SettingsRow::Update.index()));
+        assert!(!s.settings_focus_visible);
 
         // Home/End/Escape
         s.handle_key(Key::Home);
-        assert_eq!(s.settings_focus, 0);
+        assert_eq!(s.settings_focus, Some(0));
         s.handle_key(Key::End);
-        assert_eq!(s.settings_focus, SETTINGS_ROW_COUNT - 1);
+        assert_eq!(s.settings_focus, Some(SETTINGS_ROW_COUNT - 1));
+        assert!(s.settings_row_focused(SETTINGS_ROW_COUNT - 1));
         assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
         assert_eq!(s.view, ViewMode::Grid);
+
+        // Reopening resets to pointer mode (no anchor, no ring); ↑ selects the last row.
+        s.open_settings();
+        assert_eq!(s.settings_focus, None);
+        assert!(!s.settings_focus_visible);
+        assert_eq!(s.handle_key(Key::Up), UiCommand::None);
+        assert_eq!(s.settings_focus, Some(SETTINGS_ROW_COUNT - 1));
+        assert!(s.settings_row_focused(SETTINGS_ROW_COUNT - 1));
+    }
+
+    #[test]
+    fn settings_pointer_clicks_anchor_correct_row_without_showing_keyboard_ring() {
+        use crate::ui_state::layout::{
+            Rect, WIN_W, settings_admin_btn_rect_w, settings_autostart_toggle_rect_w,
+            settings_confirm_sys_toggle_rect_w, settings_everything_btn_rect_w,
+            settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_theme_btn_rect_w,
+            settings_update_btn_rect_w, settings_web_engines_btn_rect_w,
+        };
+
+        let mut s = UiState::default();
+        s.open_settings();
+        assert_eq!(s.settings_focus, None);
+        assert!(!s.settings_focus_visible);
+
+        // Clicking the update row's 「检查更新」 button anchors row 7 (never the row above)
+        // and does not show the keyboard focus ring.
+        s.update_status = crate::updater::UpdateStatus::Idle;
+        let upd_btn = settings_update_btn_rect_w(WIN_W);
+        assert_eq!(
+            s.hit_test_settings(upd_btn.left + 5, upd_btn.top + 5),
+            Some(SettingsHit::UpdateAction)
+        );
+        assert_eq!(
+            s.handle_click(upd_btn.left + 5, upd_btn.top + 5),
+            UiCommand::UpdateAction
+        );
+        assert_eq!(s.settings_focus, Some(7));
+        assert!(!s.settings_focus_visible);
+        for row in 0..SETTINGS_ROW_COUNT {
+            assert!(
+                !s.settings_row_focused(row),
+                "row {row} ring must stay hidden after a pointer click"
+            );
+        }
+
+        // Arrow keys resume from the clicked row; only then does the ring appear.
+        assert_eq!(s.handle_key(Key::Up), UiCommand::None);
+        assert_eq!(s.settings_focus, Some(6));
+        assert!(s.settings_row_focused(6));
+        assert!(!s.settings_row_focused(5));
+
+        // A row-targeted key on the pointer-anchored row reveals the ring there and acts on it.
+        let theme_btn = settings_theme_btn_rect_w(ThemeMode::Dark, WIN_W);
+        s.handle_click(theme_btn.left + 5, theme_btn.top + 5);
+        assert_eq!(s.settings_focus, Some(1));
+        assert!(!s.settings_focus_visible);
+        assert!(matches!(
+            s.handle_key(Key::Right),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert!(s.settings_row_focused(1));
+        assert_eq!(s.settings.theme, ThemeMode::System);
+
+        // Every clickable settings control anchors its own visual row (derived from layout
+        // geometry, so it cannot drift when rows are inserted or reordered).
+        let cases: [(Rect, usize); 8] = [
+            (settings_hotkey_btn_rect_w(HotkeyMode::DoubleCtrl, WIN_W), 0),
+            (settings_autostart_toggle_rect_w(WIN_W), 2),
+            (settings_grid_stepper_rects_w(false, WIN_W).2, 3),
+            (settings_confirm_sys_toggle_rect_w(WIN_W), 4),
+            (settings_everything_btn_rect_w(WIN_W), 5),
+            (settings_admin_btn_rect_w(WIN_W), 6),
+            (settings_update_btn_rect_w(WIN_W), 7),
+            (settings_web_engines_btn_rect_w(WIN_W), 8),
+        ];
+        for (rect, want_row) in cases {
+            s.view = ViewMode::Settings;
+            // Pin the grid to its minimum so `window_size()` stays `(WIN_W, WIN_H)` and every
+            // WIN_W-based rect above matches what `hit_test_settings` sees.
+            s.settings.grid_cols = crate::model::MIN_GRID_COLS;
+            s.settings.grid_rows = crate::model::MIN_GRID_ROWS;
+            s.is_admin = false;
+            s.everything_status = EverythingStatus::NotInstalled;
+            s.update_status = crate::updater::UpdateStatus::Idle;
+            s.settings_focus_visible = true; // force-visible to prove clicks clear it
+            let x = rect.left + 5;
+            let y = rect.top + 5;
+            assert!(s.hit_test_settings(x, y).is_some(), "control at {rect:?}");
+            s.handle_click(x, y);
+            assert_eq!(s.settings_focus, Some(want_row), "rect {rect:?}");
+            assert!(!s.settings_focus_visible, "pointer click must hide ring");
+            assert!(!s.settings_row_focused(want_row));
+        }
+
+        // Returning from the WebEngines sub-view after pointer interaction stays ring-free.
+        s.view = ViewMode::WebEngines;
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Settings);
+        assert_eq!(s.settings_focus, Some(8));
+        assert!(!s.settings_focus_visible);
     }
 
     #[test]
