@@ -52,6 +52,27 @@ Engineering guide for AI coding agents working in `d:\projects\launcher`.
 14. **SearchList UX rules (usability audit)**: never render raw `calc:` / `cmd:` / `ms-settings:` schemes or duplicate web URLs in row subtitles — always go through `ui_state::result_subtitle()`. Virtual rows (`calc:`/`cmd:`/`ms-settings:`) and URL rows expose no meaningless file actions: pin/reveal quick buttons, the `Tab` ActionPanel and `Ctrl+Enter` reveal are gated by `result_can_pin()` / `result_can_reveal()` / `result_supports_action_panel()`; `Tab` is the only ActionPanel trigger (`→`/`VK_RIGHT` never opens it). Empty states use `search_empty_copy()` (blank query → start prompt + trigger cheatsheet; no match → what was searched + `?` recovery hint; Everything offline noted in plain words), and leading whitespace typed on the Grid is ignored instead of entering a blank SearchList. Keep the search-bar placeholder listing all triggers (`算式` / `>` / `?`), the `×` clear button, the engine cheatsheet footer while typing `?`, and hover labels for the quick buttons.
 15. **Visual tokens, control states & glyphs (Apple UI audit)**: hover fill must match the surface — `hover` for large targets directly on `bg` (grid tile, action row, add tile, back button, drag source), `control_hover` for compact controls on `panel_bg`/`input_bg` (neutral buttons, tabs, recent chips, clear button, gear), `row_btn_hover` for quick buttons on `list_sel`; never reuse `hover` on panel controls (it was ~1.02:1, invisible). Button state priority lives in `primitives::button_colors`: disabled → primary → active (accent fill = selected) → neutral. Disabled controls show `faint` text + `border` outline (never accent fill) and ignore hover; the grid-size stepper hit-test in `input.rs` must stay in sync with the enabled bounds (`value > MIN` / `value < MAX`) so clicks at a limit return `None` and emit no `UpdateSettings`. Neutral buttons/tabs/chips outline with `btn_border`, inputs with `field_border`, add-tile/drag outlines with `dashed` (≥3:1 on `bg`), scrollbar thumb is 6px wide in `scrollbar` (≥3:1 on `bg`). Controls use Segoe MDL2 Assets glyphs at `F_ICON`: stepper `E738` minus / `E710` plus via `draw_glyph_button`, quick buttons `E840` pin / `E8B7` reveal — do not revert to YaHei ASCII `-`/`+` or `E718`/`E838` (measured poorly centered / ambiguous). The grid `+ 添加` tile uses `E710` at `F_ICON_LARGE` (25px ink matched to app icons; the 15px glyph read as underweight) inside the same `cell.top + 8 .. +42` icon box as shortcut tiles. Optical rhythm is measured, not guessed: search rows use `row.top + 5 .. +27` / `+27 .. bottom − 7`; action preview uses title `preview.top + 94 .. +122`, divider `+134`, meta `+148 + i*32` (≈20px ink gaps); settings stepper groups are separated by `SETTINGS_STEPPER_GROUP_GAP = 32` so the 「行」 label hugs its own minus button. Any palette change must keep `light_and_dark_meet_wcag_aa_contrast` green (text ≥4.5:1, non-text ≥3:1, plus the hover/border step assertions). See `docs/architecture.md` §7.1.
 
+## Pre-Commit Hooks
+
+Enable the native `.githooks/pre-commit` hook once per clone (idempotent; skips without overwriting if `core.hooksPath` already points elsewhere):
+
+```powershell
+pwsh -File scripts/enable-hooks.ps1
+```
+
+Disable hooks and restore Git's default `.git/hooks` directory:
+
+```powershell
+pwsh -File scripts/enable-hooks.ps1 -Disable
+```
+
+What `.githooks/pre-commit` checks on staged files:
+- Exits cleanly on empty commits (no staged files).
+- Verifies Rust formatting on staged `.rs` files (`cargo fmt --check` / `rustfmt --edition 2024`).
+- Runs `scripts/check-staged.ps1 -Staged` to block PEM private keys (such as `UPDATE_SIGNING_KEY`), disallowed build outputs (`.exe`, `.dll`, `.pdb`, `.log`, `target/`, `dist/`, `vendor/`), and oversized binary assets (`> 512 KiB`).
+
+Emergency bypass: `git commit --no-verify` skips only the local hook for that commit and **must not** be used routinely. Fix reported formatting or `POLICY:` violations before committing; GitHub Actions CI still enforces full checks on pull requests.
+
 ## Verification & Release
 
 ```powershell
