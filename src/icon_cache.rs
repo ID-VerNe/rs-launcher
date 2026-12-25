@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC, DIB_RGB_COLORS,
+    DeleteDC, DeleteObject, GetDIBits, GetObjectW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, GetIconInfo, HICON, ICONINFO,
@@ -45,7 +45,9 @@ fn cache_file(dir: &Path, target: &str, large: bool) -> PathBuf {
 
 /// Serializes `(width, height, bgra_bytes)` into the `IC32` binary format.
 pub fn encode_ic32(width: u32, height: u32, bgra: &[u8]) -> Option<Vec<u8>> {
-    let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
     if width == 0 || height == 0 || bgra.len() != expected {
         return None;
     }
@@ -124,7 +126,11 @@ pub fn save_hicon(dir: &Path, target: &str, large: bool, hicon: isize) -> bool {
 
         if !color_bmp.is_null() {
             let mut bm: BITMAP = zeroed();
-            if GetObjectW(color_bmp as _, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) != 0
+            if GetObjectW(
+                color_bmp as _,
+                size_of::<BITMAP>() as i32,
+                &mut bm as *mut _ as *mut _,
+            ) != 0
                 && bm.bmWidth > 0
                 && bm.bmHeight > 0
                 && bm.bmWidth <= 512
@@ -158,14 +164,12 @@ pub fn save_hicon(dir: &Path, target: &str, large: bool, hicon: isize) -> bool {
                         // alpha channel is all zero; otherwise rebuilding with a blank mask draws
                         // them as a solid white rectangle.
                         let has_alpha = bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
-                        if has_alpha {
-                            if let Some(blob) = encode_ic32(w, h, &bgra) {
-                                saved = crate::win_shell::format::write_atomic(
-                                    &cache_file(dir, target, large),
-                                    &blob,
-                                )
-                                .is_ok();
-                            }
+                        if has_alpha && let Some(blob) = encode_ic32(w, h, &bgra) {
+                            saved = crate::win_shell::format::write_atomic(
+                                &cache_file(dir, target, large),
+                                &blob,
+                            )
+                            .is_ok();
                         }
                     }
                 }

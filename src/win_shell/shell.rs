@@ -24,9 +24,9 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 use windows_sys::Win32::UI::Shell::{
     BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, ILCreateFromPathW, ILFree,
     OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO, SEE_MASK_INVOKEIDLIST, SHBrowseForFolderW,
-    SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES,
-    SHGetFileInfoW, SHGetPathFromIDListW, SHOpenFolderAndSelectItems, SHOpenWithDialog,
-    SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
+    SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON,
+    SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetPathFromIDListW, SHOpenFolderAndSelectItems,
+    SHOpenWithDialog, ShellExecuteExW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON, SW_SHOWNORMAL};
 
@@ -75,7 +75,8 @@ pub fn open_target(target: &str) -> bool {
 
 /// Opens the Windows "Open with" dialog for the target file using `SHOpenWithDialog`
 /// (avoiding `rundll32.exe` command-line interpolation).
-pub fn open_with(target: &str) {
+/// Returns `true` when `SHOpenWithDialog` succeeds (`HRESULT >= 0`).
+pub fn open_with(target: &str) -> bool {
     let _com = ComGuard::init_sta();
     let target_w = to_wide(target);
     let info = OPENASINFO {
@@ -83,14 +84,13 @@ pub fn open_with(target: &str) {
         pcszClass: null(),
         oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC,
     };
-    unsafe {
-        SHOpenWithDialog(std::ptr::null_mut(), &info);
-    }
+    unsafe { SHOpenWithDialog(std::ptr::null_mut(), &info) >= 0 }
 }
 
 /// Launches the target with elevated privileges via UAC prompt.
-pub fn run_as_admin(target: &str) {
-    shell_execute(0, "runas", target, None, None, SW_SHOWNORMAL);
+/// Returns `true` when `ShellExecuteW` reports success (`> 32`).
+pub fn run_as_admin(target: &str) -> bool {
+    shell_execute(0, "runas", target, None, None, SW_SHOWNORMAL) > 32
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +143,8 @@ pub fn reveal_in_explorer(target: &str) -> bool {
 }
 
 /// Opens the Windows Properties dialog for the target.
-pub fn show_properties(hwnd: isize, target: &str) {
+/// Returns `true` when `ShellExecuteExW` reports success (non-zero).
+pub fn show_properties(hwnd: isize, target: &str) -> bool {
     let verb_w = to_wide("properties");
     let file_w = to_wide(target);
 
@@ -155,7 +156,7 @@ pub fn show_properties(hwnd: isize, target: &str) {
         info.lpVerb = verb_w.as_ptr();
         info.lpFile = file_w.as_ptr();
         info.nShow = SW_SHOWNORMAL;
-        ShellExecuteExW(&mut info);
+        ShellExecuteExW(&mut info) != 0
     }
 }
 
@@ -166,10 +167,7 @@ pub fn show_properties(hwnd: isize, target: &str) {
 #[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn FileTimeToSystemTime(
-        lp_file_time: *const FILETIME,
-        lp_system_time: *mut SYSTEMTIME,
-    ) -> i32;
+    fn FileTimeToSystemTime(lp_file_time: *const FILETIME, lp_system_time: *mut SYSTEMTIME) -> i32;
 }
 
 fn filetime_to_string(ft: FILETIME) -> String {
@@ -270,10 +268,15 @@ pub fn get_file_meta(target: &str, kind: ShortcutKind) -> FileMeta {
 // Icon extraction
 // ============================================================================
 
-struct ComGuard(bool);
+/// RAII guard for a thread-local COM Single-Threaded Apartment (STA).
+///
+/// Pooled icon worker threads construct one `ComGuard::init_sta()` before entering their loop so
+/// shell link (`.lnk`) resolution reuses the same STA apartment across jobs.
+pub struct ComGuard(bool);
 
 impl ComGuard {
-    fn init_sta() -> Self {
+    /// Initializes COM in STA mode (`COINIT_APARTMENTTHREADED`) for the current thread.
+    pub fn init_sta() -> Self {
         let hr = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
         // S_OK (0) or S_FALSE (1) require matching CoUninitialize; RPC_E_CHANGED_MODE does not.
         Self(hr == 0 || hr == 1)
@@ -290,13 +293,9 @@ impl Drop for ComGuard {
     }
 }
 
-/// Extracts a shell icon (`HICON` as `isize`) for a target file, folder, or URL.
-/// Caller owns the returned handle and should release it with `destroy_hicon`.
-pub fn extract_icon_hicon(target: &str, large: bool) -> Option<isize> {
-    // Worker threads calling SHGetFileInfoW on .lnk files need COM initialized (STA)
-    // so shell link handlers can resolve target executable icons instead of returning
-    // the generic blank document icon.
-    let _com = ComGuard::init_sta();
+/// Extracts a shell icon (`HICON` as `isize`) on a thread that already holds a [`ComGuard`] STA
+/// apartment. Caller owns the returned handle and should release it with [`destroy_hicon`].
+pub fn extract_icon_hicon_in_sta(_com: &ComGuard, target: &str, large: bool) -> Option<isize> {
     let target_w = to_wide(target);
     let size_flag = if large {
         SHGFI_LARGEICON
@@ -337,6 +336,16 @@ pub fn extract_icon_hicon(target: &str, large: bool) -> Option<isize> {
     } else {
         None
     }
+}
+
+/// Extracts a shell icon (`HICON` as `isize`) for a target file, folder, or URL.
+/// Caller owns the returned handle and should release it with `destroy_hicon`.
+pub fn extract_icon_hicon(target: &str, large: bool) -> Option<isize> {
+    // Worker threads calling SHGetFileInfoW on .lnk files need COM initialized (STA)
+    // so shell link handlers can resolve target executable icons instead of returning
+    // the generic blank document icon.
+    let com = ComGuard::init_sta();
+    extract_icon_hicon_in_sta(&com, target, large)
 }
 
 /// Destroys an `HICON` returned by `extract_icon_hicon`.

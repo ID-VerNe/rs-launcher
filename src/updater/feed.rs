@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -39,6 +39,66 @@ pub(crate) fn system_curl_path_from(system_root: Option<&OsStr>) -> PathBuf {
         Some(root) if !root.is_empty() => PathBuf::from(root).join("System32").join("curl.exe"),
         _ => PathBuf::from(FALLBACK_CURL_PATH),
     }
+}
+
+/// Error returned by [`curl_download_to_file`], distinguishing spawn failures
+/// from non-zero `curl.exe` exit statuses.
+#[derive(Debug)]
+pub(crate) enum CurlDownloadError {
+    Spawn(std::io::Error),
+    NonZeroStatus,
+}
+
+fn build_curl_download_command(
+    url: &str,
+    dest: &Path,
+    max_time_secs: u64,
+    user_agent: &str,
+) -> Command {
+    let max_time = max_time_secs.to_string();
+    let mut cmd = Command::new(system_curl_path());
+    cmd.args([
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        &max_time,
+        "-A",
+        user_agent,
+    ])
+    .arg("-o")
+    .arg(dest)
+    .args(["--", url]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+fn run_curl_command(mut cmd: Command) -> Result<(), CurlDownloadError> {
+    let status = cmd.status().map_err(CurlDownloadError::Spawn)?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(CurlDownloadError::NonZeroStatus)
+    }
+}
+
+/// Downloads an HTTPS `url` to `dest` via system `curl.exe` with hardened flags
+/// (`--proto =https --proto-redir =https --`) and `CREATE_NO_WINDOW` on Windows.
+pub(crate) fn curl_download_to_file(
+    url: &str,
+    dest: &Path,
+    max_time_secs: u64,
+    user_agent: &str,
+) -> Result<(), CurlDownloadError> {
+    run_curl_command(build_curl_download_command(
+        url,
+        dest,
+        max_time_secs,
+        user_agent,
+    ))
 }
 
 /// Validates that `url` uses `https://`, contains no userinfo or control characters,
@@ -214,7 +274,10 @@ pub(crate) fn extract_json_str(json: &str, key: &str) -> Option<String> {
 
 pub(crate) fn extract_json_u64(json: &str, key: &str) -> Option<u64> {
     let after_colon = find_top_level_value(json, key)?;
-    let digits: String = after_colon.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = after_colon
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     digits.parse().ok()
 }
 
@@ -326,32 +389,10 @@ fn fetch_manifest_json(url: &str) -> Result<String, String> {
         std::process::id(),
         seq
     ));
-    let mut cmd = Command::new(system_curl_path());
-    cmd.args([
-        "-fsSL",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        "12",
-        "-A",
-        "rs-launcher-updater",
-        "-o",
-        &tmp.to_string_lossy(),
-        "--",
-        url,
-    ]);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let ok = cmd
-        .status()
-        .map_err(|e| format!("无法启动 curl: {e}"))?
-        .success();
-    let content = if ok {
-        fs::read_to_string(&tmp).map_err(|e| format!("读取更新清单失败: {e}"))
-    } else {
-        Err("无法获取更新信息".to_string())
+    let content = match curl_download_to_file(url, &tmp, 12, "rs-launcher-updater") {
+        Ok(()) => fs::read_to_string(&tmp).map_err(|e| format!("读取更新清单失败: {e}")),
+        Err(CurlDownloadError::Spawn(e)) => return Err(format!("无法启动 curl: {e}")),
+        Err(CurlDownloadError::NonZeroStatus) => Err("无法获取更新信息".to_string()),
     };
     let _ = fs::remove_file(&tmp);
     content
@@ -390,7 +431,10 @@ mod tests {
     fn parse_manifest_extracts_all_fields() {
         let info = parse_manifest_with_key(SAMPLE, None).unwrap();
         assert_eq!(info.version, "2026.1224.102500");
-        assert_eq!(info.installer_name, "rs-launcher-setup-2026.1224.102500.exe");
+        assert_eq!(
+            info.installer_name,
+            "rs-launcher-setup-2026.1224.102500.exe"
+        );
         assert!(info.installer_sha256.is_some());
         assert!(info.notes.contains("updater"));
     }
@@ -482,13 +526,77 @@ mod tests {
     #[test]
     fn system_curl_path_resolves_system_root_or_fallback() {
         let custom = system_curl_path_from(Some(OsStr::new(r"D:\Win")));
-        assert_eq!(custom, PathBuf::from(r"D:\Win").join("System32").join("curl.exe"));
+        assert_eq!(
+            custom,
+            PathBuf::from(r"D:\Win").join("System32").join("curl.exe")
+        );
 
         let fallback_none = system_curl_path_from(None);
         assert_eq!(fallback_none, PathBuf::from(FALLBACK_CURL_PATH));
 
         let fallback_empty = system_curl_path_from(Some(OsStr::new("")));
         assert_eq!(fallback_empty, PathBuf::from(FALLBACK_CURL_PATH));
+    }
+
+    #[test]
+    fn build_curl_download_command_sets_hardened_args_in_order() {
+        let dest = Path::new("/tmp/rs_launcher_test_out.bin");
+        let url = "https://github.com/ID-VerNe/rs-launcher/releases/latest/download/update.json";
+        let cmd = build_curl_download_command(url, dest, 12, "rs-launcher-updater");
+
+        assert_eq!(cmd.get_program(), system_curl_path().as_os_str());
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert_eq!(
+            args,
+            vec![
+                OsStr::new("-fsSL"),
+                OsStr::new("--proto"),
+                OsStr::new("=https"),
+                OsStr::new("--proto-redir"),
+                OsStr::new("=https"),
+                OsStr::new("--max-time"),
+                OsStr::new("12"),
+                OsStr::new("-A"),
+                OsStr::new("rs-launcher-updater"),
+                OsStr::new("-o"),
+                dest.as_os_str(),
+                OsStr::new("--"),
+                OsStr::new(url),
+            ]
+        );
+    }
+
+    #[test]
+    fn run_curl_command_distinguishes_spawn_failure_and_exit_status() {
+        let missing = std::env::temp_dir().join(format!(
+            "rs_launcher_nonexistent_curl_{}",
+            std::process::id()
+        ));
+        let spawn_err = run_curl_command(Command::new(&missing));
+        assert!(matches!(spawn_err, Err(CurlDownloadError::Spawn(_))));
+
+        #[cfg(windows)]
+        let (ok_cmd, fail_cmd) = {
+            let mut ok = Command::new("cmd");
+            ok.args(["/C", "exit", "0"]);
+            let mut fail = Command::new("cmd");
+            fail.args(["/C", "exit", "1"]);
+            (ok, fail)
+        };
+        #[cfg(not(windows))]
+        let (ok_cmd, fail_cmd) = {
+            let mut ok = Command::new("sh");
+            ok.args(["-c", "exit 0"]);
+            let mut fail = Command::new("sh");
+            fail.args(["-c", "exit 1"]);
+            (ok, fail)
+        };
+
+        assert!(run_curl_command(ok_cmd).is_ok());
+        assert!(matches!(
+            run_curl_command(fail_cmd),
+            Err(CurlDownloadError::NonZeroStatus)
+        ));
     }
 
     #[test]

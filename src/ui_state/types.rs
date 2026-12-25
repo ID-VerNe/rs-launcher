@@ -9,6 +9,8 @@ pub enum ViewMode {
     ActionPanel,
     AddView(AddTab),
     Settings,
+    EditShortcut,
+    WebEngines,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,14 +90,154 @@ pub enum UrlField {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesBtn {
+    File,
+    Folder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditField {
+    Name,
+    Target,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsHit {
     Hotkey(HotkeyMode),
+    HotkeyCustom,
     Theme(ThemeMode),
     AutostartToggle,
     GridCols(i32),
     GridRows(i32),
+    EverythingAction,
+    ConfirmSysCommandsToggle,
     RestartAsAdmin,
     UpdateAction,
+    OpenWebEngines,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebEngineField {
+    Label,
+    Keyword,
+    UrlTemplate,
+    HomeUrl,
+}
+
+impl WebEngineField {
+    pub const ALL: [Self; 4] = [Self::Label, Self::Keyword, Self::UrlTemplate, Self::HomeUrl];
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Label => Self::Keyword,
+            Self::Keyword => Self::UrlTemplate,
+            Self::UrlTemplate => Self::HomeUrl,
+            Self::HomeUrl => Self::Label,
+        }
+    }
+
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::Label => Self::HomeUrl,
+            Self::Keyword => Self::Label,
+            Self::UrlTemplate => Self::Keyword,
+            Self::HomeUrl => Self::UrlTemplate,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebEngineForm {
+    pub editing_id: Option<i64>,
+    pub label: String,
+    pub label_edit: super::TextEdit,
+    pub keyword: String,
+    pub keyword_edit: super::TextEdit,
+    pub url_template: String,
+    pub url_template_edit: super::TextEdit,
+    pub home_url: String,
+    pub home_url_edit: super::TextEdit,
+    pub focus: WebEngineField,
+    pub error: Option<String>,
+}
+
+impl WebEngineForm {
+    pub fn new_empty() -> Self {
+        Self {
+            editing_id: None,
+            label: String::new(),
+            label_edit: super::TextEdit::new(),
+            keyword: String::new(),
+            keyword_edit: super::TextEdit::new(),
+            url_template: String::new(),
+            url_template_edit: super::TextEdit::new(),
+            home_url: String::new(),
+            home_url_edit: super::TextEdit::new(),
+            focus: WebEngineField::Label,
+            error: None,
+        }
+    }
+
+    pub fn from_engine(e: &crate::model::WebEngine) -> Self {
+        Self {
+            editing_id: Some(e.id),
+            label_edit: super::TextEdit {
+                cursor: e.label.chars().count(),
+                anchor: None,
+            },
+            label: e.label.clone(),
+            keyword_edit: super::TextEdit {
+                cursor: e.keyword.chars().count(),
+                anchor: None,
+            },
+            keyword: e.keyword.clone(),
+            url_template_edit: super::TextEdit {
+                cursor: e.url_template.chars().count(),
+                anchor: None,
+            },
+            url_template: e.url_template.clone(),
+            home_url_edit: super::TextEdit {
+                cursor: e.home_url.chars().count(),
+                anchor: None,
+            },
+            home_url: e.home_url.clone(),
+            focus: WebEngineField::Label,
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebEngineAction {
+    SetDefault,
+    ToggleEnabled,
+    Edit,
+    MoveUp,
+    MoveDown,
+    Delete,
+}
+
+impl WebEngineAction {
+    pub const ALL: [Self; 6] = [
+        Self::SetDefault,
+        Self::ToggleEnabled,
+        Self::Edit,
+        Self::MoveUp,
+        Self::MoveDown,
+        Self::Delete,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebEngineHit {
+    AddBtn,
+    ResetBtn,
+    Row(usize),
+    RowToggle(usize),
+    Action(WebEngineAction),
+    FormField(WebEngineField),
+    FormSave,
+    FormCancel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +248,8 @@ pub enum Key {
     Right,
     Enter,
     Tab,
+    NextTab,
+    PrevTab,
     Escape,
     Backspace,
     Home,
@@ -118,18 +262,64 @@ pub enum UiCommand {
     None,
     HideWindow,
     QueryChanged(String),
-    Launch { target: String, kind: ShortcutKind, shortcut_id: Option<i64> },
-    ExecuteAction { action: ActionItem, target: String, kind: ShortcutKind },
-    RequestFileMeta { target: String, kind: ShortcutKind },
-    TogglePinResult { name: String, target: String, kind: ShortcutKind },
+    Launch {
+        target: String,
+        kind: ShortcutKind,
+        shortcut_id: Option<i64>,
+    },
+    ExecuteAction {
+        action: ActionItem,
+        target: String,
+        kind: ShortcutKind,
+    },
+    RequestFileMeta {
+        target: String,
+        kind: ShortcutKind,
+    },
+    TogglePinResult {
+        name: String,
+        target: String,
+        kind: ShortcutKind,
+    },
     RevealTarget(String),
-    AddShortcut { name: String, target: String, kind: ShortcutKind },
+    AddShortcut {
+        name: String,
+        target: String,
+        kind: ShortcutKind,
+    },
+    UpdateShortcut {
+        id: i64,
+        name: String,
+        target: String,
+        kind: ShortcutKind,
+        icon_path: Option<String>,
+    },
     RemoveShortcutByTarget(String),
     OpenPortableFilePicker,
     OpenFilePicker,
     OpenFolderPicker,
-    UpdateSettings { settings: AppSettings, prev_autostart: bool },
+    UpdateSettings {
+        settings: AppSettings,
+        prev_autostart: bool,
+    },
+    EverythingAction,
+    SetHotkeyRecording(bool),
     RestartAsAdmin,
     UpdateAction,
     ScanInstalledApps,
+    SaveWebEngine {
+        id: Option<i64>,
+        keyword: String,
+        label: String,
+        url_template: String,
+        home_url: String,
+    },
+    SetDefaultWebEngine(i64),
+    ToggleWebEngineEnabled {
+        id: i64,
+        enabled: bool,
+    },
+    DeleteWebEngine(i64),
+    ReorderWebEngines(Vec<i64>),
+    ResetWebEngines,
 }

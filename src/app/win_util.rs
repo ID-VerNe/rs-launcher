@@ -8,22 +8,22 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, SIZE};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, DeleteObject, GetDC, GetDeviceCaps, GetMonitorInfoW,
-    GetTextExtentPoint32W, HMONITOR, LOGPIXELSX, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject, SetWindowRgn,
+    CreateRoundRectRgn, DeleteObject, GetDC, GetDeviceCaps, GetMonitorInfoW, GetTextExtentPoint32W,
+    HMONITOR, LOGPIXELSX, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    MonitorFromWindow, ReleaseDC, SelectObject, SetWindowRgn,
 };
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::Ime::{
-    CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, ImmGetContext,
-    ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow,
+    CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, ImmGetContext, ImmReleaseContext,
+    ImmSetCandidateWindow, ImmSetCompositionWindow,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, HICON, LoadIconW, PostMessageW, SM_CXSCREEN, SM_CYSCREEN,
 };
 
 use launcher::ui_paint::{F_INPUT, F_NAME};
-use launcher::ui_state::{self, AddTab, UrlField, ViewMode};
-use launcher::win_shell;
+use launcher::ui_state::{self, AddTab, EditField, UrlField, ViewMode, WebEngineField};
 
 use crate::App;
 
@@ -56,30 +56,14 @@ pub unsafe fn load_app_icon() -> HICON {
     LoadIconW(hi, 1usize as *const u16)
 }
 
-/// Queries the effective DPI scale factor for a monitor using `shcore.dll!GetDpiForMonitor`
-/// when available (Win 8.1+), falling back to the primary DC logical DPI.
+/// Queries the effective DPI scale factor for a monitor using `GetDpiForMonitor`,
+/// falling back to the primary DC logical DPI.
 unsafe fn monitor_dpi_scale(hmon: HMONITOR) -> f32 {
     if !hmon.is_null() {
-        type GetDpiForMonitorFn =
-            unsafe extern "system" fn(HMONITOR, i32, *mut u32, *mut u32) -> i32;
-        let lib_name = win_shell::to_wide("shcore.dll");
-        let hmod = GetModuleHandleW(lib_name.as_ptr());
-        let hmod = if hmod.is_null() {
-            LoadLibraryW(lib_name.as_ptr())
-        } else {
-            hmod
-        };
-        if !hmod.is_null() {
-            let proc = GetProcAddress(hmod, b"GetDpiForMonitor\0".as_ptr());
-            if let Some(f) = proc {
-                let get_dpi: GetDpiForMonitorFn = std::mem::transmute(f);
-                let mut dpi_x: u32 = 96;
-                let mut dpi_y: u32 = 96;
-                // MDT_EFFECTIVE_DPI = 0
-                if get_dpi(hmon, 0, &mut dpi_x, &mut dpi_y) == 0 && dpi_x > 0 {
-                    return (dpi_x as f32 / 96.0).max(1.0);
-                }
-            }
+        let mut dpi_x: u32 = 96;
+        let mut dpi_y: u32 = 96;
+        if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0 && dpi_x > 0 {
+            return (dpi_x as f32 / 96.0).max(1.0);
         }
     }
     let dc = GetDC(null_mut());
@@ -205,6 +189,21 @@ pub unsafe fn update_ime_position(hwnd: HWND) {
                 let cand_y = app.px(ui_state::SEARCH_Y + ui_state::SEARCH_H + 2);
                 ((x, comp_y), (x, cand_y))
             }
+            ViewMode::AddView(AddTab::Software) => {
+                let (win_w, _) = app.ui.window_size();
+                let r = ui_state::add_sw_filter_rect_w(win_w);
+                let left_px = app.px(r.left + 12);
+                let right_px = app.px(r.right - 16);
+                let prefix = app
+                    .ui
+                    .add_sw_filter_edit
+                    .prefix_to_cursor(&app.ui.add_sw_filter);
+                let text_w = measure_text_px(hwnd, app.fonts[F_NAME], prefix);
+                let x = (left_px + text_w).min(right_px.max(left_px));
+                let comp_y = app.px(r.top + (r.height() - 18) / 2);
+                let cand_y = app.px(r.bottom + 2);
+                ((x, comp_y), (x, cand_y))
+            }
             ViewMode::AddView(AddTab::Url) => {
                 let (win_w, _) = app.ui.window_size();
                 let (r, text, edit) = match app.ui.url_focus {
@@ -227,6 +226,57 @@ pub unsafe fn update_ime_position(hwnd: HWND) {
                 let comp_y = app.px(r.top + (r.height() - 18) / 2);
                 let cand_y = app.px(r.bottom + 2);
                 ((x, comp_y), (x, cand_y))
+            }
+            ViewMode::EditShortcut => {
+                let (win_w, _) = app.ui.window_size();
+                let (r, text, edit) = match app.ui.edit_focus {
+                    EditField::Name => (
+                        ui_state::url_title_input_w(win_w),
+                        app.ui.edit_name.as_str(),
+                        &app.ui.edit_name_edit,
+                    ),
+                    EditField::Target => (
+                        ui_state::url_value_input_w(win_w),
+                        app.ui.edit_target.as_str(),
+                        &app.ui.edit_target_edit,
+                    ),
+                };
+                let left_px = app.px(r.left + 12);
+                let right_px = app.px(r.right - 16);
+                let prefix = edit.prefix_to_cursor(text);
+                let text_w = measure_text_px(hwnd, app.fonts[F_NAME], prefix);
+                let x = (left_px + text_w).min(right_px.max(left_px));
+                let comp_y = app.px(r.top + (r.height() - 18) / 2);
+                let cand_y = app.px(r.bottom + 2);
+                ((x, comp_y), (x, cand_y))
+            }
+            ViewMode::WebEngines => {
+                if let Some(form) = &app.ui.web_engine_form {
+                    let (win_w, _) = app.ui.window_size();
+                    let r = ui_state::web_engine_field_rect_w(form.focus, win_w);
+                    let (text, edit) = match form.focus {
+                        WebEngineField::Label => (form.label.as_str(), &form.label_edit),
+                        WebEngineField::Keyword => (form.keyword.as_str(), &form.keyword_edit),
+                        WebEngineField::UrlTemplate => {
+                            (form.url_template.as_str(), &form.url_template_edit)
+                        }
+                        WebEngineField::HomeUrl => (form.home_url.as_str(), &form.home_url_edit),
+                    };
+                    let left_px = app.px(r.left + 12);
+                    let right_px = app.px(r.right - 16);
+                    let prefix = edit.prefix_to_cursor(text);
+                    let text_w = measure_text_px(hwnd, app.fonts[F_NAME], prefix);
+                    let x = (left_px + text_w).min(right_px.max(left_px));
+                    let comp_y = app.px(r.top + (r.height() - 18) / 2);
+                    let cand_y = app.px(r.bottom + 2);
+                    ((x, comp_y), (x, cand_y))
+                } else {
+                    let x = app.px(ui_state::OUTER_PAD + 42);
+                    (
+                        (x, app.px(ui_state::SEARCH_Y + 14)),
+                        (x, app.px(ui_state::SEARCH_Y + ui_state::SEARCH_H + 2)),
+                    )
+                }
             }
             _ => {
                 let x = app.px(ui_state::OUTER_PAD + 42);

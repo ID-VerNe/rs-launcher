@@ -3,6 +3,7 @@ pub mod everything_ipc;
 pub mod ranking;
 pub mod run_cmd;
 pub mod scanner;
+pub mod sys_cmd;
 pub mod web;
 pub mod win_settings;
 
@@ -20,12 +21,18 @@ pub use ranking::{
 };
 pub use run_cmd::try_run_cmd_result;
 pub use scanner::{default_app_scan_dirs, scan_dirs_for_apps, scan_installed_apps};
+pub use sys_cmd::{
+    SYS_COMMANDS, SysCommand, find_sys_command, is_destructive_sys_target, is_sys_target,
+    matching_sys_commands,
+};
 pub use web::{
-    WebSearchHit, encode_query_component, is_omnibox_url, parse_direct_url, parse_web_search,
+    WebSearchHit, default_web_engines, derive_home_url, encode_query_component, is_omnibox_url,
+    is_valid_http_url, parse_direct_url, parse_web_search, parse_web_search_with_engines,
+    render_url_template,
 };
 pub use win_settings::{WIN_SETTINGS, WinSettingItem, matching_settings};
 
-use crate::model::{ResultSource, SearchResult, Shortcut, ShortcutKind};
+use crate::model::{ResultSource, SearchResult, Shortcut, ShortcutKind, WebEngine};
 use ranking::{current_unix_secs, file_name_part, rank_results_with_extras_at};
 
 /// Result of `search_all_with_status`, exposing whether Everything IPC succeeded or timed out.
@@ -42,9 +49,10 @@ pub fn search_all(
     query: &str,
     shortcuts: &[Shortcut],
     installed_apps: &[SearchResult],
+    web_engines: &[WebEngine],
     max_results: usize,
 ) -> Vec<SearchResult> {
-    search_all_with_status(query, shortcuts, installed_apps, max_results).results
+    search_all_with_status(query, shortcuts, installed_apps, web_engines, max_results).results
 }
 
 /// Pure in-memory phase-1 search (command mode, calculator, Windows Settings, pinned shortcuts,
@@ -56,6 +64,7 @@ pub fn search_instant(
     query: &str,
     shortcuts: &[Shortcut],
     installed_apps: &[SearchResult],
+    web_engines: &[WebEngine],
     max_results: usize,
 ) -> (Vec<SearchResult>, bool) {
     let trimmed = query.trim();
@@ -64,7 +73,7 @@ pub fn search_instant(
     }
 
     // Quick online web search (`?` or `？` prefix): return immediately without Everything IPC.
-    if let Some(web_hit) = web::parse_web_search(trimmed) {
+    if let Some(web_hit) = web::parse_web_search_with_engines(trimmed, web_engines) {
         return (vec![web::to_search_result(web_hit)], true);
     }
 
@@ -73,14 +82,15 @@ pub fn search_instant(
         return (vec![cmd_row], true);
     }
 
-    let settings_hits = matching_settings(trimmed);
+    let mut builtin_hits = matching_sys_commands(trimmed);
+    builtin_hits.extend(matching_settings(trimmed));
     let now = current_unix_secs();
 
     let mut results = rank_results_with_extras_at(
         trimmed,
         shortcuts,
         installed_apps,
-        &settings_hits,
+        &builtin_hits,
         &[],
         max_results,
         now,
@@ -107,6 +117,7 @@ pub fn search_all_with_status(
     query: &str,
     shortcuts: &[Shortcut],
     installed_apps: &[SearchResult],
+    web_engines: &[WebEngine],
     max_results: usize,
 ) -> SearchOutcome {
     let trimmed = query.trim();
@@ -119,7 +130,7 @@ pub fn search_all_with_status(
     }
 
     // Short-circuit quick web search (`?` or `？` prefix) so `?` is never sent to Everything IPC.
-    if let Some(web_hit) = web::parse_web_search(trimmed) {
+    if let Some(web_hit) = web::parse_web_search_with_engines(trimmed, web_engines) {
         return SearchOutcome {
             results: vec![web::to_search_result(web_hit)],
             everything_running: is_everything_running(),
@@ -136,7 +147,8 @@ pub fn search_all_with_status(
         };
     }
 
-    let settings_hits = matching_settings(trimmed);
+    let mut builtin_hits = matching_sys_commands(trimmed);
+    builtin_hits.extend(matching_settings(trimmed));
     let now = current_unix_secs();
 
     if let Some(calc_row) = try_calc_result(trimmed) {
@@ -144,7 +156,7 @@ pub fn search_all_with_status(
             trimmed,
             shortcuts,
             installed_apps,
-            &settings_hits,
+            &builtin_hits,
             &[],
             max_results,
             now,
@@ -196,7 +208,7 @@ pub fn search_all_with_status(
         trimmed,
         shortcuts,
         installed_apps,
-        &settings_hits,
+        &builtin_hits,
         &everything_hits,
         max_results,
         now,
@@ -220,34 +232,121 @@ mod tests {
 
     #[test]
     fn search_instant_returns_calc_and_cmd_without_everything() {
-        let (calc_rows, skip_calc) = search_instant("5+19", &[], &[], 10);
+        let engines = default_web_engines();
+        let (calc_rows, skip_calc) = search_instant("5+19", &[], &[], &engines, 10);
         assert!(skip_calc);
         assert_eq!(calc_rows.len(), 1);
         assert_eq!(calc_rows[0].target, "calc:24");
 
-        let (cmd_rows, skip_cmd) = search_instant(">echo hi", &[], &[], 10);
+        let (cmd_rows, skip_cmd) = search_instant(">echo hi", &[], &[], &engines, 10);
         assert!(skip_cmd);
         assert_eq!(cmd_rows.len(), 1);
         assert_eq!(cmd_rows[0].target, "cmd:echo hi");
 
-        let (_, skip_normal) = search_instant("notepad", &[], &[], 10);
+        let (_, skip_normal) = search_instant("notepad", &[], &[], &engines, 10);
         assert!(!skip_normal);
     }
 
     #[test]
     fn search_instant_routes_question_marks_to_web_search_without_everything() {
-        let (half, skip_half) = search_instant("? rust launcher", &[], &[], 10);
+        let engines = default_web_engines();
+        let (half, skip_half) = search_instant("? rust launcher", &[], &[], &engines, 10);
         assert!(skip_half);
         assert_eq!(half.len(), 1);
-        assert_eq!(half[0].target, "https://www.google.com/search?udm=50&q=rust%20launcher");
+        assert_eq!(
+            half[0].target,
+            "https://www.google.com/search?udm=50&q=rust%20launcher"
+        );
 
-        let (full, skip_full) = search_instant("？你好", &[], &[], 10);
+        let (full, skip_full) = search_instant("？你好", &[], &[], &engines, 10);
         assert!(skip_full);
         assert_eq!(full.len(), 1);
-        assert!(full[0].target.starts_with("https://www.google.com/search?udm=50&q="));
+        assert!(
+            full[0]
+                .target
+                .starts_with("https://www.google.com/search?udm=50&q=")
+        );
 
-        let (url_rows, skip_url) = search_instant("github.com/rust-lang/rust", &[], &[], 10);
+        let (url_rows, skip_url) =
+            search_instant("github.com/rust-lang/rust", &[], &[], &engines, 10);
         assert!(!skip_url);
         assert_eq!(url_rows[0].target, "https://github.com/rust-lang/rust");
+    }
+
+    #[test]
+    fn search_instant_and_all_rank_sleep_sys_command_above_power_settings() {
+        for query in ["sleep", "睡眠"] {
+            let (instant, _) = search_instant(query, &[], &[], &default_web_engines(), 10);
+            let sleep_pos = instant
+                .iter()
+                .position(|r| r.target == "sys:sleep")
+                .expect("sys:sleep in search_instant");
+            let settings_pos = instant
+                .iter()
+                .position(|r| r.target == "ms-settings:powersleep")
+                .expect("ms-settings:powersleep still present");
+            assert!(
+                sleep_pos < settings_pos,
+                "query `{query}`: sys:sleep ({sleep_pos}) should rank above ms-settings:powersleep ({settings_pos})"
+            );
+
+            let outcome = search_all_with_status(query, &[], &[], &default_web_engines(), 10);
+            let all_sleep_pos = outcome
+                .results
+                .iter()
+                .position(|r| r.target == "sys:sleep")
+                .expect("sys:sleep in search_all_with_status");
+            let all_settings_pos = outcome
+                .results
+                .iter()
+                .position(|r| r.target == "ms-settings:powersleep")
+                .expect("ms-settings:powersleep in search_all_with_status");
+            assert!(all_sleep_pos < all_settings_pos);
+        }
+    }
+
+    #[test]
+    fn search_instant_returns_all_system_commands_bilingually() {
+        for (query, expected) in [
+            ("lock", "sys:lock"),
+            ("锁屏", "sys:lock"),
+            ("hibernate", "sys:hibernate"),
+            ("xiumian", "sys:hibernate"),
+            ("restart", "sys:restart"),
+            ("shutdown", "sys:shutdown"),
+            ("sign out", "sys:signout"),
+            ("recycle", "sys:recycle-open"),
+            ("empty recycle", "sys:recycle-empty"),
+        ] {
+            let (rows, _) = search_instant(query, &[], &[], &default_web_engines(), 10);
+            assert!(
+                rows.iter().any(|r| r.target == expected),
+                "search_instant(`{query}`) missing `{expected}`"
+            );
+        }
+    }
+
+    #[test]
+    fn search_instant_uses_custom_web_engines_list() {
+        let mut engines = default_web_engines();
+        engines[0].is_default = false;
+        engines.push(WebEngine {
+            id: 99,
+            keyword: "so".into(),
+            label: "Stack Overflow".into(),
+            url_template: "https://stackoverflow.com/search?q={q}".into(),
+            home_url: "https://stackoverflow.com/".into(),
+            is_default: true,
+            enabled: true,
+            sort_order: 5,
+        });
+        let (rows, skip) = search_instant("? rust borrow", &[], &[], &engines, 10);
+        assert!(skip);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Stack Overflow 搜索：rust borrow");
+        assert_eq!(
+            rows[0].target,
+            "https://stackoverflow.com/search?q=rust%20borrow"
+        );
     }
 }

@@ -2,9 +2,9 @@
 
 use std::collections::HashSet;
 
+use super::UiState;
 use super::layout::grid_cell_rect;
 use super::types::GridHit;
-use super::UiState;
 
 /// Keeps `scroll_offset` adjusted so `selected` is visible within `visible` rows,
 /// and clamps `scroll_offset` to `[0, total.saturating_sub(visible)]`.
@@ -50,13 +50,14 @@ impl UiState {
 
         let mut placed: Vec<Option<(usize, usize)>> = vec![None; self.shortcuts.len()];
         for (idx, s) in self.shortcuts.iter().enumerate() {
-            if let (Some(c), Some(r)) = (s.grid_col, s.grid_row) {
-                if c >= 0 && r >= 0 {
-                    let pos = (r as usize, c as usize);
-                    if pos.1 < cols && !occupied.contains(&pos) {
-                        occupied.insert(pos);
-                        placed[idx] = Some(pos);
-                    }
+            if let (Some(c), Some(r)) = (s.grid_col, s.grid_row)
+                && c >= 0
+                && r >= 0
+            {
+                let pos = (r as usize, c as usize);
+                if pos.1 < cols && !occupied.contains(&pos) {
+                    occupied.insert(pos);
+                    placed[idx] = Some(pos);
                 }
             }
         }

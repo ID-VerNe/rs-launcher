@@ -7,7 +7,7 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
-use launcher::model::HotkeyMode;
+use launcher::model::{HOTKEY_MOD_MASK, HotkeyMode};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -25,6 +25,7 @@ const DOUBLE_CTRL_MS: u64 = 380;
 
 static HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
 static DOUBLE_CTRL_ENABLED: AtomicBool = AtomicBool::new(false);
+static HOTKEY_SUSPENDED: AtomicBool = AtomicBool::new(false);
 
 /// Pure state machine for detecting a clean double-tap of `Ctrl` within [`DOUBLE_CTRL_MS`].
 #[derive(Debug, Default, Clone)]
@@ -103,25 +104,49 @@ unsafe fn uninstall_keyboard_hook() {
     }
 }
 
-pub unsafe fn apply_hotkey_setting(hwnd: HWND) {
-    let mode = App::with(|app| app.ui.settings.hotkey).unwrap_or(HotkeyMode::AltSpace);
+pub fn is_hotkey_suspended() -> bool {
+    HOTKEY_SUSPENDED.load(Ordering::Relaxed)
+}
+
+/// Temporarily pauses the active global hotkey while Settings is capturing a new shortcut,
+/// so pressing the current shortcut does not toggle/hide the window.
+pub unsafe fn suspend_hotkey(hwnd: HWND) {
+    UnregisterHotKey(hwnd, HOTKEY_ALT_SPACE_ID);
+    DOUBLE_CTRL_ENABLED.store(false, Ordering::Relaxed);
+    HOTKEY_SUSPENDED.store(true, Ordering::Relaxed);
+    DETECTOR.with(|cell| cell.borrow_mut().reset());
+}
+
+fn conflict_toast_for(mode: HotkeyMode) -> String {
+    match mode {
+        HotkeyMode::DoubleCtrl => "双击 Ctrl 键盘钩子安装失败".to_string(),
+        other => format!("全局热键 {} 注册失败，可能已被其他程序占用", other.label()),
+    }
+}
+
+unsafe fn register_hotkey_mode(hwnd: HWND, mode: HotkeyMode) -> bool {
     UnregisterHotKey(hwnd, HOTKEY_ALT_SPACE_ID);
     DETECTOR.with(|cell| cell.borrow_mut().reset());
     match mode {
         HotkeyMode::AltSpace => {
             DOUBLE_CTRL_ENABLED.store(false, Ordering::Relaxed);
             uninstall_keyboard_hook();
-            let ok = RegisterHotKey(
+            RegisterHotKey(
                 hwnd,
                 HOTKEY_ALT_SPACE_ID,
                 MOD_ALT | MOD_NOREPEAT,
                 VK_SPACE as u32,
-            );
-            if ok == 0 {
-                App::with(|app| {
-                    app.show_toast_for("全局热键 Alt+Space 注册失败，可能已被其他程序占用", 3000);
-                });
-            }
+            ) != 0
+        }
+        HotkeyMode::Custom { modifiers, vk } => {
+            DOUBLE_CTRL_ENABLED.store(false, Ordering::Relaxed);
+            uninstall_keyboard_hook();
+            RegisterHotKey(
+                hwnd,
+                HOTKEY_ALT_SPACE_ID,
+                (modifiers & HOTKEY_MOD_MASK) | MOD_NOREPEAT,
+                vk,
+            ) != 0
         }
         HotkeyMode::DoubleCtrl => {
             let already_installed = App::with(|app| !app.hook.is_null()).unwrap_or(false);
@@ -129,10 +154,7 @@ pub unsafe fn apply_hotkey_setting(hwnd: HWND) {
                 let hook = install_keyboard_hook(hwnd);
                 if hook.is_null() {
                     DOUBLE_CTRL_ENABLED.store(false, Ordering::Relaxed);
-                    App::with(|app| {
-                        app.show_toast_for("双击 Ctrl 键盘钩子安装失败", 3000);
-                    });
-                    return;
+                    return false;
                 }
                 App::with(|app| {
                     app.hook = hook;
@@ -140,7 +162,36 @@ pub unsafe fn apply_hotkey_setting(hwnd: HWND) {
             }
             HOOK_HWND.store(hwnd as isize, Ordering::Relaxed);
             DOUBLE_CTRL_ENABLED.store(true, Ordering::Relaxed);
+            true
         }
+    }
+}
+
+pub unsafe fn apply_hotkey_setting(hwnd: HWND) {
+    HOTKEY_SUSPENDED.store(false, Ordering::Relaxed);
+    let (mode, prev) = App::with(|app| (app.ui.settings.hotkey, app.active_hotkey))
+        .unwrap_or((HotkeyMode::AltSpace, None));
+    if register_hotkey_mode(hwnd, mode) {
+        App::with(|app| {
+            app.active_hotkey = Some(mode);
+        });
+        return;
+    }
+
+    let toast = conflict_toast_for(mode);
+    if let Some(prev_mode) = prev.filter(|&p| p != mode) {
+        let restored = register_hotkey_mode(hwnd, prev_mode);
+        App::with(|app| {
+            app.ui.settings.hotkey = prev_mode;
+            let _ = app.db.save_settings(&app.ui.settings);
+            app.active_hotkey = restored.then_some(prev_mode);
+            app.show_toast_for(toast, 3000);
+        });
+    } else {
+        App::with(|app| {
+            app.active_hotkey = None;
+            app.show_toast_for(toast, 3000);
+        });
     }
 }
 
@@ -166,8 +217,10 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
     if code >= 0 && DOUBLE_CTRL_ENABLED.load(Ordering::Relaxed) {
         let kb = *(lparam as *const KBDLLHOOKSTRUCT);
         let (is_ctrl, is_down, is_up) = classify_ll_key_event(kb.vkCode as u16, wparam as u32);
-        let trigger =
-            DETECTOR.with(|cell| cell.borrow_mut().on_key(is_ctrl, is_down, is_up, Instant::now()));
+        let trigger = DETECTOR.with(|cell| {
+            cell.borrow_mut()
+                .on_key(is_ctrl, is_down, is_up, Instant::now())
+        });
         if trigger {
             let hw = HOOK_HWND.load(Ordering::Relaxed) as HWND;
             if !hw.is_null() {
@@ -343,5 +396,34 @@ mod tests {
             (false, false, true)
         );
         assert_eq!(classify_ll_key_event(b'A' as u16, 0), (false, false, false));
+    }
+
+    #[test]
+    fn conflict_toast_formats_active_hotkey_label_and_mod_bits_match_win32() {
+        use launcher::model::{
+            HOTKEY_MOD_ALT, HOTKEY_MOD_CONTROL, HOTKEY_MOD_SHIFT, HOTKEY_MOD_WIN,
+        };
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_SHIFT, MOD_WIN};
+
+        assert_eq!(HOTKEY_MOD_ALT, MOD_ALT);
+        assert_eq!(HOTKEY_MOD_CONTROL, MOD_CONTROL);
+        assert_eq!(HOTKEY_MOD_SHIFT, MOD_SHIFT);
+        assert_eq!(HOTKEY_MOD_WIN, MOD_WIN);
+
+        assert_eq!(
+            conflict_toast_for(HotkeyMode::AltSpace),
+            "全局热键 Alt + Space 注册失败，可能已被其他程序占用"
+        );
+        assert_eq!(
+            conflict_toast_for(HotkeyMode::Custom {
+                modifiers: HOTKEY_MOD_CONTROL | HOTKEY_MOD_SHIFT,
+                vk: b'K' as u32,
+            }),
+            "全局热键 Ctrl + Shift + K 注册失败，可能已被其他程序占用"
+        );
+        assert_eq!(
+            conflict_toast_for(HotkeyMode::DoubleCtrl),
+            "双击 Ctrl 键盘钩子安装失败"
+        );
     }
 }

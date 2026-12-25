@@ -207,7 +207,12 @@ fn build_dropfiles_buffer(paths: &[String]) -> Option<Vec<u8>> {
 }
 
 fn drop_effect_bytes(cut: bool) -> [u8; 4] {
-    (if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY }).to_le_bytes()
+    (if cut {
+        DROPEFFECT_MOVE
+    } else {
+        DROPEFFECT_COPY
+    })
+    .to_le_bytes()
 }
 
 /// Reads Unicode text (`CF_UNICODETEXT`) from the Windows clipboard, if present.
@@ -255,7 +260,10 @@ pub fn copy_files_to_clipboard(hwnd: isize, paths: &[String], cut: bool) -> bool
     let cf_drop_effect = unsafe { RegisterClipboardFormatW(effect_name.as_ptr()) };
     let effect_bytes = drop_effect_bytes(cut);
     if cf_drop_effect != 0 {
-        with_clipboard_entries(hwnd, &[(CF_HDROP, &buffer), (cf_drop_effect, &effect_bytes)])
+        with_clipboard_entries(
+            hwnd,
+            &[(CF_HDROP, &buffer), (cf_drop_effect, &effect_bytes)],
+        )
     } else {
         with_clipboard_entries(hwnd, &[(CF_HDROP, &buffer)])
     }

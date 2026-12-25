@@ -5,6 +5,9 @@
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 
+use launcher::db::{Database, DbResult};
+use launcher::model::Shortcut;
+use launcher::ui_state::UiState;
 use launcher::win_shell;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::Shell::{
@@ -25,6 +28,7 @@ const MENU_QUIT: usize = 1003;
 
 const CTX_OPEN: usize = 2001;
 const CTX_REVEAL: usize = 2002;
+const CTX_EDIT: usize = 2005;
 const CTX_CHANGE_ICON: usize = 2003;
 const CTX_REMOVE: usize = 2004;
 
@@ -57,14 +61,37 @@ pub unsafe fn remove_tray_icon(hwnd: HWND) {
 
 pub unsafe fn show_tray_menu(hwnd: HWND) {
     let menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, MENU_SHOW, win_shell::to_wide("显示 / 隐藏").as_ptr());
-    AppendMenuW(menu, MF_STRING, MENU_SETTINGS, win_shell::to_wide("设置").as_ptr());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        MENU_SHOW,
+        win_shell::to_wide("显示 / 隐藏").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        MENU_SETTINGS,
+        win_shell::to_wide("设置").as_ptr(),
+    );
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, MENU_QUIT, win_shell::to_wide("退出").as_ptr());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        MENU_QUIT,
+        win_shell::to_wide("退出").as_ptr(),
+    );
     let mut pt: POINT = zeroed();
     GetCursorPos(&mut pt);
     SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        null(),
+    );
     DestroyMenu(menu);
     match cmd as usize {
         MENU_SHOW => toggle_window(hwnd),
@@ -82,18 +109,117 @@ pub unsafe fn show_tray_menu(hwnd: HWND) {
     }
 }
 
+fn apply_change_shortcut_icon_with(
+    ui: &mut UiState,
+    update_shortcut: impl FnOnce() -> DbResult<()>,
+    reload_shortcuts: impl FnOnce(&mut UiState),
+) -> Result<&'static str, &'static str> {
+    let res = update_shortcut();
+    reload_shortcuts(ui);
+    match res {
+        Ok(()) => Ok("已更新图标"),
+        Err(e) => Err(e.user_message()),
+    }
+}
+
+fn apply_change_shortcut_icon(
+    db: &Database,
+    ui: &mut UiState,
+    shortcut: &Shortcut,
+    icon_path: &str,
+) -> Result<&'static str, &'static str> {
+    apply_change_shortcut_icon_with(
+        ui,
+        || {
+            db.update_shortcut(
+                shortcut.id,
+                &shortcut.name,
+                &shortcut.target,
+                shortcut.kind,
+                Some(icon_path),
+            )
+            .map(|_| ())
+        },
+        |ui| {
+            if let Ok(list) = db.list_shortcuts() {
+                ui.set_shortcuts(list);
+            }
+        },
+    )
+}
+
+fn apply_remove_shortcut_with(
+    ui: &mut UiState,
+    delete_shortcut: impl FnOnce() -> DbResult<bool>,
+    reload_shortcuts: impl FnOnce(&mut UiState),
+) -> &'static str {
+    let msg = match delete_shortcut() {
+        Ok(true) => "已移除",
+        Ok(false) => "快捷方式不存在或已被移除",
+        Err(e) => e.user_message(),
+    };
+    reload_shortcuts(ui);
+    msg
+}
+
+fn apply_remove_shortcut(db: &Database, ui: &mut UiState, shortcut_id: i64) -> &'static str {
+    apply_remove_shortcut_with(
+        ui,
+        || db.delete_shortcut(shortcut_id),
+        |ui| {
+            if let Ok(list) = db.list_shortcuts() {
+                ui.set_shortcuts(list);
+            }
+        },
+    )
+}
+
 pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
     let target = App::with(|app| app.ui.shortcuts.get(idx).cloned()).flatten();
     let Some(shortcut) = target else { return };
     let menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, CTX_OPEN, win_shell::to_wide("打开").as_ptr());
-    AppendMenuW(menu, MF_STRING, CTX_REVEAL, win_shell::to_wide("打开文件所在位置").as_ptr());
-    AppendMenuW(menu, MF_STRING, CTX_CHANGE_ICON, win_shell::to_wide("更换图标").as_ptr());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        CTX_OPEN,
+        win_shell::to_wide("打开").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        CTX_REVEAL,
+        win_shell::to_wide("打开文件所在位置").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        CTX_EDIT,
+        win_shell::to_wide("编辑").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        CTX_CHANGE_ICON,
+        win_shell::to_wide("更换图标").as_ptr(),
+    );
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, CTX_REMOVE, win_shell::to_wide("从主面板移除").as_ptr());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        CTX_REMOVE,
+        win_shell::to_wide("从主面板移除").as_ptr(),
+    );
     let mut pt: POINT = zeroed();
     GetCursorPos(&mut pt);
-    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        null(),
+    );
     DestroyMenu(menu);
     match cmd as usize {
         CTX_OPEN => {
@@ -102,51 +228,106 @@ pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
         CTX_REVEAL => {
             super::commands::spawn_reveal_target(hwnd, shortcut.target);
         }
+        CTX_EDIT => {
+            App::with(|app| {
+                app.ui.open_edit_shortcut(&shortcut);
+                app.invalidate();
+            });
+            crate::sync_window_size(hwnd);
+        }
         CTX_CHANGE_ICON => {
             App::with(|app| app.busy_dialog = true);
             let picked = win_shell::pick_file_dialog(hwnd as isize, false);
             App::with(|app| app.busy_dialog = false);
             if let Some(icon_path) = picked {
                 App::with(|app| {
-                    let old_key = launcher::model::normalize_target_key(
-                        shortcut.icon_path.as_deref().unwrap_or(&shortcut.target),
-                    );
-                    let new_key = launcher::model::normalize_target_key(&icon_path);
-                    for k in [old_key, new_key] {
-                        if let Some(h) = app.icons_large.remove(&k) {
-                            if h != 0 {
-                                win_shell::destroy_hicon(h);
+                    match apply_change_shortcut_icon(&app.db, &mut app.ui, &shortcut, &icon_path) {
+                        Ok(msg) => {
+                            let old_key = launcher::model::normalize_target_key(
+                                shortcut.icon_path.as_deref().unwrap_or(&shortcut.target),
+                            );
+                            let new_key = launcher::model::normalize_target_key(&icon_path);
+                            for k in [old_key, new_key] {
+                                if let Some(h) = app.icons_large.remove(&k)
+                                    && h != 0
+                                {
+                                    win_shell::destroy_hicon(h);
+                                }
+                                if let Some(h) = app.icons_small.remove(&k)
+                                    && h != 0
+                                {
+                                    win_shell::destroy_hicon(h);
+                                }
+                                app.pending_icons.remove(&(k.clone(), true));
+                                app.pending_icons.remove(&(k, false));
                             }
+                            app.icon_gen = app.icon_gen.wrapping_add(1);
+                            app.ensure_visible_icons();
+                            app.show_toast(msg);
                         }
-                        if let Some(h) = app.icons_small.remove(&k) {
-                            if h != 0 {
-                                win_shell::destroy_hicon(h);
-                            }
+                        Err(msg) => {
+                            app.show_toast(msg);
                         }
-                        app.pending_icons.remove(&(k.clone(), true));
-                        app.pending_icons.remove(&(k, false));
                     }
-                    app.icon_gen = app.icon_gen.wrapping_add(1);
-                    let _ = app.db.update_shortcut(
-                        shortcut.id,
-                        &shortcut.name,
-                        &shortcut.target,
-                        shortcut.kind,
-                        Some(&icon_path),
-                    );
-                    app.reload_shortcuts();
-                    app.ensure_visible_icons();
-                    app.show_toast("已更新图标");
                 });
             }
         }
         CTX_REMOVE => {
             App::with(|app| {
-                let _ = app.db.delete_shortcut(shortcut.id);
-                app.reload_shortcuts();
-                app.show_toast("已移除");
+                let msg = apply_remove_shortcut(&app.db, &mut app.ui, shortcut.id);
+                app.show_toast(msg);
             });
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use launcher::db::DbError;
+    use launcher::model::{AppSettings, ShortcutKind};
+
+    #[test]
+    fn change_icon_and_remove_check_db_results_and_reload_shortcuts() {
+        let db = Database::open_in_memory().unwrap();
+        let mut ui = UiState::new(AppSettings::default());
+        let saved = db
+            .add_shortcut("App", r"C:\app.exe", ShortcutKind::App, None)
+            .unwrap();
+        ui.set_shortcuts(db.list_shortcuts().unwrap());
+
+        // Successful icon update reloads shortcuts with the new icon path.
+        let ok = apply_change_shortcut_icon(&db, &mut ui, &saved, r"C:\custom.ico");
+        assert_eq!(ok, Ok("已更新图标"));
+        assert_eq!(ui.shortcuts[0].icon_path.as_deref(), Some(r"C:\custom.ico"));
+
+        // Simulated DB error during icon update returns Chinese failure and still reloads.
+        let mut reloaded = false;
+        let fail_icon = apply_change_shortcut_icon_with(
+            &mut ui,
+            || Err(DbError::Sqlite(rusqlite::Error::InvalidQuery)),
+            |_| reloaded = true,
+        );
+        assert_eq!(fail_icon, Err("保存数据失败，请稍后重试"));
+        assert!(reloaded);
+
+        // Simulated DB error during remove returns Chinese failure and still reloads.
+        let mut reloaded = false;
+        let fail_remove = apply_remove_shortcut_with(
+            &mut ui,
+            || Err(DbError::Sqlite(rusqlite::Error::InvalidQuery)),
+            |_| reloaded = true,
+        );
+        assert_eq!(fail_remove, "保存数据失败，请稍后重试");
+        assert!(reloaded);
+
+        // Deleting an existing shortcut succeeds; deleting again reports not found.
+        assert_eq!(apply_remove_shortcut(&db, &mut ui, saved.id), "已移除");
+        assert!(ui.shortcuts.is_empty());
+        assert_eq!(
+            apply_remove_shortcut(&db, &mut ui, saved.id),
+            "快捷方式不存在或已被移除"
+        );
     }
 }

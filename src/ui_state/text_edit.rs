@@ -62,10 +62,6 @@ impl TextEdit {
         Some(&s[sb..eb])
     }
 
-    pub fn clear_selection(&mut self) {
-        self.anchor = None;
-    }
-
     pub fn select_all(&mut self, len: usize) {
         if len == 0 {
             self.cursor = 0;
@@ -89,12 +85,10 @@ impl TextEdit {
     pub fn move_left(&mut self, s: &str, extend: bool) {
         let len = char_len(s);
         self.clamp(len);
-        if !extend {
-            if let Some((start, _)) = self.selection_range(len) {
-                self.cursor = start;
-                self.anchor = None;
-                return;
-            }
+        if !extend && let Some((start, _)) = self.selection_range(len) {
+            self.cursor = start;
+            self.anchor = None;
+            return;
         }
         self.begin_or_clear_anchor(extend);
         self.cursor = self.cursor.saturating_sub(1);
@@ -104,12 +98,10 @@ impl TextEdit {
     pub fn move_right(&mut self, s: &str, extend: bool) {
         let len = char_len(s);
         self.clamp(len);
-        if !extend {
-            if let Some((_, end)) = self.selection_range(len) {
-                self.cursor = end;
-                self.anchor = None;
-                return;
-            }
+        if !extend && let Some((_, end)) = self.selection_range(len) {
+            self.cursor = end;
+            self.anchor = None;
+            return;
         }
         self.begin_or_clear_anchor(extend);
         self.cursor = (self.cursor + 1).min(len);
@@ -186,7 +178,11 @@ impl TextEdit {
             return;
         }
         let allowed = max_chars - cur_len;
-        let clean: String = text.chars().filter(|c| !c.is_control()).take(allowed).collect();
+        let clean: String = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(allowed)
+            .collect();
         if clean.is_empty() {
             return;
         }

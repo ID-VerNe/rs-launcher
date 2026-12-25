@@ -5,13 +5,17 @@
 
 use crate::model::{SearchResult, ShortcutKind};
 
-use super::layout::RECENT_MAX;
 use super::UiState;
+use super::layout::RECENT_MAX;
 
-/// Targets synthesized by the launcher itself (calculator, command mode, Windows Settings).
-/// They have no filesystem location and must never leak their internal scheme into the UI.
+/// Targets synthesized by the launcher itself (calculator, command mode, Windows Settings,
+/// system commands). They have no filesystem location and must never leak their internal scheme
+/// into the UI.
 pub fn is_virtual_target(target: &str) -> bool {
-    target.starts_with("calc:") || target.starts_with("cmd:") || target.starts_with("ms-settings:")
+    target.starts_with("calc:")
+        || target.starts_with("cmd:")
+        || target.starts_with("ms-settings:")
+        || target.starts_with("sys:")
 }
 
 /// True for web links (pinned URL shortcuts, omnibox URLs and `?` search rows).
@@ -61,10 +65,28 @@ pub fn result_subtitle(r: &SearchResult) -> String {
     if r.target.starts_with("ms-settings:") {
         return "Windows 设置".to_string();
     }
+    if r.target.starts_with("sys:") {
+        return crate::search::find_sys_command(&r.target)
+            .map(|cmd| cmd.subtitle)
+            .unwrap_or("系统命令")
+            .to_string();
+    }
     if is_web_query_row(r) {
         return "回车在浏览器中打开".to_string();
     }
     r.target.clone()
+}
+
+/// Subtitle for a rendered SearchList row, switching to an inline confirmation prompt while the
+/// selected destructive system command is awaiting a second Enter press.
+pub fn result_row_subtitle(state: &UiState, r: &SearchResult, is_selected: bool) -> String {
+    if is_selected && state.is_confirming_target(&r.target) {
+        if let Some(cmd) = crate::search::find_sys_command(&r.target) {
+            return format!("再次按 Enter 确认{} · Esc 取消", cmd.name);
+        }
+        return "再次按 Enter 确认执行 · Esc 取消".to_string();
+    }
+    result_subtitle(r)
 }
 
 /// Title + optional guidance line for the SearchList empty state.
@@ -89,7 +111,7 @@ pub fn search_empty_copy(state: &UiState) -> SearchEmptyCopy {
         };
     }
     let q = state.query.trim();
-    let subtitle = if state.everything_running {
+    let subtitle = if state.everything_running() {
         "在搜索框最前面加 ? 可在线搜索".to_string()
     } else {
         "Everything 未运行，只搜了应用和快捷方式；加 ? 可在线搜索".to_string()
@@ -97,6 +119,32 @@ pub fn search_empty_copy(state: &UiState) -> SearchEmptyCopy {
     SearchEmptyCopy {
         title: format!("没有找到「{q}」"),
         subtitle,
+    }
+}
+
+/// Plain Chinese subtitle for Settings row 4 describing each `EverythingStatus` state.
+pub fn everything_settings_subtitle(
+    status: &crate::everything_mgr::EverythingStatus,
+) -> &'static str {
+    use crate::everything_mgr::EverythingStatus;
+    match status {
+        EverythingStatus::Running => "已就绪，支持全盘文件搜索",
+        EverythingStatus::Starting(_) => "正在启动 Everything，请稍候…",
+        EverythingStatus::StartFailed { .. } => "启动失败，仅搜索快捷方式与已安装应用",
+        EverythingStatus::NotInstalled => "未安装 Everything，仅搜索快捷方式与已安装应用",
+    }
+}
+
+/// Button label for Settings row 4, or `None` when Everything is `Running` (badge shown instead).
+pub fn everything_settings_button_label(
+    status: &crate::everything_mgr::EverythingStatus,
+) -> Option<&'static str> {
+    use crate::everything_mgr::EverythingStatus;
+    match status {
+        EverythingStatus::Running => None,
+        EverythingStatus::Starting(_) => Some("正在启动…"),
+        EverythingStatus::StartFailed { .. } => Some("重新启动"),
+        EverythingStatus::NotInstalled => Some("下载安装"),
     }
 }
 
@@ -121,14 +169,17 @@ pub fn search_list_footer_hint(state: &UiState) -> String {
             return "点击在资源管理器中显示".to_string();
         }
     }
-    // While typing a `?` web query, teach the other engine prefixes in place.
+    // While typing a `?` web query, teach the active default engine and enabled keyword prefixes.
     let trimmed = state.query.trim_start();
     if trimmed.starts_with('?') || trimmed.starts_with('？') {
-        return "? 谷歌AI   ?gg 谷歌   ?bd 百度   ?gh GitHub   ?fy 翻译   Esc 返回".to_string();
+        return format_web_search_footer_hint(&state.web_engines, win_w);
     }
     let Some(r) = state.results.get(state.list_sel) else {
         return "Esc 返回".to_string();
     };
+    if state.is_confirming_target(&r.target) {
+        return "↵ 确认执行   Esc 取消确认".to_string();
+    }
     if r.target.starts_with("calc:") {
         return "↵ 复制计算结果   Esc 返回".to_string();
     }
@@ -141,11 +192,98 @@ pub fn search_list_footer_hint(state: &UiState) -> String {
     if r.target.starts_with("ms-settings:") {
         return "↑↓ 选择   ↵ 打开设置   Esc 返回".to_string();
     }
+    if r.target.starts_with("sys:") {
+        return if state.settings.confirm_sys_commands
+            && crate::search::is_destructive_sys_target(&r.target)
+        {
+            "↑↓ 选择   ↵ 二次确认执行   Esc 返回".to_string()
+        } else {
+            "↑↓ 选择   ↵ 执行系统命令   Esc 返回".to_string()
+        };
+    }
     if result_supports_action_panel(r) {
         "↑↓ 选择   ↵ 打开   Tab 更多操作   Esc 返回".to_string()
     } else {
         "↑↓ 选择   ↵ 打开   Esc 返回".to_string()
     }
+}
+
+/// Tab-specific footer keyboard hints for `AddView`.
+pub fn add_view_footer_hint(tab: super::types::AddTab, has_filter: bool) -> &'static str {
+    match tab {
+        super::types::AddTab::Software if has_filter => {
+            "输入筛选   ↑↓←→ 选择   ↵ 固定/移除   Tab 切页   Esc 清空筛选"
+        }
+        super::types::AddTab::Software => {
+            "输入筛选   ↑↓←→ 选择   ↵ 固定/移除   Tab 切页   Esc 返回"
+        }
+        super::types::AddTab::Url => "Tab 切换输入框   Ctrl+Tab 切页   ↵ 添加   Esc 返回",
+        super::types::AddTab::Files => "←→ 选择   ↵ 打开选择框   Tab 切页   Esc 返回",
+    }
+}
+
+/// Footer keyboard hint for `ViewMode::Settings`.
+pub fn settings_footer_hint() -> &'static str {
+    "↑↓ 选择设置项   ←→ 调整   ↵ 确认/切换行列   Esc 返回"
+}
+
+/// Footer keyboard hint for `ViewMode::EditShortcut`.
+pub fn edit_shortcut_footer_hint() -> &'static str {
+    "Tab 切换输入框   ↵ 保存   Esc 取消"
+}
+
+/// Estimates logical pixel width of a short footer text segment at `F_SMALL` (11px).
+fn estimate_footer_text_width(s: &str) -> i32 {
+    s.chars().map(|c| if c.is_ascii() { 7 } else { 12 }).sum()
+}
+
+/// Formats the `?` web search footer hint dynamically from the cached engine list:
+/// shows the active default engine first (`? <label>`), followed by enabled keyword prefixes
+/// (`?<kw> <label>`) in priority order that fit within `win_w`, ending with `Esc 返回`.
+pub fn format_web_search_footer_hint(engines: &[crate::model::WebEngine], win_w: i32) -> String {
+    const SEP: &str = "   ";
+    const SEP_W: i32 = 16;
+    const TAIL: &str = "Esc 返回";
+    let tail_w = estimate_footer_text_width(TAIL);
+    // Available horizontal budget inside the footer (left padding + gear button margin on right).
+    let max_w = (win_w - super::layout::OUTER_PAD * 2 - 48).max(tail_w + 40);
+
+    let default_eng = engines
+        .iter()
+        .find(|e| e.enabled && e.is_default)
+        .or_else(|| engines.iter().find(|e| e.enabled && e.keyword.is_empty()))
+        .or_else(|| engines.iter().find(|e| e.enabled));
+
+    let mut parts: Vec<String> = Vec::new();
+    let mut used_w = tail_w;
+
+    if let Some(def) = default_eng {
+        let seg = format!("? {}", def.label);
+        let w = estimate_footer_text_width(&seg) + SEP_W;
+        if used_w + w <= max_w || parts.is_empty() {
+            parts.push(seg);
+            used_w += w;
+        }
+    }
+
+    for eng in engines {
+        if !eng.enabled || eng.keyword.is_empty() {
+            continue;
+        }
+        if default_eng.is_some_and(|d| d.id == eng.id) {
+            continue;
+        }
+        let seg = format!("?{} {}", eng.keyword, eng.label);
+        let w = estimate_footer_text_width(&seg) + SEP_W;
+        if used_w + w > max_w {
+            break;
+        }
+        parts.push(seg);
+        used_w += w;
+    }
+
+    parts.push(TAIL.to_string());
+    parts.join(SEP)
 }
 
 impl UiState {
@@ -173,7 +311,7 @@ impl UiState {
 mod tests {
     use super::*;
     use crate::model::{ResultSource, ShortcutKind};
-    use crate::ui_state::{list_quick_btn_rects_w, Key, UiCommand, ViewMode};
+    use crate::ui_state::{Key, UiCommand, ViewMode, list_quick_btn_rects_w};
 
     fn row(name: &str, target: &str, kind: ShortcutKind, source: ResultSource) -> SearchResult {
         SearchResult {
@@ -201,7 +339,12 @@ mod tests {
     }
 
     fn file_row() -> SearchResult {
-        row("notes.txt", r"C:\notes.txt", ShortcutKind::File, ResultSource::Everything)
+        row(
+            "notes.txt",
+            r"C:\notes.txt",
+            ShortcutKind::File,
+            ResultSource::Everything,
+        )
     }
 
     #[test]
@@ -213,16 +356,31 @@ mod tests {
         assert!(!result_supports_action_panel(&calc));
         assert!(!result_subtitle(&calc).contains("calc:"));
 
-        let cmd_empty = row("命令模式：输入命令或路径后回车", "cmd:", ShortcutKind::App, ResultSource::Shortcut);
+        let cmd_empty = row(
+            "命令模式：输入命令或路径后回车",
+            "cmd:",
+            ShortcutKind::App,
+            ResultSource::Shortcut,
+        );
         assert_eq!(result_subtitle(&cmd_empty), "输入命令后回车");
         assert!(!result_can_pin(&cmd_empty));
 
-        let cmd = row("运行命令：ipconfig /all", "cmd:ipconfig /all", ShortcutKind::App, ResultSource::Shortcut);
+        let cmd = row(
+            "运行命令：ipconfig /all",
+            "cmd:ipconfig /all",
+            ShortcutKind::App,
+            ResultSource::Shortcut,
+        );
         assert_eq!(result_subtitle(&cmd), "回车运行命令");
         assert!(!result_subtitle(&cmd).contains("cmd:"));
         assert!(!result_supports_action_panel(&cmd));
 
-        let settings = row("显示设置", "ms-settings:display", ShortcutKind::App, ResultSource::InstalledApp);
+        let settings = row(
+            "显示设置",
+            "ms-settings:display",
+            ShortcutKind::App,
+            ResultSource::InstalledApp,
+        );
         assert_eq!(result_subtitle(&settings), "Windows 设置");
         assert!(!result_subtitle(&settings).contains("ms-settings:"));
         assert!(!result_can_pin(&settings));
@@ -234,11 +392,21 @@ mod tests {
         assert!(!result_can_reveal(&web));
         assert!(!result_supports_action_panel(&web));
 
-        let direct = row("打开网址：github.com", "https://github.com", ShortcutKind::Url, ResultSource::Shortcut);
+        let direct = row(
+            "打开网址：github.com",
+            "https://github.com",
+            ShortcutKind::Url,
+            ResultSource::Shortcut,
+        );
         assert_eq!(result_subtitle(&direct), "回车在浏览器中打开");
 
         // A user-pinned bookmark keeps its URL visible as the subtitle.
-        let bookmark = row("GitHub", "https://github.com", ShortcutKind::Url, ResultSource::Shortcut);
+        let bookmark = row(
+            "GitHub",
+            "https://github.com",
+            ShortcutKind::Url,
+            ResultSource::Shortcut,
+        );
         assert_eq!(result_subtitle(&bookmark), "https://github.com");
 
         let file = file_row();
@@ -250,8 +418,10 @@ mod tests {
 
     #[test]
     fn empty_state_copy_covers_blank_pending_no_match_and_offline() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            ..Default::default()
+        };
 
         let blank = search_empty_copy(&s);
         assert_eq!(blank.title, "输入关键词开始搜索");
@@ -267,12 +437,12 @@ mod tests {
         assert!(pending.subtitle.is_empty());
 
         s.search_pending = false;
-        s.everything_running = true;
+        s.everything_status = crate::everything_mgr::EverythingStatus::Running;
         let no_match = search_empty_copy(&s);
         assert_eq!(no_match.title, "没有找到「qqzzxxjj」");
         assert_eq!(no_match.subtitle, "在搜索框最前面加 ? 可在线搜索");
 
-        s.everything_running = false;
+        s.everything_status = crate::everything_mgr::EverythingStatus::NotInstalled;
         let offline = search_empty_copy(&s);
         assert_eq!(offline.title, "没有找到「qqzzxxjj」");
         assert!(offline.subtitle.contains("Everything 未运行"));
@@ -280,11 +450,95 @@ mod tests {
     }
 
     #[test]
+    fn everything_settings_copy_distinguishes_all_four_states() {
+        use crate::everything_mgr::EverythingStatus;
+        use std::path::PathBuf;
+
+        let running = EverythingStatus::Running;
+        let starting = EverythingStatus::Starting(PathBuf::from(r"C:\Everything.exe"));
+        let failed = EverythingStatus::StartFailed {
+            path: PathBuf::from(r"C:\Everything.exe"),
+            error: "access denied".into(),
+        };
+        let not_installed = EverythingStatus::NotInstalled;
+
+        let subs = [
+            everything_settings_subtitle(&running),
+            everything_settings_subtitle(&starting),
+            everything_settings_subtitle(&failed),
+            everything_settings_subtitle(&not_installed),
+        ];
+        // All four subtitles must be distinct non-empty plain Chinese strings.
+        for i in 0..subs.len() {
+            assert!(!subs[i].is_empty());
+            for j in (i + 1)..subs.len() {
+                assert_ne!(subs[i], subs[j]);
+            }
+        }
+        assert!(subs[0].contains("已就绪"));
+        assert!(subs[1].contains("正在启动"));
+        assert!(subs[2].contains("启动失败"));
+        assert!(subs[3].contains("未安装"));
+
+        assert_eq!(everything_settings_button_label(&running), None);
+        assert_eq!(
+            everything_settings_button_label(&starting),
+            Some("正在启动…")
+        );
+        assert_eq!(everything_settings_button_label(&failed), Some("重新启动"));
+        assert_eq!(
+            everything_settings_button_label(&not_installed),
+            Some("下载安装")
+        );
+    }
+
+    #[test]
+    fn sync_everything_running_upgrades_without_clobbering_offline_details() {
+        use crate::everything_mgr::EverythingStatus;
+        use std::path::PathBuf;
+
+        let mut s = UiState {
+            everything_status: EverythingStatus::NotInstalled,
+            ..Default::default()
+        };
+        s.sync_everything_running(false);
+        assert_eq!(s.everything_status, EverythingStatus::NotInstalled);
+
+        let failed = EverythingStatus::StartFailed {
+            path: PathBuf::from(r"C:\Everything.exe"),
+            error: "timeout".into(),
+        };
+        s.everything_status = failed.clone();
+        s.sync_everything_running(false);
+        assert_eq!(s.everything_status, failed);
+
+        let starting = EverythingStatus::Starting(PathBuf::from(r"C:\Everything.exe"));
+        s.everything_status = starting.clone();
+        s.sync_everything_running(false);
+        assert_eq!(s.everything_status, starting);
+
+        // Live search confirming Everything is running upgrades any offline state.
+        s.sync_everything_running(true);
+        assert_eq!(s.everything_status, EverythingStatus::Running);
+        assert!(s.everything_running());
+
+        // Dropping from Running transitions to StartFailed so Settings offers retry.
+        s.sync_everything_running(false);
+        assert!(!s.everything_running());
+        assert!(matches!(
+            s.everything_status,
+            EverythingStatus::StartFailed { .. }
+        ));
+    }
+
+    #[test]
     fn footer_hint_context_switches_with_selection_hover_and_mode() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
-        s.query = "readme".into();
-        s.results = vec![file_row()];
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            query: "readme".into(),
+            results: vec![file_row()],
+            ..Default::default()
+        };
         assert_eq!(
             search_list_footer_hint(&s),
             "↑↓ 选择   ↵ 打开   Tab 更多操作   Esc 返回"
@@ -318,29 +572,53 @@ mod tests {
         assert_eq!(search_list_footer_hint(&s), "↵ 复制计算结果   Esc 返回");
 
         s.query = "> ipconfig".into();
-        s.results = vec![row("运行命令：ipconfig", "cmd:ipconfig", ShortcutKind::App, ResultSource::Shortcut)];
+        s.results = vec![row(
+            "运行命令：ipconfig",
+            "cmd:ipconfig",
+            ShortcutKind::App,
+            ResultSource::Shortcut,
+        )];
         assert_eq!(search_list_footer_hint(&s), "↵ 运行命令   Esc 返回");
 
         s.query = ">".into();
-        s.results = vec![row("命令模式：输入命令或路径后回车", "cmd:", ShortcutKind::App, ResultSource::Shortcut)];
+        s.results = vec![row(
+            "命令模式：输入命令或路径后回车",
+            "cmd:",
+            ShortcutKind::App,
+            ResultSource::Shortcut,
+        )];
         assert_eq!(search_list_footer_hint(&s), "输入命令后回车   Esc 返回");
 
         s.query = "display".into();
-        s.results = vec![row("显示设置", "ms-settings:display", ShortcutKind::App, ResultSource::InstalledApp)];
-        assert_eq!(search_list_footer_hint(&s), "↑↓ 选择   ↵ 打开设置   Esc 返回");
+        s.results = vec![row(
+            "显示设置",
+            "ms-settings:display",
+            ShortcutKind::App,
+            ResultSource::InstalledApp,
+        )];
+        assert_eq!(
+            search_list_footer_hint(&s),
+            "↑↓ 选择   ↵ 打开设置   Esc 返回"
+        );
 
         // URL rows have no meaningful Tab action panel, so the hint drops it.
         s.query = "?gg rust".into();
         s.results = vec![web_row()];
         let web_hint = search_list_footer_hint(&s);
-        assert!(web_hint.starts_with("? 谷歌AI"));
-        for engine in ["?gg 谷歌", "?bd 百度", "?gh GitHub", "?fy 翻译"] {
-            assert!(web_hint.contains(engine), "missing {engine}");
+        assert!(web_hint.starts_with("? Google AI"));
+        for engine in ["?gg Google", "?bd 百度", "?gh GitHub", "?fy 翻译"] {
+            assert!(web_hint.contains(engine), "missing {engine} in {web_hint}");
         }
+        assert!(web_hint.ends_with("Esc 返回"));
         assert!(!web_hint.contains("Tab"));
 
         s.query = "github.com".into();
-        s.results = vec![row("打开网址：github.com", "https://github.com", ShortcutKind::Url, ResultSource::Shortcut)];
+        s.results = vec![row(
+            "打开网址：github.com",
+            "https://github.com",
+            ShortcutKind::Url,
+            ResultSource::Shortcut,
+        )];
         assert_eq!(search_list_footer_hint(&s), "↑↓ 选择   ↵ 打开   Esc 返回");
 
         // Empty list always falls back to the exit hint.
@@ -349,26 +627,146 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_web_footer_hint_reflects_default_disabled_custom_and_width() {
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            query: "? rust".into(),
+            results: vec![web_row()],
+            ..Default::default()
+        };
+
+        // Switch default to Google (`gg`) and disable Baidu (`bd`).
+        s.web_engines[0].is_default = false;
+        s.web_engines[1].is_default = true;
+        s.web_engines[2].enabled = false;
+        s.web_engines.push(crate::model::WebEngine {
+            id: 99,
+            keyword: "so".into(),
+            label: "StackOverflow".into(),
+            url_template: "https://stackoverflow.com/search?q={q}".into(),
+            home_url: "https://stackoverflow.com/".into(),
+            is_default: false,
+            enabled: true,
+            sort_order: 5,
+        });
+
+        let hint = search_list_footer_hint(&s);
+        assert!(hint.starts_with("? Google"));
+        assert!(
+            !hint.contains("?bd"),
+            "disabled engine must be omitted: {hint}"
+        );
+        assert!(hint.contains("?gh GitHub"));
+        assert!(hint.contains("?so StackOverflow"));
+        assert!(hint.ends_with("Esc 返回"));
+
+        // Narrow width truncates extra engines while keeping default and `Esc 返回`.
+        let narrow = format_web_search_footer_hint(&s.web_engines, 360);
+        assert!(narrow.starts_with("? Google"));
+        assert!(narrow.ends_with("Esc 返回"));
+        assert!(narrow.len() < hint.len());
+    }
+
+    #[test]
     fn virtual_and_url_rows_are_inert_for_action_panel_and_reveal() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
-        s.query = "1+2".into();
-        s.results = vec![calc_row()];
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            query: "1+2".into(),
+            results: vec![calc_row()],
+            ..Default::default()
+        };
         assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
         assert_eq!(s.view, ViewMode::SearchList);
         let (pin, reveal) = list_quick_btn_rects_w(0, s.window_size().0);
         assert_eq!(s.hit_test_list_quick_btn(pin.left + 2, pin.top + 2), None);
-        assert_eq!(s.hit_test_list_quick_btn(reveal.left + 2, reveal.top + 2), None);
+        assert_eq!(
+            s.hit_test_list_quick_btn(reveal.left + 2, reveal.top + 2),
+            None
+        );
         assert_eq!(s.selected_visible_row(), Some(0));
 
         s.query = "?gg rust".into();
         s.results = vec![web_row()];
         assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
-        assert_eq!(s.hit_test_list_quick_btn(pin.left + 2, pin.top + 2), Some((0, crate::ui_state::ListQuickBtn::Pin)));
-        assert_eq!(s.hit_test_list_quick_btn(reveal.left + 2, reveal.top + 2), None);
+        assert_eq!(
+            s.hit_test_list_quick_btn(pin.left + 2, pin.top + 2),
+            Some((0, crate::ui_state::ListQuickBtn::Pin))
+        );
+        assert_eq!(
+            s.hit_test_list_quick_btn(reveal.left + 2, reveal.top + 2),
+            None
+        );
 
         // Off-screen selection has no visible row.
         s.list_scroll = 1;
         assert_eq!(s.selected_visible_row(), None);
+    }
+
+    #[test]
+    fn sys_rows_are_virtual_never_leak_scheme_and_show_confirmation_copy() {
+        let lock = row(
+            "锁屏",
+            "sys:lock",
+            ShortcutKind::App,
+            ResultSource::InstalledApp,
+        );
+        assert!(is_virtual_target(&lock.target));
+        assert!(!result_can_pin(&lock));
+        assert!(!result_can_reveal(&lock));
+        assert!(!result_supports_action_panel(&lock));
+        let lock_sub = result_subtitle(&lock);
+        assert_eq!(lock_sub, "锁定当前会话");
+        assert!(!lock_sub.contains("sys:"));
+
+        let shutdown = row(
+            "关机",
+            "sys:shutdown",
+            ShortcutKind::App,
+            ResultSource::InstalledApp,
+        );
+        assert!(is_virtual_target(&shutdown.target));
+        assert!(!result_can_pin(&shutdown));
+        assert!(!result_can_reveal(&shutdown));
+        assert!(!result_supports_action_panel(&shutdown));
+        assert_eq!(result_subtitle(&shutdown), "关闭电脑");
+        assert!(!result_subtitle(&shutdown).contains("sys:"));
+
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            query: "shutdown".into(),
+            results: vec![shutdown.clone(), lock.clone()],
+            ..Default::default()
+        };
+
+        // Confirmation enabled by default: destructive row hints two-step confirmation.
+        assert_eq!(result_row_subtitle(&s, &shutdown, true), "关闭电脑");
+        assert_eq!(
+            search_list_footer_hint(&s),
+            "↑↓ 选择   ↵ 二次确认执行   Esc 返回"
+        );
+
+        // Armed for confirmation: subtitle and footer switch to inline confirmation prompt.
+        s.pending_confirm_target = Some("sys:shutdown".into());
+        let armed_sub = result_row_subtitle(&s, &shutdown, true);
+        assert!(armed_sub.contains("再次按 Enter 确认关机"));
+        assert!(!armed_sub.contains("sys:"));
+        assert_eq!(result_row_subtitle(&s, &shutdown, false), "关闭电脑");
+        assert_eq!(search_list_footer_hint(&s), "↵ 确认执行   Esc 取消确认");
+
+        // Non-destructive row hints immediate execution.
+        s.pending_confirm_target = None;
+        s.list_sel = 1;
+        assert_eq!(
+            search_list_footer_hint(&s),
+            "↑↓ 选择   ↵ 执行系统命令   Esc 返回"
+        );
+
+        // Confirmation disabled in settings: destructive row also hints immediate execution.
+        s.list_sel = 0;
+        s.settings.confirm_sys_commands = false;
+        assert_eq!(
+            search_list_footer_hint(&s),
+            "↑↓ 选择   ↵ 执行系统命令   Esc 返回"
+        );
     }
 }

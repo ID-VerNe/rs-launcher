@@ -83,7 +83,11 @@ pub fn verify_manifest_signature(
     sig_b64: &str,
     public_key: &[u8; 32],
 ) -> Result<(), String> {
-    let expected_line = format!("{}  {}", installer_sha256.trim().to_ascii_lowercase(), installer_name);
+    let expected_line = format!(
+        "{}  {}",
+        installer_sha256.trim().to_ascii_lowercase(),
+        installer_name
+    );
     let has_matching_sum = signed_sums
         .lines()
         .any(|line| line.trim_end_matches('\r') == expected_line);
@@ -326,7 +330,9 @@ impl Fe {
 }
 
 fn edwards_d() -> Fe {
-    Fe::from_u64(121665).neg().mul(Fe::from_u64(121666).invert())
+    Fe::from_u64(121665)
+        .neg()
+        .mul(Fe::from_u64(121666).invert())
 }
 
 fn sqrt_m1() -> Fe {
@@ -543,7 +549,9 @@ pub fn verify_ed25519(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64
     let d2 = d.add(d);
 
     let lhs = base.scalar_mul(&s, d2).mul_by_cofactor(d2);
-    let rhs = r_point.add(a_point.scalar_mul(&k, d2), d2).mul_by_cofactor(d2);
+    let rhs = r_point
+        .add(a_point.scalar_mul(&k, d2), d2)
+        .mul_by_cofactor(d2);
     lhs.eq_point(rhs)
 }
 
@@ -568,7 +576,11 @@ mod tests {
     fn curve_constants_are_valid() {
         let d = edwards_d();
         // d * 121666 + 121665 == 0 (mod p)
-        assert!(d.mul(Fe::from_u64(121666)).add(Fe::from_u64(121665)).eq_fe(Fe::ZERO));
+        assert!(
+            d.mul(Fe::from_u64(121666))
+                .add(Fe::from_u64(121665))
+                .eq_fe(Fe::ZERO)
+        );
         // sqrt(-1)^2 == -1 (mod p)
         assert!(sqrt_m1().sq().eq_fe(Fe::ONE.neg()));
         // Base point satisfies -x^2 + y^2 == 1 + d*x^2*y^2
@@ -580,11 +592,10 @@ mod tests {
 
     #[test]
     fn rfc8032_test_vector_1_empty_message() {
-        let pk: [u8; 32] = hex_decode(
-            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-        )
-        .try_into()
-        .unwrap();
+        let pk: [u8; 32] =
+            hex_decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+                .try_into()
+                .unwrap();
         let sig: [u8; 64] = hex_decode(
             "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
              5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
@@ -600,11 +611,10 @@ mod tests {
 
     #[test]
     fn rfc8032_test_vector_2_one_byte() {
-        let pk: [u8; 32] = hex_decode(
-            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
-        )
-        .try_into()
-        .unwrap();
+        let pk: [u8; 32] =
+            hex_decode("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+                .try_into()
+                .unwrap();
         let sig: [u8; 64] = hex_decode(
             "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da\
              085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
@@ -617,11 +627,10 @@ mod tests {
 
     #[test]
     fn rfc8032_test_vector_3_two_bytes() {
-        let pk: [u8; 32] = hex_decode(
-            "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
-        )
-        .try_into()
-        .unwrap();
+        let pk: [u8; 32] =
+            hex_decode("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025")
+                .try_into()
+                .unwrap();
         let sig: [u8; 64] = hex_decode(
             "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac\
              18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
@@ -634,11 +643,10 @@ mod tests {
 
     #[test]
     fn rejects_non_canonical_scalar_s() {
-        let pk: [u8; 32] = hex_decode(
-            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-        )
-        .try_into()
-        .unwrap();
+        let pk: [u8; 32] =
+            hex_decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+                .try_into()
+                .unwrap();
         let mut sig: [u8; 64] = hex_decode(
             "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
              5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",

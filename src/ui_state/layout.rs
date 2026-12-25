@@ -3,7 +3,7 @@
 //! All dimensions are in logical pixels (at 100% DPI).
 
 use crate::model::{HotkeyMode, ThemeMode};
-use crate::ui_state::types::AddTab;
+use crate::ui_state::types::{AddTab, WebEngineAction, WebEngineField};
 
 pub const WIN_W: i32 = 720;
 pub const WIN_H: i32 = 440;
@@ -21,19 +21,15 @@ pub const fn concentric_radius(outer: i32, pad: i32) -> i32 {
 }
 
 // Search header
-pub const SEARCH_X: i32 = OUTER_PAD;
 pub const SEARCH_Y: i32 = OUTER_PAD;
-pub const SEARCH_W: i32 = WIN_W - OUTER_PAD * 2;
 pub const SEARCH_H: i32 = 48;
 
 // Main content area (below search bar, above footer)
 pub const CONTENT_Y: i32 = SEARCH_Y + SEARCH_H + 12; // 76
 pub const FOOTER_H: i32 = 38;
-pub const CONTENT_BOTTOM: i32 = WIN_H - FOOTER_H; // 402
 
 // Grid (default 7 columns)
 pub const GRID_COLS: usize = 7;
-pub const GRID_VISIBLE_ROWS: usize = 4;
 pub const GRID_CELL_W: i32 = (WIN_W - OUTER_PAD * 2) / GRID_COLS as i32; // 98
 pub const GRID_CELL_H: i32 = 78;
 pub const GRID_ORIGIN_X: i32 = (WIN_W - GRID_CELL_W * GRID_COLS as i32) / 2; // 17
@@ -42,10 +38,8 @@ pub const GRID_PAD: i32 = 4;
 
 // Search list
 pub const LIST_ROW_H: i32 = 52;
-pub const LIST_VISIBLE_ROWS: usize = 6;
 pub const LIST_ORIGIN_X: i32 = OUTER_PAD;
 pub const LIST_ORIGIN_Y: i32 = CONTENT_Y;
-pub const LIST_W: i32 = WIN_W - OUTER_PAD * 2;
 pub const QUICK_BTN_SIZE: i32 = 28;
 pub const QUICK_BTN_GAP: i32 = 6;
 pub const QUICK_BTN_MARGIN_R: i32 = 12;
@@ -65,13 +59,16 @@ pub const ACTION_LEFT_X: i32 = OUTER_PAD;
 pub const ACTION_LEFT_Y: i32 = CONTENT_Y;
 pub const ACTION_ROW_H: i32 = 38;
 pub const ACTION_PREVIEW_X: i32 = ACTION_LEFT_X + ACTION_LEFT_W + 14;
-pub const ACTION_PREVIEW_W: i32 = WIN_W - OUTER_PAD - ACTION_PREVIEW_X;
 
 // Header used by AddView and Settings
 pub const SUB_HEADER_Y: i32 = 16;
 pub const SUB_HEADER_H: i32 = 38;
-pub const BACK_BTN_RECT: Rect =
-    Rect::new(OUTER_PAD, SUB_HEADER_Y + 2, OUTER_PAD + 76, SUB_HEADER_Y + SUB_HEADER_H - 2);
+pub const BACK_BTN_RECT: Rect = Rect::new(
+    OUTER_PAD,
+    SUB_HEADER_Y + 2,
+    OUTER_PAD + 76,
+    SUB_HEADER_Y + SUB_HEADER_H - 2,
+);
 
 // AddView tabs (width fits the longest label 「添加文件/文件夹」 with ~10px side padding)
 pub const ADD_TAB_START_X: i32 = OUTER_PAD + 92;
@@ -79,29 +76,39 @@ pub const ADD_TAB_W: i32 = 128;
 pub const ADD_TAB_H: i32 = 34;
 pub const ADD_TAB_GAP: i32 = 10;
 
-// AddView -> Software grid
+// AddView -> Software filter + grid
+pub const ADD_SW_FILTER_Y: i32 = 68;
+pub const ADD_SW_FILTER_H: i32 = 34;
 pub const ADD_SW_VISIBLE_ROWS: usize = 3;
-pub const ADD_SW_ORIGIN_Y: i32 = 68;
-pub const ADD_SW_CELL_H: i32 = 88;
-pub const ADD_PORTABLE_BTN: Rect = Rect::new(OUTER_PAD, WIN_H - 54, OUTER_PAD + 244, WIN_H - 18);
+pub const ADD_SW_ORIGIN_Y: i32 = 108;
+pub const ADD_SW_CELL_H: i32 = 82;
+pub const ADD_PORTABLE_BTN: Rect = Rect::new(
+    OUTER_PAD,
+    WIN_H - FOOTER_H - 40,
+    OUTER_PAD + 244,
+    WIN_H - FOOTER_H - 8,
+);
 
 // AddView -> Url form (right edge = win_w - 32, mirroring the 32px label column on the left)
 pub const URL_FORM_PAD_R: i32 = 32;
-pub const URL_TITLE_INPUT: Rect = Rect::new(112, 114, WIN_W - URL_FORM_PAD_R, 154);
-pub const URL_VALUE_INPUT: Rect = Rect::new(112, 182, WIN_W - URL_FORM_PAD_R, 222);
 pub const URL_SUBMIT_BTN: Rect = Rect::new(112, 268, 248, 308);
+pub const EDIT_CANCEL_BTN: Rect = Rect::new(260, 268, 360, 308);
 
 // AddView -> Files picker buttons
 pub const PICK_FILE_BTN: Rect = Rect::new(112, 130, 312, 180);
 pub const PICK_FOLDER_BTN: Rect = Rect::new(340, 130, 540, 180);
 
-// Settings rows (7 rows: hotkey, theme, autostart, grid size, everything status, admin, updater)
-pub const SETTINGS_ROW_Y0: i32 = 58;
-pub const SETTINGS_ROW_H: i32 = 42;
-pub const SETTINGS_ROW_GAP: i32 = 6;
+// Settings rows (9 rows: hotkey, theme, autostart, grid size, sys confirm, everything status, admin, updater, web engines)
+pub const SETTINGS_ROW_COUNT: usize = 9;
+pub const SETTINGS_ROW_Y0: i32 = 52;
+pub const SETTINGS_ROW_H: i32 = 36;
+pub const SETTINGS_ROW_GAP: i32 = 3;
 
-// Footer gear button (default bottom-right)
-pub const GEAR_BTN_RECT: Rect = Rect::new(WIN_W - 44, WIN_H - 35, WIN_W - 12, WIN_H - 3);
+// WebEngines subview
+pub const WEB_ENGINE_LIST_Y0: i32 = 64;
+pub const WEB_ENGINE_ROW_H: i32 = 48;
+pub const WEB_ENGINE_ROW_GAP: i32 = 6;
+pub const WEB_ENGINE_ACTION_BAR_H: i32 = 34;
 
 // 「新版本」 chip in the grid footer, left of the gear button. Shown only while an update
 // awaits user action (see `UiState::update_pending`), so a pending update is persistently
@@ -109,6 +116,9 @@ pub const GEAR_BTN_RECT: Rect = Rect::new(WIN_W - 44, WIN_H - 35, WIN_W - 12, WI
 pub const UPDATE_CHIP_W: i32 = 76;
 pub const UPDATE_CHIP_H: i32 = 22;
 pub const UPDATE_CHIP_GAP: i32 = 8;
+
+// Persistent warning badge in the footer when running on in-memory fallback storage.
+pub const TEMP_STORAGE_BADGE_W: i32 = 76;
 
 // ── Dynamic grid window size helpers ─────────────────────────────────────────────────────────────
 
@@ -131,6 +141,29 @@ pub const fn update_chip_rect_for_size(win_w: i32, win_h: i32) -> Rect {
     Rect::new(right - UPDATE_CHIP_W, top, right, top + UPDATE_CHIP_H)
 }
 
+pub const fn temp_storage_badge_rect_for_size(
+    win_w: i32,
+    win_h: i32,
+    show_gear: bool,
+    has_update_chip: bool,
+) -> Rect {
+    let gear = gear_btn_rect_for_size(win_w, win_h);
+    let right = if has_update_chip {
+        update_chip_rect_for_size(win_w, win_h).left - UPDATE_CHIP_GAP
+    } else if show_gear {
+        gear.left - UPDATE_CHIP_GAP
+    } else {
+        win_w - OUTER_PAD
+    };
+    let top = gear.top + (gear.height() - UPDATE_CHIP_H) / 2;
+    Rect::new(
+        right - TEMP_STORAGE_BADGE_W,
+        top,
+        right,
+        top + UPDATE_CHIP_H,
+    )
+}
+
 // ── Geometry primitive ───────────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,7 +176,12 @@ pub struct Rect {
 
 impl Rect {
     pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
-        Self { left, top, right, bottom }
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
     }
 
     pub const fn width(&self) -> i32 {
@@ -166,10 +204,6 @@ impl Rect {
             bottom: self.bottom - dy,
         }
     }
-}
-
-pub const fn search_bar_rect() -> Rect {
-    search_bar_rect_w(WIN_W)
 }
 
 pub const fn search_bar_rect_w(win_w: i32) -> Rect {
@@ -198,7 +232,12 @@ pub const fn recent_chip_rect(index: usize, count: usize, win_w: i32) -> Rect {
     let total = count as i32 * RECENT_CHIP_W + (count as i32 - 1) * RECENT_CHIP_GAP;
     let x0 = (win_w - total) / 2;
     let x = x0 + index as i32 * (RECENT_CHIP_W + RECENT_CHIP_GAP);
-    Rect::new(x, RECENT_CHIPS_Y, x + RECENT_CHIP_W, RECENT_CHIPS_Y + RECENT_CHIP_H)
+    Rect::new(
+        x,
+        RECENT_CHIPS_Y,
+        x + RECENT_CHIP_W,
+        RECENT_CHIPS_Y + RECENT_CHIP_H,
+    )
 }
 
 pub const fn grid_cell_rect(visible_row: usize, col: usize) -> Rect {
@@ -213,45 +252,67 @@ pub const fn add_sw_cell_rect(visible_row: usize, col: usize) -> Rect {
     Rect::new(x, y, x + GRID_CELL_W, y + ADD_SW_CELL_H)
 }
 
-pub const fn list_row_rect(visible_row: usize) -> Rect {
-    list_row_rect_w(visible_row, WIN_W)
-}
-
 pub const fn list_row_rect_w(visible_row: usize, win_w: i32) -> Rect {
     let y = LIST_ORIGIN_Y + visible_row as i32 * LIST_ROW_H;
     Rect::new(LIST_ORIGIN_X, y, win_w - OUTER_PAD, y + LIST_ROW_H)
 }
 
 /// Returns `(pin_rect, reveal_rect)` for a visible row in `SearchList`.
-pub const fn list_quick_btn_rects(visible_row: usize) -> (Rect, Rect) {
-    list_quick_btn_rects_w(visible_row, WIN_W)
-}
-
 pub const fn list_quick_btn_rects_w(visible_row: usize, win_w: i32) -> (Rect, Rect) {
     let row = list_row_rect_w(visible_row, win_w);
     let cy = row.top + (row.height() - QUICK_BTN_SIZE) / 2;
     let reveal_right = row.right - QUICK_BTN_MARGIN_R;
-    let reveal = Rect::new(reveal_right - QUICK_BTN_SIZE, cy, reveal_right, cy + QUICK_BTN_SIZE);
+    let reveal = Rect::new(
+        reveal_right - QUICK_BTN_SIZE,
+        cy,
+        reveal_right,
+        cy + QUICK_BTN_SIZE,
+    );
     let pin_right = reveal.left - QUICK_BTN_GAP;
-    let pin = Rect::new(pin_right - QUICK_BTN_SIZE, cy, pin_right, cy + QUICK_BTN_SIZE);
+    let pin = Rect::new(
+        pin_right - QUICK_BTN_SIZE,
+        cy,
+        pin_right,
+        cy + QUICK_BTN_SIZE,
+    );
     (pin, reveal)
 }
 
 pub const fn action_row_rect(index: usize) -> Rect {
     let y = ACTION_LEFT_Y + index as i32 * ACTION_ROW_H;
-    Rect::new(ACTION_LEFT_X, y, ACTION_LEFT_X + ACTION_LEFT_W, y + ACTION_ROW_H)
-}
-
-pub const fn action_preview_rect() -> Rect {
-    action_preview_rect_sz(WIN_W, WIN_H)
+    Rect::new(
+        ACTION_LEFT_X,
+        y,
+        ACTION_LEFT_X + ACTION_LEFT_W,
+        y + ACTION_ROW_H,
+    )
 }
 
 pub const fn action_preview_rect_sz(win_w: i32, win_h: i32) -> Rect {
-    Rect::new(ACTION_PREVIEW_X, ACTION_LEFT_Y, win_w - OUTER_PAD, win_h - FOOTER_H - 8)
+    Rect::new(
+        ACTION_PREVIEW_X,
+        ACTION_LEFT_Y,
+        win_w - OUTER_PAD,
+        win_h - FOOTER_H - 8,
+    )
+}
+
+pub const fn add_sw_filter_rect_w(win_w: i32) -> Rect {
+    Rect::new(
+        OUTER_PAD,
+        ADD_SW_FILTER_Y,
+        win_w - OUTER_PAD,
+        ADD_SW_FILTER_Y + ADD_SW_FILTER_H,
+    )
 }
 
 pub const fn add_portable_btn_h(win_h: i32) -> Rect {
-    Rect::new(OUTER_PAD, win_h - 54, OUTER_PAD + 244, win_h - 18)
+    Rect::new(
+        OUTER_PAD,
+        win_h - FOOTER_H - 40,
+        OUTER_PAD + 244,
+        win_h - FOOTER_H - 8,
+    )
 }
 
 pub const fn url_title_input_w(win_w: i32) -> Rect {
@@ -273,99 +334,207 @@ pub const fn add_tab_rect(tab: AddTab) -> Rect {
     Rect::new(x, y, x + ADD_TAB_W, y + ADD_TAB_H)
 }
 
-pub const fn settings_row_rect(row: usize) -> Rect {
-    settings_row_rect_w(row, WIN_W)
-}
-
 pub const fn settings_row_rect_w(row: usize, win_w: i32) -> Rect {
     let y = SETTINGS_ROW_Y0 + row as i32 * (SETTINGS_ROW_H + SETTINGS_ROW_GAP);
     Rect::new(OUTER_PAD, y, win_w - OUTER_PAD, y + SETTINGS_ROW_H)
 }
 
-pub const fn settings_hotkey_btn_rect(mode: HotkeyMode) -> Rect {
-    settings_hotkey_btn_rect_w(mode, WIN_W)
+pub const fn settings_hotkey_custom_btn_rect_w(win_w: i32) -> Rect {
+    let row = settings_row_rect_w(0, win_w);
+    let cy = row.top + (row.height() - 32) / 2;
+    let right = row.right - 16;
+    let custom_w = 136;
+    Rect::new(right - custom_w, cy, right, cy + 32)
 }
 
 pub const fn settings_hotkey_btn_rect_w(mode: HotkeyMode, win_w: i32) -> Rect {
     let row = settings_row_rect_w(0, win_w);
     let cy = row.top + (row.height() - 32) / 2;
-    let w = 112;
-    let right = row.right - 16;
+    let gap = 8;
+    let custom = settings_hotkey_custom_btn_rect_w(win_w);
+    let double_ctrl_w = 88;
+    let alt_space_w = 96;
+    let dc_right = custom.left - gap;
+    let dc_left = dc_right - double_ctrl_w;
+    let as_right = dc_left - gap;
+    let as_left = as_right - alt_space_w;
     match mode {
-        HotkeyMode::DoubleCtrl => Rect::new(right - w, cy, right, cy + 32),
-        HotkeyMode::AltSpace => Rect::new(right - w * 2 - 10, cy, right - w - 10, cy + 32),
+        HotkeyMode::Custom { .. } => custom,
+        HotkeyMode::DoubleCtrl => Rect::new(dc_left, cy, dc_right, cy + 32),
+        HotkeyMode::AltSpace => Rect::new(as_left, cy, as_right, cy + 32),
     }
-}
-
-pub const fn settings_theme_btn_rect(mode: ThemeMode) -> Rect {
-    settings_theme_btn_rect_w(mode, WIN_W)
 }
 
 pub const fn settings_theme_btn_rect_w(mode: ThemeMode, win_w: i32) -> Rect {
     let row = settings_row_rect_w(1, win_w);
-    let cy = row.top + (row.height() - 32) / 2;
+    let cy = row.top + (row.height() - 28) / 2;
     let w = 84;
     let right = row.right - 16;
     let gap = 8;
     match mode {
         ThemeMode::System => Rect::new(right - w, cy, right, cy + 32),
         ThemeMode::Dark => Rect::new(right - w * 2 - gap, cy, right - w - gap, cy + 32),
-        ThemeMode::Light => Rect::new(right - w * 3 - gap * 2, cy, right - w * 2 - gap * 2, cy + 32),
+        ThemeMode::Light => Rect::new(
+            right - w * 3 - gap * 2,
+            cy,
+            right - w * 2 - gap * 2,
+            cy + 32,
+        ),
     }
-}
-
-pub const fn settings_autostart_toggle_rect() -> Rect {
-    settings_autostart_toggle_rect_w(WIN_W)
 }
 
 pub const fn settings_autostart_toggle_rect_w(win_w: i32) -> Rect {
     let row = settings_row_rect_w(2, win_w);
-    let cy = row.top + (row.height() - 28) / 2;
+    let cy = row.top + (row.height() - 26) / 2;
     let right = row.right - 18;
-    Rect::new(right - 52, cy, right, cy + 28)
+    Rect::new(right - 50, cy, right, cy + 26)
 }
 
-/// Returns `(minus_rect, value_rect, plus_rect)` for grid cols (left group) or rows (right group).
+pub const fn settings_confirm_sys_toggle_rect() -> Rect {
+    settings_confirm_sys_toggle_rect_w(WIN_W)
+}
+
+pub const fn settings_confirm_sys_toggle_rect_w(win_w: i32) -> Rect {
+    let row = settings_row_rect_w(4, win_w);
+    let cy = row.top + (row.height() - 26) / 2;
+    let right = row.right - 18;
+    Rect::new(right - 50, cy, right, cy + 26)
+}
+
 /// Horizontal gap between the cols stepper group and the rows group (including its 「行」 label).
 /// 32px keeps the label visibly attached to its own minus button (4px) rather than to the
 /// previous group's plus button (previously 9px ink gap at 24px spacing, which read ambiguous).
 pub const SETTINGS_STEPPER_GROUP_GAP: i32 = 32;
 
 /// Returns `(minus_rect, value_rect, plus_rect)` for grid cols (left group) or rows (right group).
-pub const fn settings_grid_stepper_rects(is_rows: bool) -> (Rect, Rect, Rect) {
-    settings_grid_stepper_rects_w(is_rows, WIN_W)
-}
-
 pub const fn settings_grid_stepper_rects_w(is_rows: bool, win_w: i32) -> (Rect, Rect, Rect) {
     let row = settings_row_rect_w(3, win_w);
-    let cy = row.top + (row.height() - 30) / 2;
+    let cy = row.top + (row.height() - 28) / 2;
     let right = row.right - 16;
-    let btn_w = 30;
+    let btn_w = 28;
     let val_w = 38;
     let group_end = if is_rows {
         right
     } else {
         right - (btn_w * 2 + val_w) - SETTINGS_STEPPER_GROUP_GAP
     };
-    let plus = Rect::new(group_end - btn_w, cy, group_end, cy + 30);
-    let val = Rect::new(plus.left - val_w, cy, plus.left, cy + 30);
-    let minus = Rect::new(val.left - btn_w, cy, val.left, cy + 30);
+    let plus = Rect::new(group_end - btn_w, cy, group_end, cy + 28);
+    let val = Rect::new(plus.left - val_w, cy, plus.left, cy + 28);
+    let minus = Rect::new(val.left - btn_w, cy, val.left, cy + 28);
     (minus, val, plus)
 }
 
 pub const fn settings_status_badge_rect_w(row: usize, win_w: i32) -> Rect {
     let r = settings_row_rect_w(row, win_w);
-    Rect::new(r.right - 98, r.top + 8, r.right - 16, r.bottom - 8)
+    Rect::new(r.right - 98, r.top + 6, r.right - 16, r.bottom - 6)
+}
+
+pub const fn settings_everything_btn_rect_w(win_w: i32) -> Rect {
+    let row = settings_row_rect_w(5, win_w);
+    let cy = row.top + (row.height() - 28) / 2;
+    Rect::new(row.right - 120, cy, row.right - 16, cy + 28)
 }
 
 pub const fn settings_admin_btn_rect_w(win_w: i32) -> Rect {
-    let row = settings_row_rect_w(5, win_w);
-    let cy = row.top + (row.height() - 30) / 2;
-    Rect::new(row.right - 148, cy, row.right - 16, cy + 30)
+    let row = settings_row_rect_w(6, win_w);
+    let cy = row.top + (row.height() - 28) / 2;
+    Rect::new(row.right - 148, cy, row.right - 16, cy + 28)
 }
 
 pub const fn settings_update_btn_rect_w(win_w: i32) -> Rect {
-    let row = settings_row_rect_w(6, win_w);
+    let row = settings_row_rect_w(7, win_w);
     let cy = row.top + (row.height() - 28) / 2;
     Rect::new(row.right - 120, cy, row.right - 16, cy + 28)
+}
+
+pub const fn settings_web_engines_btn_rect_w(win_w: i32) -> Rect {
+    let row = settings_row_rect_w(8, win_w);
+    let cy = row.top + (row.height() - 28) / 2;
+    Rect::new(row.right - 96, cy, row.right - 16, cy + 28)
+}
+
+/// Shifts a rect vertically by `dy` logical pixels (used for scrolled Settings rows).
+pub const fn offset_rect_y(r: Rect, dy: i32) -> Rect {
+    Rect::new(r.left, r.top + dy, r.right, r.bottom + dy)
+}
+
+// ── WebEngines subview geometry ──────────────────────────────────────────────────────────────────
+
+pub const fn web_engine_add_btn_rect_w(win_w: i32) -> Rect {
+    Rect::new(
+        win_w - OUTER_PAD - 84,
+        SUB_HEADER_Y + 2,
+        win_w - OUTER_PAD,
+        SUB_HEADER_Y + SUB_HEADER_H - 2,
+    )
+}
+
+pub const fn web_engine_reset_btn_rect_w(win_w: i32) -> Rect {
+    let add = web_engine_add_btn_rect_w(win_w);
+    Rect::new(add.left - 8 - 88, add.top, add.left - 8, add.bottom)
+}
+
+pub const fn web_engine_row_rect_w(visible_row: usize, win_w: i32) -> Rect {
+    let y = WEB_ENGINE_LIST_Y0 + visible_row as i32 * (WEB_ENGINE_ROW_H + WEB_ENGINE_ROW_GAP);
+    Rect::new(OUTER_PAD, y, win_w - OUTER_PAD, y + WEB_ENGINE_ROW_H)
+}
+
+pub const fn web_engine_row_toggle_rect_w(visible_row: usize, win_w: i32) -> Rect {
+    let row = web_engine_row_rect_w(visible_row, win_w);
+    let cy = row.top + (row.height() - 24) / 2;
+    Rect::new(row.right - 64, cy, row.right - 12, cy + 24)
+}
+
+pub const fn web_engine_action_btn_rect_w(action: WebEngineAction, win_w: i32, win_h: i32) -> Rect {
+    let top = win_h - FOOTER_H - WEB_ENGINE_ACTION_BAR_H - 6;
+    let bottom = top + WEB_ENGINE_ACTION_BAR_H;
+    let gap = 8;
+    let x0 = OUTER_PAD;
+    let w_default = 84;
+    let w_toggle = 68;
+    let w_edit = 64;
+    let w_up = 64;
+    let w_down = 64;
+    let w_delete = 64;
+    match action {
+        WebEngineAction::SetDefault => Rect::new(x0, top, x0 + w_default, bottom),
+        WebEngineAction::ToggleEnabled => {
+            let l = x0 + w_default + gap;
+            Rect::new(l, top, l + w_toggle, bottom)
+        }
+        WebEngineAction::Edit => {
+            let l = x0 + w_default + gap + w_toggle + gap;
+            Rect::new(l, top, l + w_edit, bottom)
+        }
+        WebEngineAction::MoveUp => {
+            let l = x0 + w_default + gap + w_toggle + gap + w_edit + gap;
+            Rect::new(l, top, l + w_up, bottom)
+        }
+        WebEngineAction::MoveDown => {
+            let l = x0 + w_default + gap + w_toggle + gap + w_edit + gap + w_up + gap;
+            Rect::new(l, top, l + w_down, bottom)
+        }
+        WebEngineAction::Delete => {
+            Rect::new(win_w - OUTER_PAD - w_delete, top, win_w - OUTER_PAD, bottom)
+        }
+    }
+}
+
+pub const fn web_engine_field_rect_w(field: WebEngineField, win_w: i32) -> Rect {
+    let idx = match field {
+        WebEngineField::Label => 0,
+        WebEngineField::Keyword => 1,
+        WebEngineField::UrlTemplate => 2,
+        WebEngineField::HomeUrl => 3,
+    };
+    let top = 76 + idx * 54;
+    Rect::new(112, top, win_w - URL_FORM_PAD_R, top + 38)
+}
+
+pub const fn web_engine_save_btn_rect() -> Rect {
+    Rect::new(112, 316, 232, 354)
+}
+
+pub const fn web_engine_cancel_btn_rect() -> Rect {
+    Rect::new(244, 316, 344, 354)
 }

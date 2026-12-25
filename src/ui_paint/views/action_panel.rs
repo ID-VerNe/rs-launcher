@@ -29,7 +29,11 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         draw_text(
             dc,
             ctx.fonts[F_NAME],
-            if is_sel { ctx.pal.accent_text } else { ctx.pal.text },
+            if is_sel {
+                ctx.pal.accent_text
+            } else {
+                ctx.pal.text
+            },
             ctx.rect(text_r),
             item.label(),
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -61,7 +65,16 @@ unsafe fn draw_preview_pane(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         })
         .and_then(|s| s.icon_path.as_deref());
     let icon_src = resolve_icon_src(ctx, shortcut_icon_path, &target.target);
-    draw_item_icon(dc, g, ctx, icon_r, icon_src, target.kind, &target.name, true);
+    draw_item_icon(
+        dc,
+        g,
+        ctx,
+        icon_r,
+        icon_src,
+        target.kind,
+        &target.name,
+        true,
+    );
 
     // Vertical rhythm tuned so proximity reads correctly: the title belongs with the icon
     // (~20px ink gap instead of 33px) and sits closer to the divider (~20px) than the old

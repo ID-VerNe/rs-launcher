@@ -1,22 +1,27 @@
 //! Hit-testing, URL form validation, mouse click handling, and keyboard navigation for `UiState`.
 
+use crate::everything_mgr::EverythingStatus;
 use crate::model::{HotkeyMode, ResultSource, SearchResult, ShortcutKind, ThemeMode};
 
-use super::layout::{
-    BACK_BTN_RECT, PICK_FILE_BTN, PICK_FOLDER_BTN, URL_SUBMIT_BTN, action_row_rect,
-    add_portable_btn_h, add_sw_cell_rect, add_tab_rect, gear_btn_rect_for_size,
-    list_quick_btn_rects_w, list_row_rect_w, recent_chip_rect, search_bar_rect_w,
-    settings_admin_btn_rect_w, settings_autostart_toggle_rect_w,
-    settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_theme_btn_rect_w,
-    settings_update_btn_rect_w, url_title_input_w, url_value_input_w,
-};
-use super::presentation::{
-    result_can_pin, result_can_reveal, result_supports_action_panel,
-};
-use super::types::{
-    ActionItem, AddTab, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand, UrlField, ViewMode,
-};
 use super::UiState;
+use super::layout::{
+    BACK_BTN_RECT, EDIT_CANCEL_BTN, PICK_FILE_BTN, PICK_FOLDER_BTN, SETTINGS_ROW_COUNT,
+    SETTINGS_ROW_GAP, SETTINGS_ROW_H, URL_SUBMIT_BTN, action_row_rect, add_portable_btn_h,
+    add_sw_cell_rect, add_tab_rect, gear_btn_rect_for_size, list_quick_btn_rects_w,
+    list_row_rect_w, offset_rect_y, recent_chip_rect, search_bar_rect_w, settings_admin_btn_rect_w,
+    settings_autostart_toggle_rect_w, settings_confirm_sys_toggle_rect_w,
+    settings_everything_btn_rect_w, settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w,
+    settings_hotkey_custom_btn_rect_w, settings_theme_btn_rect_w, settings_update_btn_rect_w,
+    settings_web_engines_btn_rect_w, url_title_input_w, url_value_input_w,
+    web_engine_action_btn_rect_w, web_engine_add_btn_rect_w, web_engine_cancel_btn_rect,
+    web_engine_field_rect_w, web_engine_reset_btn_rect_w, web_engine_row_rect_w,
+    web_engine_row_toggle_rect_w, web_engine_save_btn_rect,
+};
+use super::presentation::{result_can_pin, result_can_reveal, result_supports_action_panel};
+use super::types::{
+    ActionItem, AddTab, EditField, FilesBtn, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand,
+    UrlField, ViewMode, WebEngineAction, WebEngineField, WebEngineForm, WebEngineHit,
+};
 
 impl UiState {
     // ── Hit-testing ──────────────────────────────────────────────────────────────────────────────
@@ -74,10 +79,11 @@ impl UiState {
     pub fn hit_test_add_software(&self, x: i32, y: i32) -> Option<usize> {
         let cols = self.grid_cols();
         let vis_rows = self.add_sw_visible_rows();
+        let total = self.filtered_installed_apps().len();
         for vr in 0..vis_rows {
             for col in 0..cols {
                 let idx = (self.add_sw_scroll_row + vr) * cols + col;
-                if idx >= self.installed_apps.len() {
+                if idx >= total {
                     return None;
                 }
                 if add_sw_cell_rect(vr, col).contains(x, y) {
@@ -90,44 +96,187 @@ impl UiState {
 
     pub fn hit_test_settings(&self, x: i32, y: i32) -> Option<SettingsHit> {
         let (win_w, _) = self.window_size();
-        for mode in [HotkeyMode::AltSpace, HotkeyMode::DoubleCtrl] {
-            if settings_hotkey_btn_rect_w(mode, win_w).contains(x, y) {
-                return Some(SettingsHit::Hotkey(mode));
+        let scroll = self.settings_scroll;
+        let vis = self.settings_visible_rows();
+        let dy = -(scroll as i32) * (SETTINGS_ROW_H + SETTINGS_ROW_GAP);
+        let row_vis = |r: usize| r >= scroll && r < scroll + vis;
+
+        if row_vis(0) {
+            for mode in [HotkeyMode::AltSpace, HotkeyMode::DoubleCtrl] {
+                if offset_rect_y(settings_hotkey_btn_rect_w(mode, win_w), dy).contains(x, y) {
+                    return Some(SettingsHit::Hotkey(mode));
+                }
+            }
+            if offset_rect_y(settings_hotkey_custom_btn_rect_w(win_w), dy).contains(x, y) {
+                return Some(SettingsHit::HotkeyCustom);
             }
         }
-        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
-            if settings_theme_btn_rect_w(mode, win_w).contains(x, y) {
-                return Some(SettingsHit::Theme(mode));
+        if row_vis(1) {
+            for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
+                if offset_rect_y(settings_theme_btn_rect_w(mode, win_w), dy).contains(x, y) {
+                    return Some(SettingsHit::Theme(mode));
+                }
             }
         }
-        if settings_autostart_toggle_rect_w(win_w).contains(x, y) {
+        if row_vis(2) && offset_rect_y(settings_autostart_toggle_rect_w(win_w), dy).contains(x, y) {
             return Some(SettingsHit::AutostartToggle);
+        }
+        if row_vis(4) && offset_rect_y(settings_confirm_sys_toggle_rect_w(win_w), dy).contains(x, y)
+        {
+            return Some(SettingsHit::ConfirmSysCommandsToggle);
         }
         // Disabled steppers (already at min/max) are not hit-testable so clicking them is a
         // no-op and never emits a redundant `UpdateSettings` command.
-        let cols = self.grid_cols();
-        let (cm, _, cp) = settings_grid_stepper_rects_w(false, win_w);
-        if cm.contains(x, y) && cols > crate::model::MIN_GRID_COLS {
-            return Some(SettingsHit::GridCols(-1));
+        if row_vis(3) {
+            let cols = self.grid_cols();
+            let (cm, _, cp) = settings_grid_stepper_rects_w(false, win_w);
+            if offset_rect_y(cm, dy).contains(x, y) && cols > crate::model::MIN_GRID_COLS {
+                return Some(SettingsHit::GridCols(-1));
+            }
+            if offset_rect_y(cp, dy).contains(x, y) && cols < crate::model::MAX_GRID_COLS {
+                return Some(SettingsHit::GridCols(1));
+            }
+            let rows = self.grid_rows();
+            let (rm, _, rp) = settings_grid_stepper_rects_w(true, win_w);
+            if offset_rect_y(rm, dy).contains(x, y) && rows > crate::model::MIN_GRID_ROWS {
+                return Some(SettingsHit::GridRows(-1));
+            }
+            if offset_rect_y(rp, dy).contains(x, y) && rows < crate::model::MAX_GRID_ROWS {
+                return Some(SettingsHit::GridRows(1));
+            }
         }
-        if cp.contains(x, y) && cols < crate::model::MAX_GRID_COLS {
-            return Some(SettingsHit::GridCols(1));
+        if row_vis(5)
+            && matches!(
+                self.everything_status,
+                EverythingStatus::StartFailed { .. } | EverythingStatus::NotInstalled
+            )
+            && offset_rect_y(settings_everything_btn_rect_w(win_w), dy).contains(x, y)
+        {
+            return Some(SettingsHit::EverythingAction);
         }
-        let rows = self.grid_rows();
-        let (rm, _, rp) = settings_grid_stepper_rects_w(true, win_w);
-        if rm.contains(x, y) && rows > crate::model::MIN_GRID_ROWS {
-            return Some(SettingsHit::GridRows(-1));
-        }
-        if rp.contains(x, y) && rows < crate::model::MAX_GRID_ROWS {
-            return Some(SettingsHit::GridRows(1));
-        }
-        if !self.is_admin && settings_admin_btn_rect_w(win_w).contains(x, y) {
+        if row_vis(6)
+            && !self.is_admin
+            && offset_rect_y(settings_admin_btn_rect_w(win_w), dy).contains(x, y)
+        {
             return Some(SettingsHit::RestartAsAdmin);
         }
-        if !self.update_status.is_busy() && settings_update_btn_rect_w(win_w).contains(x, y) {
+        if row_vis(7)
+            && !self.update_status.is_busy()
+            && offset_rect_y(settings_update_btn_rect_w(win_w), dy).contains(x, y)
+        {
             return Some(SettingsHit::UpdateAction);
         }
+        if row_vis(8) && offset_rect_y(settings_web_engines_btn_rect_w(win_w), dy).contains(x, y) {
+            return Some(SettingsHit::OpenWebEngines);
+        }
         None
+    }
+
+    pub fn web_engine_action_enabled(&self, action: WebEngineAction) -> bool {
+        let Some(eng) = self.web_engines.get(self.web_engine_sel) else {
+            return false;
+        };
+        match action {
+            WebEngineAction::SetDefault => !eng.is_default,
+            WebEngineAction::ToggleEnabled => !eng.is_default,
+            WebEngineAction::Edit => true,
+            WebEngineAction::MoveUp => self.web_engine_sel > 0,
+            WebEngineAction::MoveDown => self.web_engine_sel + 1 < self.web_engines.len(),
+            WebEngineAction::Delete => !eng.is_default,
+        }
+    }
+
+    pub fn hit_test_web_engines(&self, x: i32, y: i32) -> Option<WebEngineHit> {
+        let (win_w, win_h) = self.window_size();
+        if self.web_engine_form.is_some() {
+            for field in WebEngineField::ALL {
+                if web_engine_field_rect_w(field, win_w).contains(x, y) {
+                    return Some(WebEngineHit::FormField(field));
+                }
+            }
+            if web_engine_save_btn_rect().contains(x, y) {
+                return Some(WebEngineHit::FormSave);
+            }
+            if web_engine_cancel_btn_rect().contains(x, y) {
+                return Some(WebEngineHit::FormCancel);
+            }
+            return None;
+        }
+        if web_engine_add_btn_rect_w(win_w).contains(x, y) {
+            return Some(WebEngineHit::AddBtn);
+        }
+        if web_engine_reset_btn_rect_w(win_w).contains(x, y) {
+            return Some(WebEngineHit::ResetBtn);
+        }
+        let vis = self.web_engine_visible_rows();
+        for vr in 0..vis {
+            let idx = self.web_engine_scroll + vr;
+            if idx >= self.web_engines.len() {
+                break;
+            }
+            if !self.web_engines[idx].is_default
+                && web_engine_row_toggle_rect_w(vr, win_w).contains(x, y)
+            {
+                return Some(WebEngineHit::RowToggle(idx));
+            }
+            if web_engine_row_rect_w(vr, win_w).contains(x, y) {
+                return Some(WebEngineHit::Row(idx));
+            }
+        }
+        for action in WebEngineAction::ALL {
+            if self.web_engine_action_enabled(action)
+                && web_engine_action_btn_rect_w(action, win_w, win_h).contains(x, y)
+            {
+                return Some(WebEngineHit::Action(action));
+            }
+        }
+        None
+    }
+
+    /// Validates the active WebEngine add/edit form fields.
+    /// Returns `Ok((editing_id, keyword, label, url_template, home_url))` or `Err(message)`.
+    pub fn validate_web_engine_form(
+        &self,
+    ) -> Result<(Option<i64>, String, String, String, String), String> {
+        let Some(form) = &self.web_engine_form else {
+            return Err("未打开编辑表单".to_string());
+        };
+        let label = form.label.trim();
+        if label.is_empty() {
+            return Err("请输入搜索引擎名称".to_string());
+        }
+        let kw = form.keyword.trim().to_ascii_lowercase();
+        if kw.chars().any(char::is_whitespace) {
+            return Err("关键词不能包含空格".to_string());
+        }
+        if !kw.is_empty()
+            && self
+                .web_engines
+                .iter()
+                .any(|e| Some(e.id) != form.editing_id && e.keyword.eq_ignore_ascii_case(&kw))
+        {
+            return Err(format!("关键词 \"{kw}\" 已存在"));
+        }
+        let tpl = form.url_template.trim();
+        if !crate::search::web::is_valid_http_url(tpl) {
+            return Err("搜索 URL 必须以 http:// 或 https:// 开头".to_string());
+        }
+        let home_raw = form.home_url.trim();
+        let home = if home_raw.is_empty() {
+            crate::search::web::derive_home_url(tpl)
+                .ok_or_else(|| "无法从搜索 URL 提取主页地址".to_string())?
+        } else if !crate::search::web::is_valid_http_url(home_raw) {
+            return Err("主页 URL 必须以 http:// 或 https:// 开头".to_string());
+        } else {
+            home_raw.to_string()
+        };
+        Ok((
+            form.editing_id,
+            kw,
+            label.to_string(),
+            tpl.to_string(),
+            home,
+        ))
     }
 
     // ── URL validation ───────────────────────────────────────────────────────────────────────────
@@ -158,6 +307,54 @@ impl UiState {
             title.to_string()
         };
         Ok((final_title, normalized))
+    }
+
+    /// Validates the in-app EditShortcut form fields.
+    /// Returns `Ok((id, name, target, kind, icon_path))` or `Err(message)`.
+    pub fn validate_edit_shortcut_form(
+        &self,
+    ) -> Result<(i64, String, String, ShortcutKind, Option<String>), String> {
+        let Some(id) = self.edit_shortcut_id else {
+            return Err("未选择要编辑的快捷方式".to_string());
+        };
+        let raw_name = self.edit_name.trim();
+        if raw_name.is_empty() {
+            return Err("请输入名称".to_string());
+        }
+        let raw_target = self.edit_target.trim();
+        if raw_target.is_empty() {
+            return Err("请输入目标路径或网址".to_string());
+        }
+        let lower = raw_target.to_ascii_lowercase();
+        let is_url = self.edit_shortcut_kind == ShortcutKind::Url
+            || lower.starts_with("http://")
+            || lower.starts_with("https://");
+        let (kind, final_target) = if is_url {
+            if raw_target.chars().any(|c| c.is_whitespace()) {
+                return Err("网址不能包含空格".to_string());
+            }
+            let Some(normalized) = crate::win_shell::normalize_url(raw_target) else {
+                return Err("请输入有效的网址（例如 https://github.com）".to_string());
+            };
+            (ShortcutKind::Url, normalized)
+        } else {
+            (self.edit_shortcut_kind, raw_target.to_string())
+        };
+        let needle = crate::model::normalize_target_key(&final_target);
+        if self
+            .shortcuts
+            .iter()
+            .any(|s| s.id != id && crate::model::normalize_target_key(&s.target) == needle)
+        {
+            return Err("该目标已存在，请勿重复添加".to_string());
+        }
+        Ok((
+            id,
+            raw_name.to_string(),
+            final_target,
+            kind,
+            self.edit_shortcut_icon.clone(),
+        ))
     }
 
     // ── Hover handling ───────────────────────────────────────────────────────────────────────────
@@ -231,6 +428,24 @@ impl UiState {
                     self.hit_test_settings(x, y).map(HoverTarget::Settings)
                 }
             }
+            ViewMode::EditShortcut => {
+                if BACK_BTN_RECT.contains(x, y) {
+                    Some(HoverTarget::Back)
+                } else if URL_SUBMIT_BTN.contains(x, y) {
+                    Some(HoverTarget::EditSave)
+                } else if EDIT_CANCEL_BTN.contains(x, y) {
+                    Some(HoverTarget::EditCancel)
+                } else {
+                    None
+                }
+            }
+            ViewMode::WebEngines => {
+                if BACK_BTN_RECT.contains(x, y) {
+                    Some(HoverTarget::Back)
+                } else {
+                    self.hit_test_web_engines(x, y).map(HoverTarget::WebEngine)
+                }
+            }
         }
     }
 
@@ -239,13 +454,18 @@ impl UiState {
     /// Returns `true` when the hovered visual control or selection actually changed (and a repaint
     /// is needed).
     pub fn handle_hover(&mut self, x: i32, y: i32) -> bool {
-        let prev_target = self.hover_pos.and_then(|(px, py)| self.hover_target_at(px, py));
+        let prev_target = self
+            .hover_pos
+            .and_then(|(px, py)| self.hover_target_at(px, py));
         let prev_list_sel = self.list_sel;
         self.hover_pos = Some((x, y));
-        if self.view == ViewMode::SearchList {
-            if let Some(idx) = self.hit_test_list(x, y) {
-                self.list_sel = idx;
+        if self.view == ViewMode::SearchList
+            && let Some(idx) = self.hit_test_list(x, y)
+        {
+            if idx != self.list_sel {
+                self.pending_confirm_target = None;
             }
+            self.list_sel = idx;
         }
         let next_target = self.hover_target_at(x, y);
         prev_target != next_target || prev_list_sel != self.list_sel
@@ -260,6 +480,8 @@ impl UiState {
             ViewMode::ActionPanel => self.handle_click_action(x, y),
             ViewMode::AddView(tab) => self.handle_click_add(tab, x, y),
             ViewMode::Settings => self.handle_click_settings(x, y),
+            ViewMode::EditShortcut => self.handle_click_edit_shortcut(x, y),
+            ViewMode::WebEngines => self.handle_click_web_engines(x, y),
         }
     }
 
@@ -327,29 +549,27 @@ impl UiState {
             };
         }
         if let Some(idx) = self.hit_test_list(x, y) {
-            self.list_sel = idx;
-            let r = &self.results[idx];
-            UiCommand::Launch {
-                target: r.target.clone(),
-                kind: r.kind,
-                shortcut_id: r.id,
+            if idx != self.list_sel {
+                self.pending_confirm_target = None;
             }
+            self.list_sel = idx;
+            self.activate_list_item(idx)
         } else {
             UiCommand::None
         }
     }
 
     fn handle_click_action(&mut self, x: i32, y: i32) -> UiCommand {
-        if let Some(action) = self.hit_test_action(x, y) {
-            if let Some(target) = &self.action_target {
-                let cmd = UiCommand::ExecuteAction {
-                    action,
-                    target: target.target.clone(),
-                    kind: target.kind,
-                };
-                self.view = self.prev_view_before_action;
-                return cmd;
-            }
+        if let Some(action) = self.hit_test_action(x, y)
+            && let Some(target) = &self.action_target
+        {
+            let cmd = UiCommand::ExecuteAction {
+                action,
+                target: target.target.clone(),
+                kind: target.kind,
+            };
+            self.view = self.prev_view_before_action;
+            return cmd;
         }
         UiCommand::None
     }
@@ -391,8 +611,10 @@ impl UiState {
             }
             AddTab::Files => {
                 if PICK_FILE_BTN.contains(x, y) {
+                    self.files_focus = FilesBtn::File;
                     UiCommand::OpenFilePicker
                 } else if PICK_FOLDER_BTN.contains(x, y) {
+                    self.files_focus = FilesBtn::Folder;
                     UiCommand::OpenFolderPicker
                 } else {
                     UiCommand::None
@@ -401,49 +623,100 @@ impl UiState {
         }
     }
 
-    fn handle_click_settings(&mut self, x: i32, y: i32) -> UiCommand {
-        if BACK_BTN_RECT.contains(x, y) {
+    fn handle_click_edit_shortcut(&mut self, x: i32, y: i32) -> UiCommand {
+        if BACK_BTN_RECT.contains(x, y) || EDIT_CANCEL_BTN.contains(x, y) {
             self.view = ViewMode::Grid;
+            self.edit_error = None;
             return UiCommand::None;
         }
+        let (win_w, _) = self.window_size();
+        if url_title_input_w(win_w).contains(x, y) {
+            self.edit_focus = EditField::Name;
+            UiCommand::None
+        } else if url_value_input_w(win_w).contains(x, y) {
+            self.edit_focus = EditField::Target;
+            UiCommand::None
+        } else if URL_SUBMIT_BTN.contains(x, y) {
+            self.submit_edit_shortcut_form()
+        } else {
+            UiCommand::None
+        }
+    }
+
+    fn handle_click_settings(&mut self, x: i32, y: i32) -> UiCommand {
+        if BACK_BTN_RECT.contains(x, y) {
+            let was_recording = self.hotkey_recording;
+            self.hotkey_recording = false;
+            self.view = ViewMode::Grid;
+            return if was_recording {
+                UiCommand::SetHotkeyRecording(false)
+            } else {
+                UiCommand::None
+            };
+        }
         let prev_autostart = self.settings.autostart;
+        let was_recording = self.hotkey_recording;
         let hit = self.hit_test_settings(x, y);
+        if matches!(hit, Some(SettingsHit::HotkeyCustom)) {
+            self.hotkey_recording = !self.hotkey_recording;
+            return UiCommand::SetHotkeyRecording(self.hotkey_recording);
+        }
+        self.hotkey_recording = false;
         let changed = match hit {
             Some(SettingsHit::Hotkey(mode)) => {
+                self.settings_focus = 0;
                 self.settings.hotkey = mode;
                 true
             }
+            Some(SettingsHit::HotkeyCustom) => unreachable!(),
             Some(SettingsHit::Theme(mode)) => {
+                self.settings_focus = 1;
                 self.settings.theme = mode;
                 true
             }
             Some(SettingsHit::AutostartToggle) => {
+                self.settings_focus = 2;
                 self.settings.autostart = !self.settings.autostart;
                 true
             }
+            Some(SettingsHit::ConfirmSysCommandsToggle) => {
+                self.settings.confirm_sys_commands = !self.settings.confirm_sys_commands;
+                true
+            }
             Some(SettingsHit::GridCols(delta)) => {
-                self.settings.grid_cols = (self.grid_cols() as isize + delta as isize)
-                    .clamp(
-                        crate::model::MIN_GRID_COLS as isize,
-                        crate::model::MAX_GRID_COLS as isize,
-                    ) as usize;
+                self.settings_focus = 3;
+                self.settings_grid_axis_rows = false;
+                self.settings.grid_cols = (self.grid_cols() as isize + delta as isize).clamp(
+                    crate::model::MIN_GRID_COLS as isize,
+                    crate::model::MAX_GRID_COLS as isize,
+                ) as usize;
                 self.ensure_grid_visible();
                 true
             }
             Some(SettingsHit::GridRows(delta)) => {
-                self.settings.grid_rows = (self.grid_rows() as isize + delta as isize)
-                    .clamp(
-                        crate::model::MIN_GRID_ROWS as isize,
-                        crate::model::MAX_GRID_ROWS as isize,
-                    ) as usize;
+                self.settings_focus = 3;
+                self.settings_grid_axis_rows = true;
+                self.settings.grid_rows = (self.grid_rows() as isize + delta as isize).clamp(
+                    crate::model::MIN_GRID_ROWS as isize,
+                    crate::model::MAX_GRID_ROWS as isize,
+                ) as usize;
                 self.ensure_grid_visible();
                 true
             }
+            Some(SettingsHit::EverythingAction) => {
+                return UiCommand::EverythingAction;
+            }
             Some(SettingsHit::RestartAsAdmin) => {
+                self.settings_focus = 5;
                 return UiCommand::RestartAsAdmin;
             }
             Some(SettingsHit::UpdateAction) => {
+                self.settings_focus = 6;
                 return UiCommand::UpdateAction;
+            }
+            Some(SettingsHit::OpenWebEngines) => {
+                self.open_web_engines();
+                return UiCommand::None;
             }
             None => false,
         };
@@ -452,13 +725,155 @@ impl UiState {
                 settings: self.settings.clone(),
                 prev_autostart,
             }
+        } else if was_recording {
+            UiCommand::SetHotkeyRecording(false)
         } else {
             UiCommand::None
         }
     }
 
+    fn handle_click_web_engines(&mut self, x: i32, y: i32) -> UiCommand {
+        if BACK_BTN_RECT.contains(x, y) {
+            if self.web_engine_form.is_some() {
+                self.web_engine_form = None;
+            } else {
+                self.web_engine_error = None;
+                self.view = ViewMode::Settings;
+            }
+            return UiCommand::None;
+        }
+        let Some(hit) = self.hit_test_web_engines(x, y) else {
+            return UiCommand::None;
+        };
+        match hit {
+            WebEngineHit::AddBtn => {
+                self.web_engine_error = None;
+                self.web_engine_form = Some(WebEngineForm::new_empty());
+                UiCommand::None
+            }
+            WebEngineHit::ResetBtn => {
+                self.web_engine_error = None;
+                UiCommand::ResetWebEngines
+            }
+            WebEngineHit::Row(idx) => {
+                self.web_engine_sel = idx;
+                self.web_engine_error = None;
+                UiCommand::None
+            }
+            WebEngineHit::RowToggle(idx) => {
+                self.web_engine_sel = idx;
+                self.web_engine_error = None;
+                if let Some(eng) = self.web_engines.get(idx)
+                    && !eng.is_default
+                {
+                    return UiCommand::ToggleWebEngineEnabled {
+                        id: eng.id,
+                        enabled: !eng.enabled,
+                    };
+                }
+                UiCommand::None
+            }
+            WebEngineHit::Action(action) => self.trigger_web_engine_action(action),
+            WebEngineHit::FormField(field) => {
+                if let Some(form) = &mut self.web_engine_form {
+                    form.focus = field;
+                }
+                UiCommand::None
+            }
+            WebEngineHit::FormSave => self.submit_web_engine_form(),
+            WebEngineHit::FormCancel => {
+                self.web_engine_form = None;
+                UiCommand::None
+            }
+        }
+    }
+
+    fn trigger_web_engine_action(&mut self, action: WebEngineAction) -> UiCommand {
+        self.web_engine_error = None;
+        let Some(eng) = self.web_engines.get(self.web_engine_sel).cloned() else {
+            return UiCommand::None;
+        };
+        match action {
+            WebEngineAction::SetDefault => {
+                if eng.is_default {
+                    UiCommand::None
+                } else {
+                    UiCommand::SetDefaultWebEngine(eng.id)
+                }
+            }
+            WebEngineAction::ToggleEnabled => {
+                if eng.is_default {
+                    self.web_engine_error = Some("不能停用当前默认搜索引擎".to_string());
+                    UiCommand::None
+                } else {
+                    UiCommand::ToggleWebEngineEnabled {
+                        id: eng.id,
+                        enabled: !eng.enabled,
+                    }
+                }
+            }
+            WebEngineAction::Edit => {
+                self.web_engine_form = Some(WebEngineForm::from_engine(&eng));
+                UiCommand::None
+            }
+            WebEngineAction::MoveUp => {
+                if self.web_engine_sel == 0 {
+                    return UiCommand::None;
+                }
+                let mut ids: Vec<i64> = self.web_engines.iter().map(|e| e.id).collect();
+                ids.swap(self.web_engine_sel - 1, self.web_engine_sel);
+                self.web_engine_sel -= 1;
+                self.ensure_web_engine_visible();
+                UiCommand::ReorderWebEngines(ids)
+            }
+            WebEngineAction::MoveDown => {
+                if self.web_engine_sel + 1 >= self.web_engines.len() {
+                    return UiCommand::None;
+                }
+                let mut ids: Vec<i64> = self.web_engines.iter().map(|e| e.id).collect();
+                ids.swap(self.web_engine_sel, self.web_engine_sel + 1);
+                self.web_engine_sel += 1;
+                self.ensure_web_engine_visible();
+                UiCommand::ReorderWebEngines(ids)
+            }
+            WebEngineAction::Delete => {
+                if eng.is_default {
+                    self.web_engine_error = Some("不能删除当前默认搜索引擎".to_string());
+                    UiCommand::None
+                } else {
+                    UiCommand::DeleteWebEngine(eng.id)
+                }
+            }
+        }
+    }
+
+    fn submit_web_engine_form(&mut self) -> UiCommand {
+        match self.validate_web_engine_form() {
+            Ok((id, keyword, label, url_template, home_url)) => {
+                self.web_engine_form = None;
+                self.web_engine_error = None;
+                UiCommand::SaveWebEngine {
+                    id,
+                    keyword,
+                    label,
+                    url_template,
+                    home_url,
+                }
+            }
+            Err(msg) => {
+                if let Some(form) = &mut self.web_engine_form {
+                    form.error = Some(msg);
+                }
+                UiCommand::None
+            }
+        }
+    }
+
     fn toggle_installed_app_pin(&self, idx: usize) -> UiCommand {
-        let app = &self.installed_apps[idx];
+        let filtered = self.filtered_installed_apps();
+        let Some(app) = filtered.get(idx) else {
+            return UiCommand::None;
+        };
         if self.is_target_pinned(&app.target) {
             UiCommand::RemoveShortcutByTarget(app.target.clone())
         } else {
@@ -466,6 +881,25 @@ impl UiState {
                 name: app.name.clone(),
                 target: app.target.clone(),
                 kind: ShortcutKind::App,
+            }
+        }
+    }
+
+    fn submit_edit_shortcut_form(&mut self) -> UiCommand {
+        match self.validate_edit_shortcut_form() {
+            Ok((id, name, target, kind, icon_path)) => {
+                self.edit_error = None;
+                UiCommand::UpdateShortcut {
+                    id,
+                    name,
+                    target,
+                    kind,
+                    icon_path,
+                }
+            }
+            Err(msg) => {
+                self.edit_error = Some(msg);
+                UiCommand::None
             }
         }
     }
@@ -501,6 +935,8 @@ impl UiState {
             ViewMode::ActionPanel => self.handle_key_action(key),
             ViewMode::AddView(tab) => self.handle_key_add(tab, key),
             ViewMode::Settings => self.handle_key_settings(key),
+            ViewMode::EditShortcut => self.handle_key_edit_shortcut(key),
+            ViewMode::WebEngines => self.handle_key_web_engines(key),
         }
     }
 
@@ -510,20 +946,20 @@ impl UiState {
         match key {
             Key::Escape => UiCommand::HideWindow,
             Key::Left => {
-                if let Some(pos) = cur_pos_idx {
-                    if pos > 0 {
-                        self.grid_sel = items[pos - 1].0;
-                        self.ensure_grid_visible();
-                    }
+                if let Some(pos) = cur_pos_idx
+                    && pos > 0
+                {
+                    self.grid_sel = items[pos - 1].0;
+                    self.ensure_grid_visible();
                 }
                 UiCommand::None
             }
             Key::Right => {
-                if let Some(pos) = cur_pos_idx {
-                    if pos + 1 < items.len() {
-                        self.grid_sel = items[pos + 1].0;
-                        self.ensure_grid_visible();
-                    }
+                if let Some(pos) = cur_pos_idx
+                    && pos + 1 < items.len()
+                {
+                    self.grid_sel = items[pos + 1].0;
+                    self.ensure_grid_visible();
                 }
                 UiCommand::None
             }
@@ -534,7 +970,11 @@ impl UiState {
                         .iter()
                         .filter(|&&(_, r, _)| r < cur_r)
                         .max_by_key(|&&(_, r, c)| {
-                            (r, std::cmp::Reverse(c.abs_diff(cur_c)), std::cmp::Reverse(c))
+                            (
+                                r,
+                                std::cmp::Reverse(c.abs_diff(cur_c)),
+                                std::cmp::Reverse(c),
+                            )
                         })
                     {
                         self.grid_sel = next_idx;
@@ -607,7 +1047,8 @@ impl UiState {
                     return UiCommand::None;
                 }
                 let mut buf = [0u8; 4];
-                self.query_edit.insert_str(&mut self.query, c.encode_utf8(&mut buf), 120);
+                self.query_edit
+                    .insert_str(&mut self.query, c.encode_utf8(&mut buf), 120);
                 self.view = ViewMode::SearchList;
                 self.list_sel = 0;
                 self.list_scroll = 0;
@@ -617,10 +1058,44 @@ impl UiState {
         }
     }
 
+    fn activate_list_item(&mut self, idx: usize) -> UiCommand {
+        let Some(r) = self.results.get(idx) else {
+            self.pending_confirm_target = None;
+            return UiCommand::None;
+        };
+        if self.settings.confirm_sys_commands && crate::search::is_destructive_sys_target(&r.target)
+        {
+            if self.pending_confirm_target.as_deref() == Some(r.target.as_str()) {
+                self.pending_confirm_target = None;
+                return UiCommand::Launch {
+                    target: r.target.clone(),
+                    kind: r.kind,
+                    shortcut_id: r.id,
+                };
+            }
+            self.pending_confirm_target = Some(r.target.clone());
+            return UiCommand::None;
+        }
+        self.pending_confirm_target = None;
+        UiCommand::Launch {
+            target: r.target.clone(),
+            kind: r.kind,
+            shortcut_id: r.id,
+        }
+    }
+
     fn handle_key_list(&mut self, key: Key) -> UiCommand {
         match key {
-            Key::Escape => self.clear_search_to_grid(),
+            Key::Escape => {
+                if self.pending_confirm_target.is_some() {
+                    self.pending_confirm_target = None;
+                    UiCommand::None
+                } else {
+                    self.clear_search_to_grid()
+                }
+            }
             Key::Up => {
+                self.pending_confirm_target = None;
                 if self.list_sel > 0 {
                     self.list_sel -= 1;
                     self.ensure_list_visible();
@@ -628,6 +1103,7 @@ impl UiState {
                 UiCommand::None
             }
             Key::Down => {
+                self.pending_confirm_target = None;
                 if self.list_sel + 1 < self.results.len() {
                     self.list_sel += 1;
                     self.ensure_list_visible();
@@ -635,22 +1111,18 @@ impl UiState {
                 UiCommand::None
             }
             Key::Home => {
+                self.pending_confirm_target = None;
                 self.list_sel = 0;
                 self.ensure_list_visible();
                 UiCommand::None
             }
             Key::End => {
+                self.pending_confirm_target = None;
                 self.list_sel = self.results.len().saturating_sub(1);
                 self.ensure_list_visible();
                 UiCommand::None
             }
-            Key::Enter => self.results.get(self.list_sel).map_or(UiCommand::None, |r| {
-                UiCommand::Launch {
-                    target: r.target.clone(),
-                    kind: r.kind,
-                    shortcut_id: r.id,
-                }
-            }),
+            Key::Enter => self.activate_list_item(self.list_sel),
             // Tab is the only ActionPanel trigger; → stays a plain caret key (see `on_key_down`).
             // Virtual rows (calc/cmd/settings/URL) have no meaningful file actions, so Tab is inert.
             Key::Tab => {
@@ -665,6 +1137,7 @@ impl UiState {
                 }
             }
             Key::Backspace => {
+                self.pending_confirm_target = None;
                 self.query_edit.backspace(&mut self.query);
                 if self.query.is_empty() {
                     self.results.clear();
@@ -677,8 +1150,10 @@ impl UiState {
             Key::Char(c) if !c.is_control() => {
                 let before = self.query.clone();
                 let mut buf = [0u8; 4];
-                self.query_edit.insert_str(&mut self.query, c.encode_utf8(&mut buf), 120);
+                self.query_edit
+                    .insert_str(&mut self.query, c.encode_utf8(&mut buf), 120);
                 if self.query != before {
+                    self.pending_confirm_target = None;
                     UiCommand::QueryChanged(self.query.clone())
                 } else {
                     UiCommand::None
@@ -725,16 +1200,52 @@ impl UiState {
         }
     }
 
+    fn cycle_add_tab(&mut self, current: AddTab, delta: isize) -> UiCommand {
+        let len = AddTab::ALL.len() as isize;
+        let idx = AddTab::ALL.iter().position(|&t| t == current).unwrap_or(0) as isize;
+        let next = AddTab::ALL[(idx + delta).rem_euclid(len) as usize];
+        self.open_add_view(next)
+    }
+
     fn handle_key_add(&mut self, tab: AddTab, key: Key) -> UiCommand {
-        if key == Key::Escape {
-            self.view = ViewMode::Grid;
-            self.url_error = None;
-            return UiCommand::None;
+        match key {
+            Key::Escape => {
+                if tab == AddTab::Software && !self.add_sw_filter.is_empty() {
+                    self.add_sw_filter.clear();
+                    self.add_sw_filter_edit = super::TextEdit::new();
+                    self.reset_add_sw_filter_selection();
+                    return UiCommand::None;
+                }
+                self.view = ViewMode::Grid;
+                self.url_error = None;
+                return UiCommand::None;
+            }
+            Key::NextTab => return self.cycle_add_tab(tab, 1),
+            Key::PrevTab => return self.cycle_add_tab(tab, -1),
+            _ => {}
         }
         match tab {
             AddTab::Url => self.handle_key_add_url(key),
             AddTab::Software => self.handle_key_add_software(key),
-            AddTab::Files => UiCommand::None,
+            AddTab::Files => self.handle_key_add_files(key),
+        }
+    }
+
+    fn handle_key_add_files(&mut self, key: Key) -> UiCommand {
+        match key {
+            Key::Tab => self.cycle_add_tab(AddTab::Files, 1),
+            Key::Left | Key::Right | Key::Up | Key::Down => {
+                self.files_focus = match self.files_focus {
+                    FilesBtn::File => FilesBtn::Folder,
+                    FilesBtn::Folder => FilesBtn::File,
+                };
+                UiCommand::None
+            }
+            Key::Enter => match self.files_focus {
+                FilesBtn::File => UiCommand::OpenFilePicker,
+                FilesBtn::Folder => UiCommand::OpenFolderPicker,
+            },
+            _ => UiCommand::None,
         }
     }
 
@@ -765,10 +1276,12 @@ impl UiState {
                 let ch_s = c.encode_utf8(&mut buf);
                 match self.url_focus {
                     UrlField::Title => {
-                        self.url_title_edit.insert_str(&mut self.url_title, ch_s, 80);
+                        self.url_title_edit
+                            .insert_str(&mut self.url_title, ch_s, 80);
                     }
                     UrlField::Url => {
-                        self.url_value_edit.insert_str(&mut self.url_value, ch_s, 300);
+                        self.url_value_edit
+                            .insert_str(&mut self.url_value, ch_s, 300);
                         self.url_error = None;
                     }
                 }
@@ -779,7 +1292,25 @@ impl UiState {
     }
 
     fn handle_key_add_software(&mut self, key: Key) -> UiCommand {
-        let total = self.installed_apps.len();
+        match key {
+            Key::Tab => return self.cycle_add_tab(AddTab::Software, 1),
+            Key::Backspace => {
+                self.add_sw_filter_edit.backspace(&mut self.add_sw_filter);
+                self.reset_add_sw_filter_selection();
+                return UiCommand::None;
+            }
+            Key::Char(c) if !c.is_control() => {
+                let mut buf = [0u8; 4];
+                let ch_s = c.encode_utf8(&mut buf);
+                self.add_sw_filter_edit
+                    .insert_str(&mut self.add_sw_filter, ch_s, 60);
+                self.reset_add_sw_filter_selection();
+                return UiCommand::None;
+            }
+            _ => {}
+        }
+
+        let total = self.filtered_installed_apps().len();
         if total == 0 {
             return UiCommand::None;
         }
@@ -815,6 +1346,16 @@ impl UiState {
                 self.ensure_add_sw_visible();
                 UiCommand::None
             }
+            Key::Home => {
+                self.add_sw_sel = 0;
+                self.ensure_add_sw_visible();
+                UiCommand::None
+            }
+            Key::End => {
+                self.add_sw_sel = total - 1;
+                self.ensure_add_sw_visible();
+                UiCommand::None
+            }
             Key::Enter => self.toggle_installed_app_pin(self.add_sw_sel),
             _ => UiCommand::None,
         }
@@ -822,9 +1363,328 @@ impl UiState {
 
     fn handle_key_settings(&mut self, key: Key) -> UiCommand {
         if key == Key::Escape {
+            if self.hotkey_recording {
+                self.hotkey_recording = false;
+                return UiCommand::SetHotkeyRecording(false);
+            }
             self.view = ViewMode::Grid;
+            return UiCommand::None;
         }
-        UiCommand::None
+        match key {
+            Key::Up => {
+                self.settings_focus = self.settings_focus.saturating_sub(1);
+                return UiCommand::None;
+            }
+            Key::Down => {
+                self.settings_focus = (self.settings_focus + 1).min(SETTINGS_ROW_COUNT - 1);
+                return UiCommand::None;
+            }
+            Key::Home => {
+                self.settings_focus = 0;
+                return UiCommand::None;
+            }
+            Key::End => {
+                self.settings_focus = SETTINGS_ROW_COUNT - 1;
+                return UiCommand::None;
+            }
+            _ => {}
+        }
+
+        let prev_autostart = self.settings.autostart;
+        let changed = match self.settings_focus {
+            0 => match key {
+                Key::Left | Key::Right | Key::Enter => {
+                    self.settings.hotkey = match self.settings.hotkey {
+                        HotkeyMode::AltSpace => HotkeyMode::DoubleCtrl,
+                        HotkeyMode::DoubleCtrl | HotkeyMode::Custom { .. } => HotkeyMode::AltSpace,
+                    };
+                    true
+                }
+                _ => false,
+            },
+            1 => match key {
+                Key::Left => {
+                    self.settings.theme = match self.settings.theme {
+                        ThemeMode::Light => ThemeMode::System,
+                        ThemeMode::Dark => ThemeMode::Light,
+                        ThemeMode::System => ThemeMode::Dark,
+                    };
+                    true
+                }
+                Key::Right | Key::Enter => {
+                    self.settings.theme = match self.settings.theme {
+                        ThemeMode::Light => ThemeMode::Dark,
+                        ThemeMode::Dark => ThemeMode::System,
+                        ThemeMode::System => ThemeMode::Light,
+                    };
+                    true
+                }
+                _ => false,
+            },
+            2 => match key {
+                Key::Left | Key::Right | Key::Enter => {
+                    self.settings.autostart = !self.settings.autostart;
+                    true
+                }
+                _ => false,
+            },
+            3 => match key {
+                Key::Tab | Key::Enter => {
+                    self.settings_grid_axis_rows = !self.settings_grid_axis_rows;
+                    false
+                }
+                Key::Left | Key::Right => {
+                    let delta: isize = if key == Key::Left { -1 } else { 1 };
+                    if self.settings_grid_axis_rows {
+                        let cur = self.grid_rows();
+                        let next = (cur as isize + delta).clamp(
+                            crate::model::MIN_GRID_ROWS as isize,
+                            crate::model::MAX_GRID_ROWS as isize,
+                        ) as usize;
+                        if next != cur {
+                            self.settings.grid_rows = next;
+                            self.ensure_grid_visible();
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        let cur = self.grid_cols();
+                        let next = (cur as isize + delta).clamp(
+                            crate::model::MIN_GRID_COLS as isize,
+                            crate::model::MAX_GRID_COLS as isize,
+                        ) as usize;
+                        if next != cur {
+                            self.settings.grid_cols = next;
+                            self.ensure_grid_visible();
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+                _ => false,
+            },
+            4 => match key {
+                Key::Left | Key::Right | Key::Enter => {
+                    self.settings.confirm_sys_commands = !self.settings.confirm_sys_commands;
+                    true
+                }
+                _ => false,
+            },
+            6 => {
+                if key == Key::Enter && !self.is_admin {
+                    return UiCommand::RestartAsAdmin;
+                }
+                false
+            }
+            7 => {
+                if key == Key::Enter && !self.update_status.is_busy() {
+                    return UiCommand::UpdateAction;
+                }
+                false
+            }
+            8 => {
+                if key == Key::Enter {
+                    self.open_web_engines();
+                    return UiCommand::None;
+                }
+                false
+            }
+            _ => false,
+        };
+
+        if changed {
+            UiCommand::UpdateSettings {
+                settings: self.settings.clone(),
+                prev_autostart,
+            }
+        } else {
+            UiCommand::None
+        }
+    }
+
+    fn handle_key_edit_shortcut(&mut self, key: Key) -> UiCommand {
+        match key {
+            Key::Escape => {
+                self.view = ViewMode::Grid;
+                self.edit_error = None;
+                UiCommand::None
+            }
+            Key::Tab | Key::Down | Key::Up => {
+                self.edit_focus = match self.edit_focus {
+                    EditField::Name => EditField::Target,
+                    EditField::Target => EditField::Name,
+                };
+                UiCommand::None
+            }
+            Key::Backspace => {
+                match self.edit_focus {
+                    EditField::Name => {
+                        self.edit_name_edit.backspace(&mut self.edit_name);
+                    }
+                    EditField::Target => {
+                        self.edit_target_edit.backspace(&mut self.edit_target);
+                    }
+                }
+                self.edit_error = None;
+                UiCommand::None
+            }
+            Key::Enter => self.submit_edit_shortcut_form(),
+            Key::Char(c) if !c.is_control() => {
+                let mut buf = [0u8; 4];
+                let ch_s = c.encode_utf8(&mut buf);
+                match self.edit_focus {
+                    EditField::Name => {
+                        self.edit_name_edit
+                            .insert_str(&mut self.edit_name, ch_s, 80);
+                    }
+                    EditField::Target => {
+                        self.edit_target_edit
+                            .insert_str(&mut self.edit_target, ch_s, 300);
+                    }
+                }
+                self.edit_error = None;
+                UiCommand::None
+            }
+            _ => UiCommand::None,
+        }
+    }
+
+    /// Processes a raw key press `(modifiers, vk)` while custom hotkey capture is active in Settings.
+    ///
+    /// - `Escape` (`0x1B`) cancels recording without leaving Settings and emits
+    ///   [`UiCommand::SetHotkeyRecording(false)`].
+    /// - Modifier-only keys and invalid combinations (e.g. missing modifiers) keep recording active
+    ///   and return [`UiCommand::None`].
+    /// - Valid combinations stop recording, update `self.settings.hotkey`, and emit
+    ///   [`UiCommand::UpdateSettings`].
+    pub fn handle_hotkey_capture(&mut self, modifiers: u32, vk: u32) -> UiCommand {
+        if self.view != ViewMode::Settings || !self.hotkey_recording {
+            return UiCommand::None;
+        }
+        if vk == 0x1B {
+            self.hotkey_recording = false;
+            return UiCommand::SetHotkeyRecording(false);
+        }
+        if HotkeyMode::is_modifier_vk(vk) {
+            return UiCommand::None;
+        }
+        let Some(mode) = HotkeyMode::from_combo(modifiers, vk) else {
+            return UiCommand::None;
+        };
+        self.hotkey_recording = false;
+        let prev_autostart = self.settings.autostart;
+        self.settings.hotkey = mode;
+        UiCommand::UpdateSettings {
+            settings: self.settings.clone(),
+            prev_autostart,
+        }
+    }
+
+    fn handle_key_web_engines(&mut self, key: Key) -> UiCommand {
+        if self.web_engine_form.is_some() {
+            return self.handle_key_web_engine_form(key);
+        }
+        match key {
+            Key::Escape => {
+                self.web_engine_error = None;
+                self.view = ViewMode::Settings;
+                UiCommand::None
+            }
+            Key::Up => {
+                if self.web_engine_sel > 0 {
+                    self.web_engine_sel -= 1;
+                    self.ensure_web_engine_visible();
+                }
+                UiCommand::None
+            }
+            Key::Down => {
+                if self.web_engine_sel + 1 < self.web_engines.len() {
+                    self.web_engine_sel += 1;
+                    self.ensure_web_engine_visible();
+                }
+                UiCommand::None
+            }
+            Key::Home => {
+                self.web_engine_sel = 0;
+                self.ensure_web_engine_visible();
+                UiCommand::None
+            }
+            Key::End => {
+                self.web_engine_sel = self.web_engines.len().saturating_sub(1);
+                self.ensure_web_engine_visible();
+                UiCommand::None
+            }
+            Key::Enter => self.trigger_web_engine_action(WebEngineAction::Edit),
+            _ => UiCommand::None,
+        }
+    }
+
+    fn handle_key_web_engine_form(&mut self, key: Key) -> UiCommand {
+        match key {
+            Key::Escape => {
+                self.web_engine_form = None;
+                UiCommand::None
+            }
+            Key::Tab | Key::Down => {
+                if let Some(form) = &mut self.web_engine_form {
+                    form.focus = form.focus.next();
+                }
+                UiCommand::None
+            }
+            Key::Up => {
+                if let Some(form) = &mut self.web_engine_form {
+                    form.focus = form.focus.prev();
+                }
+                UiCommand::None
+            }
+            Key::Enter => self.submit_web_engine_form(),
+            Key::Backspace => {
+                if let Some(form) = &mut self.web_engine_form {
+                    form.error = None;
+                    match form.focus {
+                        WebEngineField::Label => {
+                            form.label_edit.backspace(&mut form.label);
+                        }
+                        WebEngineField::Keyword => {
+                            form.keyword_edit.backspace(&mut form.keyword);
+                        }
+                        WebEngineField::UrlTemplate => {
+                            form.url_template_edit.backspace(&mut form.url_template);
+                        }
+                        WebEngineField::HomeUrl => {
+                            form.home_url_edit.backspace(&mut form.home_url);
+                        }
+                    }
+                }
+                UiCommand::None
+            }
+            Key::Char(c) if !c.is_control() => {
+                let mut buf = [0u8; 4];
+                let ch_s = c.encode_utf8(&mut buf);
+                if let Some(form) = &mut self.web_engine_form {
+                    form.error = None;
+                    match form.focus {
+                        WebEngineField::Label => {
+                            form.label_edit.insert_str(&mut form.label, ch_s, 60);
+                        }
+                        WebEngineField::Keyword => {
+                            form.keyword_edit.insert_str(&mut form.keyword, ch_s, 32);
+                        }
+                        WebEngineField::UrlTemplate => {
+                            form.url_template_edit
+                                .insert_str(&mut form.url_template, ch_s, 400);
+                        }
+                        WebEngineField::HomeUrl => {
+                            form.home_url_edit.insert_str(&mut form.home_url, ch_s, 300);
+                        }
+                    }
+                }
+                UiCommand::None
+            }
+            _ => UiCommand::None,
+        }
     }
 }
 
@@ -846,6 +1706,9 @@ enum HoverTarget {
     PickFile,
     PickFolder,
     Settings(SettingsHit),
+    EditSave,
+    EditCancel,
+    WebEngine(WebEngineHit),
 }
 
 #[cfg(test)]
@@ -866,9 +1729,11 @@ mod tests {
 
     #[test]
     fn search_list_gear_click_opens_settings() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
-        s.results = vec![mk_notes_result()];
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![mk_notes_result()],
+            ..Default::default()
+        };
         let (w, h) = s.window_size();
         let gear = gear_btn_rect_for_size(w, h);
         let cmd = s.handle_click(gear.left + 5, gear.top + 5);
@@ -878,9 +1743,11 @@ mod tests {
 
     #[test]
     fn search_list_row_click_still_launches_with_gear_wired() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
-        s.results = vec![mk_notes_result()];
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![mk_notes_result()],
+            ..Default::default()
+        };
         let row = list_row_rect_w(0, s.window_size().0);
         let cmd = s.handle_click(row.left + 10, row.top + 10);
         assert!(matches!(cmd, UiCommand::Launch { .. }));
@@ -889,20 +1756,22 @@ mod tests {
 
     #[test]
     fn search_list_hover_updates_selection_and_enables_quick_btns() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
-        s.results = vec![
-            mk_notes_result(),
-            SearchResult {
-                id: None,
-                name: "FSCapture".to_string(),
-                target: r"C:\FSCapture\FSCapture.exe".to_string(),
-                kind: ShortcutKind::App,
-                source: ResultSource::Everything,
-                score: 90,
-                use_count: 0,
-            },
-        ];
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![
+                mk_notes_result(),
+                SearchResult {
+                    id: None,
+                    name: "FSCapture".to_string(),
+                    target: r"C:\FSCapture\FSCapture.exe".to_string(),
+                    kind: ShortcutKind::App,
+                    source: ResultSource::Everything,
+                    score: 90,
+                    use_count: 0,
+                },
+            ],
+            ..Default::default()
+        };
         assert_eq!(s.list_sel, 0);
 
         let win_w = s.window_size().0;
@@ -980,8 +1849,14 @@ mod tests {
         }
         let win_w = s.window_size().0;
         let (rows_minus, _, _) = settings_grid_stepper_rects_w(true, win_w);
-        assert_eq!(s.hit_test_settings(rows_minus.left + 5, rows_minus.top + 5), None);
-        assert_eq!(s.handle_click(rows_minus.left + 5, rows_minus.top + 5), UiCommand::None);
+        assert_eq!(
+            s.hit_test_settings(rows_minus.left + 5, rows_minus.top + 5),
+            None
+        );
+        assert_eq!(
+            s.handle_click(rows_minus.left + 5, rows_minus.top + 5),
+            UiCommand::None
+        );
 
         while s.grid_rows() < crate::model::MAX_GRID_ROWS {
             let win_w = s.window_size().0;
@@ -991,14 +1866,20 @@ mod tests {
         }
         let win_w = s.window_size().0;
         let (_, _, rows_plus) = settings_grid_stepper_rects_w(true, win_w);
-        assert_eq!(s.hit_test_settings(rows_plus.left + 5, rows_plus.top + 5), None);
-        assert_eq!(s.handle_click(rows_plus.left + 5, rows_plus.top + 5), UiCommand::None);
+        assert_eq!(
+            s.hit_test_settings(rows_plus.left + 5, rows_plus.top + 5),
+            None
+        );
+        assert_eq!(
+            s.handle_click(rows_plus.left + 5, rows_plus.top + 5),
+            UiCommand::None
+        );
     }
 
     #[test]
     fn add_tabs_and_url_form_geometry_stays_inside_window() {
         use crate::ui_state::layout::{
-            add_tab_rect, url_title_input_w, url_value_input_w, ADD_TAB_W, OUTER_PAD, WIN_W,
+            ADD_TAB_W, OUTER_PAD, WIN_W, add_tab_rect, url_title_input_w, url_value_input_w,
         };
         // Widest tab label 「添加文件/文件夹」 must keep comfortable horizontal padding.
         const { assert!(ADD_TAB_W >= 124) };
@@ -1015,9 +1896,12 @@ mod tests {
 
     #[test]
     fn dynamic_search_bar_hit_test_works_on_wide_grids() {
-        use crate::ui_state::layout::{OUTER_PAD, SEARCH_H, SEARCH_Y, WIN_W, search_bar_rect};
+        use crate::ui_state::layout::{OUTER_PAD, Rect, SEARCH_H, SEARCH_Y, WIN_W};
 
-        assert_eq!(search_bar_rect_w(WIN_W), search_bar_rect());
+        assert_eq!(
+            search_bar_rect_w(WIN_W),
+            Rect::new(OUTER_PAD, SEARCH_Y, WIN_W - OUTER_PAD, SEARCH_Y + SEARCH_H)
+        );
 
         for cols in [8, 10, 12] {
             let mut s = UiState::default();
@@ -1040,8 +1924,10 @@ mod tests {
 
     #[test]
     fn handle_hover_reports_change_only_when_target_or_selection_changes() {
-        let mut s = UiState::default();
-        s.view = ViewMode::Grid;
+        let mut s = UiState {
+            view: ViewMode::Grid,
+            ..Default::default()
+        };
         let (w, h) = s.window_size();
         let gear = gear_btn_rect_for_size(w, h);
 
@@ -1053,5 +1939,830 @@ mod tests {
         assert!(s.handle_hover(gear.left + 4, gear.top + 4));
         assert!(!s.handle_hover(gear.left + 8, gear.top + 8));
         assert!(s.handle_hover(2, 2));
+    }
+
+    #[test]
+    fn settings_everything_action_hit_test_and_command_for_all_four_states() {
+        use std::path::PathBuf;
+
+        let mut s = UiState::default();
+        s.open_settings();
+        let win_w = s.window_size().0;
+        let btn = settings_everything_btn_rect_w(win_w);
+        let cx = btn.left + btn.width() / 2;
+        let cy = btn.top + btn.height() / 2;
+
+        // Running: inert (green connected badge, no hover or click command).
+        s.everything_status = EverythingStatus::Running;
+        assert_eq!(s.hit_test_settings(cx, cy), None);
+        assert_eq!(s.handle_click(cx, cy), UiCommand::None);
+        assert!(!s.handle_hover(cx, cy));
+
+        // Starting: disabled button ignores clicks and hover to prevent duplicate bootstrap.
+        s.hover_pos = None;
+        s.everything_status = EverythingStatus::Starting(PathBuf::from(r"C:\Everything.exe"));
+        assert_eq!(s.hit_test_settings(cx, cy), None);
+        assert_eq!(s.handle_click(cx, cy), UiCommand::None);
+        assert!(!s.handle_hover(cx, cy));
+
+        // StartFailed: interactive retry button emits EverythingAction.
+        s.hover_pos = None;
+        s.everything_status = EverythingStatus::StartFailed {
+            path: PathBuf::from(r"C:\Everything.exe"),
+            error: "timeout".into(),
+        };
+        assert_eq!(
+            s.hit_test_settings(cx, cy),
+            Some(SettingsHit::EverythingAction)
+        );
+        assert!(s.handle_hover(cx, cy));
+        assert_eq!(s.handle_click(cx, cy), UiCommand::EverythingAction);
+
+        // NotInstalled: interactive install button emits EverythingAction.
+        s.hover_pos = None;
+        s.everything_status = EverythingStatus::NotInstalled;
+        assert_eq!(
+            s.hit_test_settings(cx, cy),
+            Some(SettingsHit::EverythingAction)
+        );
+        assert!(s.handle_hover(cx, cy));
+        assert_eq!(s.handle_click(cx, cy), UiCommand::EverythingAction);
+    }
+
+    #[test]
+    fn settings_update_action_hit_test_and_command_for_busy_vs_idle_states() {
+        use crate::updater::{UpdateInfo, UpdateStatus};
+        use std::path::PathBuf;
+
+        let info = UpdateInfo {
+            version: "2026.1224.000000".into(),
+            html_url: "https://example.com/release".into(),
+            installer_name: "rs-launcher-setup.exe".into(),
+            installer_url: "https://example.com/setup.exe".into(),
+            installer_sha256: Some("a".repeat(64)),
+            notes: String::new(),
+        };
+
+        let mut s = UiState::default();
+        s.open_settings();
+        let win_w = s.window_size().0;
+        let btn = settings_update_btn_rect_w(win_w);
+        let cx = btn.left + btn.width() / 2;
+        let cy = btn.top + btn.height() / 2;
+
+        // Busy states block hover and click.
+        for busy in [
+            UpdateStatus::Checking,
+            UpdateStatus::Downloading(info.clone()),
+        ] {
+            assert!(busy.is_busy());
+            s.hover_pos = None;
+            s.update_status = busy;
+            assert_eq!(s.hit_test_settings(cx, cy), None);
+            assert!(!s.handle_hover(cx, cy));
+            assert_eq!(s.handle_click(cx, cy), UiCommand::None);
+        }
+
+        // Idle / actionable states accept hover and emit UpdateAction.
+        for idle in [
+            UpdateStatus::Idle,
+            UpdateStatus::UpToDate,
+            UpdateStatus::Available(info.clone()),
+            UpdateStatus::Ready {
+                info: info.clone(),
+                installer_path: PathBuf::from(r"C:\Temp\setup.exe"),
+            },
+            UpdateStatus::Failed("network error".into()),
+        ] {
+            assert!(!idle.is_busy());
+            s.hover_pos = None;
+            s.update_status = idle;
+            assert_eq!(s.hit_test_settings(cx, cy), Some(SettingsHit::UpdateAction));
+            assert!(s.handle_hover(cx, cy));
+            assert_eq!(s.handle_click(cx, cy), UiCommand::UpdateAction);
+        }
+    }
+
+    fn mk_app(name: &str, target: &str) -> SearchResult {
+        SearchResult {
+            id: None,
+            name: name.to_string(),
+            target: target.to_string(),
+            kind: ShortcutKind::App,
+            source: ResultSource::InstalledApp,
+            score: 0,
+            use_count: 0,
+        }
+    }
+
+    #[test]
+    fn settings_hotkey_capture_state_transitions_and_geometry() {
+        use crate::model::{HOTKEY_MOD_ALT, HOTKEY_MOD_CONTROL, HOTKEY_MOD_SHIFT};
+        use crate::ui_state::layout::{
+            WIN_W, settings_hotkey_btn_rect_w, settings_hotkey_custom_btn_rect_w,
+            settings_row_rect_w,
+        };
+
+        // Geometry: all 3 hotkey buttons stay inside row 0 without overlap.
+        let row = settings_row_rect_w(0, WIN_W);
+        let alt_r = settings_hotkey_btn_rect_w(HotkeyMode::AltSpace, WIN_W);
+        let dc_r = settings_hotkey_btn_rect_w(HotkeyMode::DoubleCtrl, WIN_W);
+        let custom_r = settings_hotkey_custom_btn_rect_w(WIN_W);
+        assert!(alt_r.left > row.left + 160);
+        assert!(alt_r.right < dc_r.left);
+        assert!(dc_r.right < custom_r.left);
+        assert!(custom_r.right <= row.right - 16);
+
+        let mut s = UiState::default();
+        s.open_settings();
+        assert!(!s.hotkey_recording);
+
+        // Clicking Custom enters recording and pauses active hotkey.
+        assert_eq!(
+            s.hit_test_settings(custom_r.left + 5, custom_r.top + 5),
+            Some(SettingsHit::HotkeyCustom)
+        );
+        assert_eq!(
+            s.handle_click(custom_r.left + 5, custom_r.top + 5),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        assert!(s.hotkey_recording);
+
+        // Modifier-only key press keeps recording active.
+        assert_eq!(
+            s.handle_hotkey_capture(HOTKEY_MOD_CONTROL, 0x11),
+            UiCommand::None
+        );
+        assert!(s.hotkey_recording);
+
+        // Key press without any modifier is rejected and keeps recording active.
+        assert_eq!(s.handle_hotkey_capture(0, b'K' as u32), UiCommand::None);
+        assert!(s.hotkey_recording);
+        assert_eq!(s.settings.hotkey, HotkeyMode::AltSpace);
+
+        // Escape cancels recording without leaving Settings.
+        assert_eq!(
+            s.handle_hotkey_capture(0, 0x1B),
+            UiCommand::SetHotkeyRecording(false)
+        );
+        assert!(!s.hotkey_recording);
+        assert_eq!(s.view, ViewMode::Settings);
+
+        // Re-enter recording and capture Ctrl+Shift+K.
+        assert_eq!(
+            s.handle_click(custom_r.left + 5, custom_r.top + 5),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        let cmd = s.handle_hotkey_capture(HOTKEY_MOD_CONTROL | HOTKEY_MOD_SHIFT, b'K' as u32);
+        let expected = HotkeyMode::Custom {
+            modifiers: HOTKEY_MOD_CONTROL | HOTKEY_MOD_SHIFT,
+            vk: b'K' as u32,
+        };
+        assert!(!s.hotkey_recording);
+        assert_eq!(s.settings.hotkey, expected);
+        assert!(matches!(
+            cmd,
+            UiCommand::UpdateSettings { ref settings, .. } if settings.hotkey == expected
+        ));
+
+        // Capturing Alt+Space normalizes to HotkeyMode::AltSpace.
+        assert_eq!(
+            s.handle_click(custom_r.left + 5, custom_r.top + 5),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        let cmd2 = s.handle_hotkey_capture(HOTKEY_MOD_ALT, 0x20);
+        assert!(!s.hotkey_recording);
+        assert_eq!(s.settings.hotkey, HotkeyMode::AltSpace);
+        assert!(matches!(
+            cmd2,
+            UiCommand::UpdateSettings { ref settings, .. } if settings.hotkey == HotkeyMode::AltSpace
+        ));
+
+        // Clicking Back while recording cancels recording and resumes hotkey.
+        assert_eq!(
+            s.handle_click(custom_r.left + 5, custom_r.top + 5),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        assert_eq!(
+            s.handle_click(BACK_BTN_RECT.left + 5, BACK_BTN_RECT.top + 5),
+            UiCommand::SetHotkeyRecording(false)
+        );
+        assert!(!s.hotkey_recording);
+        assert_eq!(s.view, ViewMode::Grid);
+    }
+
+    #[test]
+    fn add_software_inline_filter_navigation_pin_and_escape() {
+        let mut s = UiState {
+            installed_apps: (0..25)
+                .map(|i| mk_app(&format!("Tool {i:02}"), &format!(r"C:\Apps\tool{i:02}.exe")))
+                .chain([
+                    mk_app("Visual Studio Code", r"C:\Apps\Code.exe"),
+                    mk_app("Chrome Browser", r"C:\Apps\chrome.exe"),
+                    mk_app("CodeBlocks", r"C:\Apps\codeblocks.exe"),
+                ])
+                .collect(),
+            ..Default::default()
+        };
+
+        s.open_add_view(AddTab::Software);
+        // Move selection and scroll down before typing a filter.
+        s.handle_key(Key::End);
+        assert!(s.add_sw_sel > 0);
+        assert!(s.add_sw_scroll_row > 0);
+
+        // Typing filters case-insensitively and resets selection & scroll.
+        for c in "CODE".chars() {
+            assert_eq!(s.handle_key(Key::Char(c)), UiCommand::None);
+        }
+        assert_eq!(s.add_sw_filter, "CODE");
+        assert_eq!(s.add_sw_sel, 0);
+        assert_eq!(s.add_sw_scroll_row, 0);
+        let filtered: Vec<&str> = s
+            .filtered_installed_apps()
+            .into_iter()
+            .map(|a| a.name.as_str())
+            .collect();
+        assert_eq!(filtered, vec!["Visual Studio Code", "CodeBlocks"]);
+
+        // Navigate filtered results and pin the second match via Enter.
+        s.handle_key(Key::Right);
+        assert_eq!(s.add_sw_sel, 1);
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::AddShortcut {
+                name: "CodeBlocks".into(),
+                target: r"C:\Apps\codeblocks.exe".into(),
+                kind: ShortcutKind::App,
+            }
+        );
+
+        // Typing into an empty-match filter still allows Backspace recovery.
+        for c in "zzz".chars() {
+            s.handle_key(Key::Char(c));
+        }
+        assert!(s.filtered_installed_apps().is_empty());
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        for _ in 0..3 {
+            s.handle_key(Key::Backspace);
+        }
+        assert_eq!(s.add_sw_filter, "CODE");
+        assert_eq!(s.filtered_installed_apps().len(), 2);
+
+        // First Escape clears the active filter; second Escape returns to Grid.
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Software));
+        assert!(s.add_sw_filter.is_empty());
+        assert_eq!(s.filtered_installed_apps().len(), 28);
+
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Grid);
+    }
+
+    #[test]
+    fn add_software_layout_never_overlaps_filter_portable_btn_or_footer_at_min_size() {
+        use crate::ui_state::layout::{
+            FOOTER_H, SUB_HEADER_H, SUB_HEADER_Y, WIN_H, WIN_W, add_sw_filter_rect_w,
+        };
+
+        let mut s = UiState::default();
+        s.settings.grid_cols = crate::model::MIN_GRID_COLS;
+        s.settings.grid_rows = crate::model::MIN_GRID_ROWS;
+        s.open_add_view(AddTab::Software);
+
+        let (win_w, win_h) = s.window_size();
+        assert_eq!((win_w, win_h), (WIN_W, WIN_H));
+
+        let divider_y = SUB_HEADER_Y + SUB_HEADER_H + 6;
+        let filter_r = add_sw_filter_rect_w(win_w);
+        let vis_rows = s.add_sw_visible_rows();
+        let first_cell = add_sw_cell_rect(0, 0);
+        let last_cell = add_sw_cell_rect(vis_rows - 1, 0);
+        let portable_btn = add_portable_btn_h(win_h);
+        let footer_top = win_h - FOOTER_H;
+
+        assert!(vis_rows >= 3);
+        assert!(filter_r.top > divider_y);
+        assert!(first_cell.top > filter_r.bottom);
+        assert!(last_cell.bottom < portable_btn.top);
+        assert!(portable_btn.bottom < footer_top);
+    }
+
+    #[test]
+    fn add_view_keyboard_tab_switching_and_files_tab_navigation() {
+        let mut s = UiState::default();
+        s.open_add_view(AddTab::Software);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Software));
+        assert!(!super::super::add_view_footer_hint(AddTab::Software, false).is_empty());
+        assert!(!super::super::add_view_footer_hint(AddTab::Software, true).is_empty());
+        assert!(!super::super::add_view_footer_hint(AddTab::Url, false).is_empty());
+        assert!(!super::super::add_view_footer_hint(AddTab::Files, false).is_empty());
+
+        // Tab in Software switches to Url.
+        assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Url));
+
+        // Tab in Url still switches between Title and Url fields; NextTab switches to Files.
+        assert_eq!(s.url_focus, UrlField::Title);
+        assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Url));
+        assert_eq!(s.url_focus, UrlField::Url);
+
+        assert_eq!(s.handle_key(Key::NextTab), UiCommand::None);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Files));
+        assert_eq!(s.files_focus, FilesBtn::File);
+
+        // Enter activates Pick File; Right moves focus to Pick Folder; Enter activates Pick Folder.
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::OpenFilePicker);
+        assert_eq!(s.handle_key(Key::Right), UiCommand::None);
+        assert_eq!(s.files_focus, FilesBtn::Folder);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::OpenFolderPicker);
+        assert_eq!(s.handle_key(Key::Left), UiCommand::None);
+        assert_eq!(s.files_focus, FilesBtn::File);
+
+        // PrevTab cycles back to Url; Tab in Files cycles to Software.
+        assert_eq!(s.handle_key(Key::PrevTab), UiCommand::None);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Url));
+        s.open_add_view(AddTab::Files);
+        assert_eq!(s.handle_key(Key::Tab), UiCommand::ScanInstalledApps);
+        assert_eq!(s.view, ViewMode::AddView(AddTab::Software));
+    }
+
+    #[test]
+    fn settings_keyboard_navigation_controls_all_rows() {
+        let mut s = UiState::default();
+        s.open_settings();
+        assert_eq!(s.settings_focus, 0);
+
+        // Row 0: Hotkey toggle
+        let cmd = s.handle_key(Key::Right);
+        assert_eq!(s.settings.hotkey, HotkeyMode::DoubleCtrl);
+        assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+
+        // Row 1: Theme cycle forward & backward
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 1);
+        let cmd = s.handle_key(Key::Right);
+        assert_eq!(s.settings.theme, ThemeMode::Dark);
+        assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+        let cmd = s.handle_key(Key::Left);
+        assert_eq!(s.settings.theme, ThemeMode::Light);
+        assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+
+        // Row 2: Autostart toggle
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 2);
+        let cmd = s.handle_key(Key::Enter);
+        assert!(s.settings.autostart);
+        assert!(matches!(
+            cmd,
+            UiCommand::UpdateSettings {
+                prev_autostart: false,
+                ..
+            }
+        ));
+
+        // Row 3: Grid cols & rows steppers (Enter toggles axis)
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 3);
+        let orig_cols = s.grid_cols();
+        let orig_rows = s.grid_rows();
+        assert!(matches!(
+            s.handle_key(Key::Right),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.grid_cols(), orig_cols + 1);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.settings_grid_axis_rows);
+        assert!(matches!(
+            s.handle_key(Key::Right),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.grid_rows(), orig_rows + 1);
+
+        // Row 4: Confirm system commands toggle
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 4);
+        let before_confirm = s.settings.confirm_sys_commands;
+        let cmd = s.handle_key(Key::Enter);
+        assert_ne!(s.settings.confirm_sys_commands, before_confirm);
+        assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+        s.handle_key(Key::Enter);
+        assert_eq!(s.settings.confirm_sys_commands, before_confirm);
+
+        // Row 5: Everything status (informational, no-op)
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 5);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+
+        // Row 6: Admin restart when not elevated, no-op when elevated
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 6);
+        s.is_admin = false;
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::RestartAsAdmin);
+        s.is_admin = true;
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+
+        // Row 7: Update action when idle, no-op when busy
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 7);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::UpdateAction);
+        s.update_status = crate::updater::UpdateStatus::Checking;
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+
+        // Home/End/Escape
+        s.handle_key(Key::Home);
+        assert_eq!(s.settings_focus, 0);
+        s.handle_key(Key::End);
+        assert_eq!(s.settings_focus, SETTINGS_ROW_COUNT - 1);
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Grid);
+    }
+
+    #[test]
+    fn edit_shortcut_form_validation_keyboard_editing_and_submission() {
+        let mut s = UiState::default();
+        s.settings.grid_cols = 4;
+        s.settings.grid_rows = 2;
+        let sc1 = crate::model::Shortcut {
+            id: 10,
+            name: "GitHub".into(),
+            target: "https://github.com".into(),
+            kind: ShortcutKind::Url,
+            icon_path: Some(r"C:\icons\gh.ico".into()),
+            sort_order: 0,
+            grid_col: Some(2),
+            grid_row: Some(1),
+            use_count: 15,
+            last_used: Some(1000),
+            created_at: 500,
+        };
+        let sc2 = crate::model::Shortcut {
+            id: 20,
+            name: "Docs".into(),
+            target: "https://docs.rs".into(),
+            kind: ShortcutKind::Url,
+            icon_path: None,
+            sort_order: 1,
+            grid_col: Some(3),
+            grid_row: Some(1),
+            use_count: 3,
+            last_used: None,
+            created_at: 501,
+        };
+        s.set_shortcuts(vec![sc1.clone(), sc2]);
+
+        s.open_edit_shortcut(&sc1);
+        assert_eq!(s.view, ViewMode::EditShortcut);
+        assert_eq!(s.window_size(), (super::super::WIN_W, super::super::WIN_H));
+        assert_eq!(s.edit_name, "GitHub");
+        assert_eq!(s.edit_target, "https://github.com");
+
+        // Empty name is rejected inline.
+        for _ in 0..6 {
+            s.handle_key(Key::Backspace);
+        }
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.edit_error.is_some());
+
+        // Type new name, switch to target, test empty & duplicate target errors.
+        for c in "GH".chars() {
+            s.handle_key(Key::Char(c));
+        }
+        assert!(s.edit_error.is_none());
+        s.handle_key(Key::Tab);
+        assert_eq!(s.edit_focus, EditField::Target);
+
+        s.edit_target.clear();
+        s.edit_target_edit = super::super::TextEdit::new();
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.edit_error.is_some());
+
+        // Duplicate target belonging to sc2 is rejected inline.
+        s.edit_target = "https://docs.rs".into();
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.edit_error.is_some());
+
+        // Valid updated URL emits UiCommand::UpdateShortcut preserving id and icon_path.
+        s.edit_target = "github.com/ID-VerNe/rs-launcher".into();
+        let cmd = s.handle_key(Key::Enter);
+        assert_eq!(
+            cmd,
+            UiCommand::UpdateShortcut {
+                id: 10,
+                name: "GH".into(),
+                target: "https://github.com/ID-VerNe/rs-launcher".into(),
+                kind: ShortcutKind::Url,
+                icon_path: Some(r"C:\icons\gh.ico".into()),
+            }
+        );
+
+        // Escape cancels and returns to Grid.
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Grid);
+    }
+
+    #[test]
+    fn destructive_sys_command_requires_two_enters_and_cancels_on_escape_edit_and_selection() {
+        let mut s = UiState::default();
+        assert!(s.settings.confirm_sys_commands);
+        s.view = ViewMode::SearchList;
+        s.query = "shutdown".into();
+        s.query_edit.cursor = s.query.chars().count();
+        s.set_results(vec![
+            SearchResult {
+                id: None,
+                name: "关机".into(),
+                target: "sys:shutdown".into(),
+                kind: ShortcutKind::App,
+                source: ResultSource::InstalledApp,
+                score: 1100,
+                use_count: 0,
+            },
+            SearchResult {
+                id: None,
+                name: "锁屏".into(),
+                target: "sys:lock".into(),
+                kind: ShortcutKind::App,
+                source: ResultSource::InstalledApp,
+                score: 900,
+                use_count: 0,
+            },
+        ]);
+
+        // First Enter arms confirmation instead of launching.
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert_eq!(s.pending_confirm_target.as_deref(), Some("sys:shutdown"));
+
+        // Escape cancels confirmation while staying in SearchList.
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.pending_confirm_target, None);
+        assert_eq!(s.view, ViewMode::SearchList);
+
+        // Re-arm and cancel via selection movement (Down).
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.is_selected_confirming());
+        assert_eq!(s.handle_key(Key::Down), UiCommand::None);
+        assert_eq!(s.list_sel, 1);
+        assert_eq!(s.pending_confirm_target, None);
+
+        // Non-destructive command (`sys:lock`) launches immediately on first Enter.
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::Launch {
+                target: "sys:lock".into(),
+                kind: ShortcutKind::App,
+                shortcut_id: None,
+            }
+        );
+
+        // Move back to `sys:shutdown`, arm, and cancel via query edit.
+        s.handle_key(Key::Up);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.is_selected_confirming());
+        assert!(matches!(
+            s.handle_key(Key::Char('!')),
+            UiCommand::QueryChanged(_)
+        ));
+        assert_eq!(s.pending_confirm_target, None);
+
+        // Arm and confirm with second Enter -> launches `sys:shutdown`.
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.is_selected_confirming());
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::Launch {
+                target: "sys:shutdown".into(),
+                kind: ShortcutKind::App,
+                shortcut_id: None,
+            }
+        );
+        assert_eq!(s.pending_confirm_target, None);
+    }
+
+    #[test]
+    fn disabling_confirm_toggle_in_settings_launches_destructive_command_on_first_enter() {
+        let mut s = UiState::default();
+        s.open_settings();
+        let tg = settings_confirm_sys_toggle_rect_w(s.window_size().0);
+        assert_eq!(
+            s.hit_test_settings(tg.left + 4, tg.top + 4),
+            Some(SettingsHit::ConfirmSysCommandsToggle)
+        );
+        let cmd = s.handle_click(tg.left + 4, tg.top + 4);
+        assert!(!s.settings.confirm_sys_commands);
+        assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+
+        // All 9 settings rows stay cleanly above the footer at default WIN_H.
+        let last_row =
+            crate::ui_state::layout::settings_row_rect_w(8, crate::ui_state::layout::WIN_W);
+        assert!(
+            last_row.bottom <= crate::ui_state::layout::WIN_H - crate::ui_state::layout::FOOTER_H
+        );
+
+        s.view = ViewMode::SearchList;
+        s.set_results(vec![SearchResult {
+            id: None,
+            name: "重启".into(),
+            target: "sys:restart".into(),
+            kind: ShortcutKind::App,
+            source: ResultSource::InstalledApp,
+            score: 1100,
+            use_count: 0,
+        }]);
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::Launch {
+                target: "sys:restart".into(),
+                kind: ShortcutKind::App,
+                shortcut_id: None,
+            }
+        );
+    }
+
+    #[test]
+    fn settings_opens_web_engines_row_and_preserves_min_window_size() {
+        let mut s = UiState::default();
+        s.settings.grid_cols = 4;
+        s.settings.grid_rows = 2;
+        s.open_settings();
+        assert_eq!(s.settings_scroll, 0);
+        assert_eq!(
+            s.window_size(),
+            (crate::ui_state::WIN_W, crate::ui_state::WIN_H)
+        );
+        // All 9 settings rows fit at the minimum window height.
+        assert_eq!(s.settings_visible_rows(), SETTINGS_ROW_COUNT);
+
+        let (win_w, _) = s.window_size();
+        let btn = settings_web_engines_btn_rect_w(win_w);
+        assert_eq!(
+            s.hit_test_settings(btn.left + 5, btn.top + 5),
+            Some(SettingsHit::OpenWebEngines)
+        );
+
+        let cmd = s.handle_click(btn.left + 5, btn.top + 5);
+        assert_eq!(cmd, UiCommand::None);
+        assert_eq!(s.view, ViewMode::WebEngines);
+        // Preserves minimum subview window size on small 4x2 grid.
+        assert_eq!(
+            s.window_size(),
+            (crate::ui_state::WIN_W, crate::ui_state::WIN_H)
+        );
+
+        // Escape returns to Settings.
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Settings);
+    }
+
+    #[test]
+    fn web_engines_list_navigation_actions_and_default_guards() {
+        let mut s = UiState::default();
+        s.open_web_engines();
+        assert_eq!(s.web_engine_sel, 0);
+        assert!(s.web_engines[0].is_default);
+
+        // Default engine cannot be set as default again, disabled, deleted, or moved up.
+        assert!(!s.web_engine_action_enabled(WebEngineAction::SetDefault));
+        assert!(!s.web_engine_action_enabled(WebEngineAction::ToggleEnabled));
+        assert!(!s.web_engine_action_enabled(WebEngineAction::Delete));
+        assert!(!s.web_engine_action_enabled(WebEngineAction::MoveUp));
+        assert!(s.web_engine_action_enabled(WebEngineAction::MoveDown));
+        assert!(s.web_engine_action_enabled(WebEngineAction::Edit));
+
+        // Move down to Google (`gg`, index 1).
+        s.handle_key(Key::Down);
+        assert_eq!(s.web_engine_sel, 1);
+        assert!(s.web_engine_action_enabled(WebEngineAction::SetDefault));
+        assert!(s.web_engine_action_enabled(WebEngineAction::ToggleEnabled));
+        assert!(s.web_engine_action_enabled(WebEngineAction::Delete));
+        assert!(s.web_engine_action_enabled(WebEngineAction::MoveUp));
+
+        let (win_w, win_h) = s.window_size();
+
+        // Click "Set Default".
+        let def_btn = web_engine_action_btn_rect_w(WebEngineAction::SetDefault, win_w, win_h);
+        assert_eq!(
+            s.handle_click(def_btn.left + 4, def_btn.top + 4),
+            UiCommand::SetDefaultWebEngine(s.web_engines[1].id)
+        );
+
+        // Click per-row toggle on index 1.
+        let toggle_r = web_engine_row_toggle_rect_w(1, win_w);
+        assert_eq!(
+            s.handle_click(toggle_r.left + 4, toggle_r.top + 4),
+            UiCommand::ToggleWebEngineEnabled {
+                id: s.web_engines[1].id,
+                enabled: false,
+            }
+        );
+
+        // Click "Move Up" emits ReorderWebEngines with indices 0 and 1 swapped.
+        let expected_ids = vec![
+            s.web_engines[1].id,
+            s.web_engines[0].id,
+            s.web_engines[2].id,
+            s.web_engines[3].id,
+            s.web_engines[4].id,
+        ];
+        let up_btn = web_engine_action_btn_rect_w(WebEngineAction::MoveUp, win_w, win_h);
+        assert_eq!(
+            s.handle_click(up_btn.left + 4, up_btn.top + 4),
+            UiCommand::ReorderWebEngines(expected_ids)
+        );
+        assert_eq!(s.web_engine_sel, 0);
+
+        // Select index 2 and click Delete.
+        s.web_engine_sel = 2;
+        let del_btn = web_engine_action_btn_rect_w(WebEngineAction::Delete, win_w, win_h);
+        assert_eq!(
+            s.handle_click(del_btn.left + 4, del_btn.top + 4),
+            UiCommand::DeleteWebEngine(s.web_engines[2].id)
+        );
+
+        // Click Reset to Defaults.
+        let reset_btn = web_engine_reset_btn_rect_w(win_w);
+        assert_eq!(
+            s.handle_click(reset_btn.left + 4, reset_btn.top + 4),
+            UiCommand::ResetWebEngines
+        );
+    }
+
+    #[test]
+    fn web_engines_form_validates_inline_and_submits_custom_engine() {
+        let mut s = UiState::default();
+        s.open_web_engines();
+        let (win_w, _) = s.window_size();
+
+        // Click "+ Add" opens empty form.
+        let add_btn = web_engine_add_btn_rect_w(win_w);
+        assert_eq!(
+            s.handle_click(add_btn.left + 4, add_btn.top + 4),
+            UiCommand::None
+        );
+        assert!(s.web_engine_form.is_some());
+
+        // Submitting empty form sets inline validation error without closing form.
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.web_engine_form.as_ref().unwrap().error.is_some());
+
+        // Type label "Stack Overflow".
+        for c in "Stack Overflow".chars() {
+            s.handle_key(Key::Char(c));
+        }
+        assert!(s.web_engine_form.as_ref().unwrap().error.is_none());
+
+        // Tab to keyword and enter duplicate "gh" -> inline error.
+        s.handle_key(Key::Tab);
+        for c in "gh".chars() {
+            s.handle_key(Key::Char(c));
+        }
+        s.handle_key(Key::Tab);
+        for c in "https://stackoverflow.com/search?q={q}".chars() {
+            s.handle_key(Key::Char(c));
+        }
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(
+            s.web_engine_form
+                .as_ref()
+                .unwrap()
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("已存在")
+        );
+
+        // Fix keyword to "so", test invalid URL scheme first.
+        if let Some(form) = &mut s.web_engine_form {
+            form.keyword = "so".into();
+            form.url_template = "cmd:calc".into();
+        }
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(
+            s.web_engine_form
+                .as_ref()
+                .unwrap()
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("http://")
+        );
+
+        // Fix URL template -> valid submission with auto-derived home_url.
+        if let Some(form) = &mut s.web_engine_form {
+            form.url_template = "https://stackoverflow.com/search?q={q}".into();
+        }
+        let cmd = s.handle_key(Key::Enter);
+        assert_eq!(
+            cmd,
+            UiCommand::SaveWebEngine {
+                id: None,
+                keyword: "so".into(),
+                label: "Stack Overflow".into(),
+                url_template: "https://stackoverflow.com/search?q={q}".into(),
+                home_url: "https://stackoverflow.com/".into(),
+            }
+        );
+        assert!(s.web_engine_form.is_none());
     }
 }

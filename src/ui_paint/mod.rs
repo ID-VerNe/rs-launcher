@@ -63,13 +63,24 @@ impl<'a> PaintCtx<'a> {
     pub(crate) fn icon_for(&self, target: &str, large: bool) -> isize {
         let key = crate::favicon::favicon_cache_target(target)
             .unwrap_or_else(|| crate::model::normalize_target_key(target));
-        let map = if large { self.icons_large } else { self.icons_small };
-        map.get(&key).copied().or_else(|| {
-            // Share decoded favicons across small/large icon maps.
-            let other = if large { self.icons_small } else { self.icons_large };
-            crate::favicon::favicon_cache_target(target)?;
-            other.get(&key).copied()
-        }).unwrap_or(0)
+        let map = if large {
+            self.icons_large
+        } else {
+            self.icons_small
+        };
+        map.get(&key)
+            .copied()
+            .or_else(|| {
+                // Share decoded favicons across small/large icon maps.
+                let other = if large {
+                    self.icons_small
+                } else {
+                    self.icons_large
+                };
+                crate::favicon::favicon_cache_target(target)?;
+                other.get(&key).copied()
+            })
+            .unwrap_or(0)
     }
 }
 
@@ -118,6 +129,8 @@ unsafe fn draw_scene(dc: HDC, w: i32, h: i32, ctx: &PaintCtx<'_>) {
         ViewMode::ActionPanel => views::action_panel::draw(dc, g, ctx),
         ViewMode::AddView(tab) => views::add_view::draw(dc, g, ctx, tab),
         ViewMode::Settings => views::settings::draw(dc, g, ctx),
+        ViewMode::EditShortcut => views::edit_shortcut::draw(dc, g, ctx),
+        ViewMode::WebEngines => views::web_engines::draw(dc, g, ctx),
     }
 
     if let Some(toast) = &ctx.state.status_toast {

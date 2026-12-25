@@ -7,11 +7,12 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 
+use crate::everything_mgr::EverythingStatus;
 use crate::model::{HotkeyMode, ThemeMode};
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
-    F_NAME, F_SMALL, F_TITLE, draw_back_button, draw_button, draw_footer, draw_glyph_button,
-    draw_text, fill_circle, fill_round, stroke_round,
+    F_NAME, F_SMALL, F_TITLE, draw_back_button, draw_button, draw_button_ex, draw_footer,
+    draw_glyph_button, draw_text, fill_circle, fill_round, stroke_round,
 };
 use crate::ui_state::{self, RADIUS_ITEM, RADIUS_PANEL, Rect};
 
@@ -39,11 +40,24 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     let (win_w, _) = ctx.state.window_size();
     let row_card = |row_idx: usize, title: &str, subtitle: &str, text_right: i32, sub_color| {
         let r = ui_state::settings_row_rect_w(row_idx, win_w);
+        let focused = row_idx == ctx.state.settings_focus;
         fill_round(g, ctx, r, RADIUS_PANEL, ctx.pal.panel_bg);
-        stroke_round(g, ctx, r, RADIUS_PANEL, ctx.pal.border, 1.0, false);
+        stroke_round(
+            g,
+            ctx,
+            r,
+            RADIUS_PANEL,
+            if focused {
+                ctx.pal.accent
+            } else {
+                ctx.pal.border
+            },
+            if focused { 1.6 } else { 1.0 },
+            false,
+        );
         let right = text_right.max(r.left + 16);
-        let tr = Rect::new(r.left + 16, r.top + 4, right, r.top + 23);
-        let sr = Rect::new(r.left + 16, r.top + 22, right, r.bottom - 4);
+        let tr = Rect::new(r.left + 16, r.top + 3, right, r.top + 20);
+        let sr = Rect::new(r.left + 16, r.top + 20, right, r.bottom - 3);
         draw_text(
             dc,
             ctx.fonts[F_NAME],
@@ -61,23 +75,78 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     };
+    let draw_toggle = |tg: Rect, on: bool| {
+        fill_round(
+            g,
+            ctx,
+            tg,
+            tg.height() / 2,
+            if on {
+                ctx.pal.accent
+            } else {
+                ctx.pal.field_border
+            },
+        );
+        let knob_d = tg.height() - 6;
+        let knob_x = if on {
+            ctx.pf(tg.right - knob_d - 3)
+        } else {
+            ctx.pf(tg.left + 3)
+        };
+        fill_circle(
+            g,
+            knob_x,
+            ctx.pf(tg.top + 3),
+            ctx.pf(knob_d),
+            ctx.pal.accent_text,
+        );
+    };
 
     let hk_right = ui_state::settings_hotkey_btn_rect_w(HotkeyMode::AltSpace, win_w).left - 12;
-    row_card(0, "呼出快捷键", "随时显示或隐藏窗口", hk_right, ctx.pal.dim);
+    let hk_sub = if ctx.state.hotkey_recording {
+        "请按下组合键（含修饰键），Esc 取消"
+    } else {
+        "随时显示或隐藏窗口"
+    };
+    row_card(0, "呼出快捷键", hk_sub, hk_right, ctx.pal.dim);
     for mode in [HotkeyMode::AltSpace, HotkeyMode::DoubleCtrl] {
+        let label = mode.label();
         draw_button(
             dc,
             g,
             ctx,
             ui_state::settings_hotkey_btn_rect_w(mode, win_w),
-            mode.label(),
+            &label,
             false,
-            ctx.state.settings.hotkey == mode,
+            !ctx.state.hotkey_recording && ctx.state.settings.hotkey == mode,
         );
     }
+    let is_custom = matches!(ctx.state.settings.hotkey, HotkeyMode::Custom { .. });
+    let custom_label = if ctx.state.hotkey_recording {
+        std::borrow::Cow::Borrowed("请按快捷键...")
+    } else if is_custom {
+        ctx.state.settings.hotkey.label()
+    } else {
+        std::borrow::Cow::Borrowed("自定义")
+    };
+    draw_button(
+        dc,
+        g,
+        ctx,
+        ui_state::settings_hotkey_custom_btn_rect_w(win_w),
+        &custom_label,
+        ctx.state.hotkey_recording,
+        !ctx.state.hotkey_recording && is_custom,
+    );
 
     let theme_right = ui_state::settings_theme_btn_rect_w(ThemeMode::Light, win_w).left - 12;
-    row_card(1, "界面主题", "浅色、深色或自动匹配系统外观", theme_right, ctx.pal.dim);
+    row_card(
+        1,
+        "界面主题",
+        "浅色、深色或自动匹配系统外观",
+        theme_right,
+        ctx.pal.dim,
+    );
     for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
         draw_button(
             dc,
@@ -91,47 +160,146 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     }
 
     let tg = ui_state::settings_autostart_toggle_rect_w(win_w);
-    row_card(2, "开机自启动", "登录后自动在后台运行", tg.left - 12, ctx.pal.dim);
+    row_card(
+        2,
+        "开机自启动",
+        "登录后自动在后台运行",
+        tg.left - 12,
+        ctx.pal.dim,
+    );
     let on = ctx.state.settings.autostart;
-    fill_round(g, ctx, tg, tg.height() / 2, if on { ctx.pal.accent } else { ctx.pal.field_border });
-    let knob_x = if on { ctx.pf(tg.right - 25) } else { ctx.pf(tg.left + 3) };
-    fill_circle(g, knob_x, ctx.pf(tg.top + 3), ctx.pf(22), ctx.pal.accent_text);
-
-    let (cols_minus, _, _) = ui_state::settings_grid_stepper_rects_w(false, win_w);
-    row_card(3, "网格面板尺寸", "列 × 行，扩充时保留左上角位置", cols_minus.left - 30, ctx.pal.dim);
-    let draw_stepper = |is_rows: bool, label: &str, value: usize, min_v: usize, max_v: usize| {
-        let (minus_r, val_r, plus_r) = ui_state::settings_grid_stepper_rects_w(is_rows, win_w);
-        let lbl_r = Rect::new(minus_r.left - 24, minus_r.top, minus_r.left - 4, minus_r.bottom);
-        draw_text(dc, ctx.fonts[F_SMALL], ctx.pal.dim, ctx.rect(lbl_r), label, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        draw_glyph_button(dc, g, ctx, minus_r, GLYPH_MINUS, value > min_v);
-        draw_text(dc, ctx.fonts[F_NAME], ctx.pal.text, ctx.rect(val_r), &value.to_string(), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        draw_glyph_button(dc, g, ctx, plus_r, GLYPH_PLUS, value < max_v);
-    };
-    draw_stepper(false, "列", ctx.state.grid_cols(), crate::model::MIN_GRID_COLS, crate::model::MAX_GRID_COLS);
-    draw_stepper(true, "行", ctx.state.grid_rows(), crate::model::MIN_GRID_ROWS, crate::model::MAX_GRID_ROWS);
-
-    let ev_sub = if ctx.state.everything_running {
-        "已就绪，支持全盘文件搜索"
-    } else {
-        "未运行，仅搜索快捷方式与已安装应用"
-    };
-    let badge_r = ui_state::settings_status_badge_rect_w(4, win_w);
-    row_card(4, "Everything 搜索加速", ev_sub, badge_r.left - 12, ctx.pal.dim);
     fill_round(
         g,
         ctx,
-        badge_r,
-        RADIUS_ITEM,
-        if ctx.state.everything_running { ctx.pal.success } else { ctx.pal.warning },
+        tg,
+        tg.height() / 2,
+        if on {
+            ctx.pal.accent
+        } else {
+            ctx.pal.field_border
+        },
     );
-    draw_text(
-        dc,
-        ctx.fonts[F_SMALL],
+    let knob_x = if on {
+        ctx.pf(tg.right - 25)
+    } else {
+        ctx.pf(tg.left + 3)
+    };
+    fill_circle(
+        g,
+        knob_x,
+        ctx.pf(tg.top + 3),
+        ctx.pf(22),
         ctx.pal.accent_text,
-        ctx.rect(badge_r),
-        if ctx.state.everything_running { "已连接" } else { "未运行" },
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
+
+    let (cols_minus, _, _) = ui_state::settings_grid_stepper_rects_w(false, win_w);
+    row_card(
+        3,
+        "网格面板尺寸",
+        "列 × 行，扩充时保留左上角位置",
+        cols_minus.left - 30,
+        ctx.pal.dim,
+    );
+    let draw_stepper = |is_rows: bool, label: &str, value: usize, min_v: usize, max_v: usize| {
+        let (minus_r, val_r, plus_r) = ui_state::settings_grid_stepper_rects_w(is_rows, win_w);
+        let lbl_r = Rect::new(
+            minus_r.left - 24,
+            minus_r.top,
+            minus_r.left - 4,
+            minus_r.bottom,
+        );
+        let axis_focused =
+            ctx.state.settings_focus == 3 && ctx.state.settings_grid_axis_rows == is_rows;
+        let lbl_color = if axis_focused {
+            ctx.pal.accent
+        } else {
+            ctx.pal.dim
+        };
+        draw_text(
+            dc,
+            ctx.fonts[F_SMALL],
+            lbl_color,
+            ctx.rect(lbl_r),
+            label,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+        draw_glyph_button(dc, g, ctx, minus_r, GLYPH_MINUS, value > min_v);
+        draw_text(
+            dc,
+            ctx.fonts[F_NAME],
+            ctx.pal.text,
+            ctx.rect(val_r),
+            &value.to_string(),
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        draw_glyph_button(dc, g, ctx, plus_r, GLYPH_PLUS, value < max_v);
+    };
+    draw_stepper(
+        false,
+        "列",
+        ctx.state.grid_cols(),
+        crate::model::MIN_GRID_COLS,
+        crate::model::MAX_GRID_COLS,
+    );
+    draw_stepper(
+        true,
+        "行",
+        ctx.state.grid_rows(),
+        crate::model::MIN_GRID_ROWS,
+        crate::model::MAX_GRID_ROWS,
+    );
+
+    let confirm_tg = ui_state::settings_confirm_sys_toggle_rect_w(win_w);
+    row_card(
+        4,
+        "系统命令二次确认",
+        "关机、重启、注销和清空回收站前按两次 Enter 确认",
+        confirm_tg.left - 12,
+        ctx.pal.dim,
+    );
+    draw_toggle(confirm_tg, ctx.state.settings.confirm_sys_commands);
+
+    let ev_sub = ui_state::everything_settings_subtitle(&ctx.state.everything_status);
+    let ev_sub_color = if matches!(
+        ctx.state.everything_status,
+        EverythingStatus::StartFailed { .. }
+    ) {
+        ctx.pal.danger
+    } else {
+        ctx.pal.dim
+    };
+    if let Some(btn_label) =
+        ui_state::everything_settings_button_label(&ctx.state.everything_status)
+    {
+        let btn_r = ui_state::settings_everything_btn_rect_w(win_w);
+        row_card(
+            5,
+            "Everything 搜索加速",
+            ev_sub,
+            btn_r.left - 12,
+            ev_sub_color,
+        );
+        let enabled = !matches!(ctx.state.everything_status, EverythingStatus::Starting(_));
+        draw_button_ex(dc, g, ctx, btn_r, btn_label, enabled, false, enabled);
+    } else {
+        let badge_r = ui_state::settings_status_badge_rect_w(5, win_w);
+        row_card(
+            5,
+            "Everything 搜索加速",
+            ev_sub,
+            badge_r.left - 12,
+            ev_sub_color,
+        );
+        fill_round(g, ctx, badge_r, RADIUS_ITEM, ctx.pal.success);
+        draw_text(
+            dc,
+            ctx.fonts[F_SMALL],
+            ctx.pal.accent_text,
+            ctx.rect(badge_r),
+            "已连接",
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+    }
 
     let admin_sub = if ctx.state.is_admin {
         "当前已提权，支持全软件热键与置顶显示"
@@ -139,11 +307,17 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         "未提权，部分管理员窗口内热键可能失效"
     };
     let admin_ctrl_r = if ctx.state.is_admin {
-        ui_state::settings_status_badge_rect_w(5, win_w)
+        ui_state::settings_status_badge_rect_w(6, win_w)
     } else {
         ui_state::settings_admin_btn_rect_w(win_w)
     };
-    row_card(5, "管理员权限", admin_sub, admin_ctrl_r.left - 12, ctx.pal.dim);
+    row_card(
+        6,
+        "管理员权限",
+        admin_sub,
+        admin_ctrl_r.left - 12,
+        ctx.pal.dim,
+    );
     if ctx.state.is_admin {
         fill_round(g, ctx, admin_ctrl_r, RADIUS_ITEM, ctx.pal.success);
         draw_text(
@@ -163,17 +337,20 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         .update_status
         .subtitle(crate::updater::current_version());
     let upd_btn_r = ui_state::settings_update_btn_rect_w(win_w);
-    let upd_color = if matches!(ctx.state.update_status, crate::updater::UpdateStatus::Failed(_)) {
+    let upd_color = if matches!(
+        ctx.state.update_status,
+        crate::updater::UpdateStatus::Failed(_)
+    ) {
         ctx.pal.danger
     } else {
         ctx.pal.dim
     };
-    row_card(6, "软件更新", &upd_sub, upd_btn_r.left - 12, upd_color);
+    row_card(7, "软件更新", &upd_sub, upd_btn_r.left - 12, upd_color);
     let is_primary = matches!(
         ctx.state.update_status,
         crate::updater::UpdateStatus::Available(_) | crate::updater::UpdateStatus::Ready { .. }
     );
-    draw_button(
+    draw_button_ex(
         dc,
         g,
         ctx,
@@ -181,7 +358,27 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         ctx.state.update_status.button_label(),
         is_primary,
         false,
+        !ctx.state.update_status.is_busy(),
     );
 
-    draw_footer(dc, g, ctx, "Esc 返回", false);
+    let default_label = ctx
+        .state
+        .web_engines
+        .iter()
+        .find(|e| e.enabled && e.is_default)
+        .map(|e| e.label.as_str())
+        .unwrap_or("未设置");
+    let enabled_count = ctx.state.web_engines.iter().filter(|e| e.enabled).count();
+    let web_sub = format!("默认：{default_label} · 已启用 {enabled_count} 个");
+    let web_btn_r = ui_state::settings_web_engines_btn_rect_w(win_w);
+    row_card(
+        8,
+        "网页搜索引擎",
+        &web_sub,
+        web_btn_r.left - 12,
+        ctx.pal.dim,
+    );
+    draw_button(dc, g, ctx, web_btn_r, "管理", false, false);
+
+    draw_footer(dc, g, ctx, ui_state::settings_footer_hint(), false);
 }

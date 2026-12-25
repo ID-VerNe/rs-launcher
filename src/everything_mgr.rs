@@ -103,18 +103,28 @@ pub fn candidate_paths(exe_dir: Option<&Path>, appdata_dir: &Path) -> Vec<PathBu
     out.push(appdata_dir.join("Everything.exe"));
     for var in ["ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(base) = env::var_os(var) {
-            out.push(PathBuf::from(base).join("Everything").join("Everything.exe"));
+            out.push(
+                PathBuf::from(base)
+                    .join("Everything")
+                    .join("Everything.exe"),
+            );
         }
     }
     if let Some(local) = env::var_os("LOCALAPPDATA") {
-        out.push(PathBuf::from(local).join("Everything").join("Everything.exe"));
+        out.push(
+            PathBuf::from(local)
+                .join("Everything")
+                .join("Everything.exe"),
+        );
     }
     out
 }
 
 /// Finds the highest-priority existing `Everything.exe` on disk.
 pub fn find_everything_exe() -> Option<PathBuf> {
-    let exe_dir = env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let exe_dir = env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
     let appdata_dir = embedded_everything_dir();
     candidate_paths(exe_dir.as_deref(), &appdata_dir)
         .into_iter()
@@ -132,11 +142,11 @@ pub fn ensure_everything_config(dir: &Path) -> io::Result<bool> {
     if !ini_path.exists() {
         write_atomic(&ini_path, DEFAULT_EVERYTHING_INI.as_bytes())?;
         wrote = true;
-    } else if let Ok(existing) = fs::read_to_string(&ini_path) {
-        if let Some(patched) = patch_empty_exclude_folders(&existing) {
-            write_atomic(&ini_path, patched.as_bytes())?;
-            wrote = true;
-        }
+    } else if let Ok(existing) = fs::read_to_string(&ini_path)
+        && let Some(patched) = patch_empty_exclude_folders(&existing)
+    {
+        write_atomic(&ini_path, patched.as_bytes())?;
+        wrote = true;
     }
     let plugins_ini = dir.join("Plugins.ini");
     if !plugins_ini.exists() && dir.join("Plugins").join("IbEverythingExt.dll").is_file() {
@@ -147,7 +157,11 @@ pub fn ensure_everything_config(dir: &Path) -> io::Result<bool> {
 }
 
 fn patch_empty_exclude_folders(content: &str) -> Option<String> {
-    let eol = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let eol = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let mut changed = false;
     let lines: Vec<String> = content
         .lines()
@@ -225,19 +239,19 @@ pub fn is_process_elevated() -> bool {
 /// `Everything.exe` directly inheriting admin privileges with no second UAC prompt.
 /// Otherwise, falls back to `ShellExecuteW("runas", ...)` for bundled copies.
 pub fn start_everything_silent(exe_path: &Path) -> io::Result<()> {
-    let in_system = exe_path
-        .parent()
-        .is_some_and(|dir| dir.to_string_lossy().to_lowercase().contains("\\program files"));
-    if let Some(dir) = exe_path.parent() {
-        if !in_system {
-            let _ = ensure_everything_config(dir);
-        }
+    let in_system = exe_path.parent().is_some_and(|dir| {
+        dir.to_string_lossy()
+            .to_lowercase()
+            .contains("\\program files")
+    });
+    if let Some(dir) = exe_path.parent()
+        && !in_system
+    {
+        let _ = ensure_everything_config(dir);
     }
     let db_path = everything_db_path();
-    if !in_system {
-        if let Some(db_dir) = db_path.parent() {
-            let _ = fs::create_dir_all(db_dir);
-        }
+    if !in_system && let Some(db_dir) = db_path.parent() {
+        let _ = fs::create_dir_all(db_dir);
     }
     #[cfg(windows)]
     if !in_system && !is_process_elevated() {
@@ -326,10 +340,7 @@ mod tests {
 
     #[test]
     fn ensure_everything_config_writes_once_and_preserves_existing() {
-        let dir = env::temp_dir().join(format!(
-            "rs_launcher_ev_cfg_test_{}",
-            std::process::id()
-        ));
+        let dir = env::temp_dir().join(format!("rs_launcher_ev_cfg_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
 
         assert!(ensure_everything_config(&dir).unwrap());

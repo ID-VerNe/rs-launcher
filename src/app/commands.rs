@@ -10,21 +10,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use launcher::db::Database;
-use launcher::everything_mgr;
-use launcher::model::{AppSettings, SearchResult, Shortcut, ShortcutKind};
+use launcher::db::{Database, DbError, DbResult};
+use launcher::everything_mgr::{self, EverythingStatus};
+use launcher::model::{AppSettings, SearchResult, Shortcut, ShortcutKind, WebEngine};
 use launcher::search;
-use launcher::ui_state::{ActionItem, UiCommand, UiState};
+use launcher::ui_state::{ActionItem, UiCommand, UiState, ViewMode};
 use launcher::updater::{self, UpdateInfo, UpdateStatus};
 use launcher::win_shell;
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
+use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
-use super::hotkey::apply_hotkey_setting;
+use super::hotkey::{apply_hotkey_setting, is_hotkey_suspended, suspend_hotkey};
 use super::win_util::post_boxed;
 use crate::{
     APP_NAME, App, SEARCH_SEQ, TIMER_SEARCH, WM_APPS_DONE, WM_EV_STATUS, WM_LAUNCH_DONE,
-    WM_META_DONE, WM_SEARCH_DONE, WM_UPDATE_STATUS, hide_window,
+    WM_META_DONE, WM_SEARCH_DONE, WM_SHELL_ACTION_DONE, WM_SYS_CMD_DONE, WM_UPDATE_STATUS,
+    hide_window,
 };
 
 pub(crate) static UPDATE_CHECK_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -40,6 +41,7 @@ struct SearchJob {
     query: String,
     shortcuts: Vec<Shortcut>,
     installed: Vec<SearchResult>,
+    web_engines: Vec<WebEngine>,
     max_results: usize,
 }
 
@@ -61,11 +63,15 @@ impl SearchSlot {
 
 const INSTALLER_SILENT_ARGS: &str =
     "/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /SP- /AUTORELAUNCH";
+const EVERYTHING_DOWNLOAD_URL: &str = "https://www.voidtools.com/downloads/";
 
 #[derive(Debug, PartialEq, Eq)]
 enum LaunchOutcome {
     Toast(&'static str),
     HideWindow,
+    SpawnSysCmd {
+        target: String,
+    },
     SpawnOpen {
         target: String,
         shortcut_id: Option<i64>,
@@ -104,6 +110,13 @@ fn route_launch(
             LaunchOutcome::Toast("命令启动失败")
         };
     }
+    if target.starts_with("sys:") {
+        // Guard: only allow live built-in system commands, never persisted shortcuts.
+        if shortcut_id.is_some() {
+            return LaunchOutcome::Toast("已阻止从快捷方式直接执行系统命令");
+        }
+        return LaunchOutcome::SpawnSysCmd { target };
+    }
     LaunchOutcome::SpawnOpen {
         target,
         shortcut_id,
@@ -116,6 +129,31 @@ fn reload_shortcuts_into(db: &Database, ui: &mut UiState) {
     }
 }
 
+fn apply_toggle_pin_result_with(
+    ui: &mut UiState,
+    target: &str,
+    delete_by_target: impl FnOnce() -> DbResult<bool>,
+    add_shortcut: impl FnOnce() -> DbResult<()>,
+    reload_shortcuts: impl FnOnce(&mut UiState),
+) -> Option<&'static str> {
+    if ui.is_target_pinned(target) {
+        let msg = match delete_by_target() {
+            Ok(true) => "已从主面板移除",
+            Ok(false) => "快捷方式不存在或已被移除",
+            Err(e) => e.user_message(),
+        };
+        reload_shortcuts(ui);
+        Some(msg)
+    } else {
+        let msg = match add_shortcut() {
+            Ok(()) => "已固定到主面板",
+            Err(e) => e.user_message(),
+        };
+        reload_shortcuts(ui);
+        Some(msg)
+    }
+}
+
 fn apply_toggle_pin_result(
     db: &Database,
     ui: &mut UiState,
@@ -123,16 +161,13 @@ fn apply_toggle_pin_result(
     target: &str,
     kind: ShortcutKind,
 ) -> Option<&'static str> {
-    if ui.is_target_pinned(target) {
-        let _ = db.delete_shortcut_by_target(target);
-        reload_shortcuts_into(db, ui);
-        Some("已从主面板移除")
-    } else if db.add_shortcut(name, target, kind, None).is_ok() {
-        reload_shortcuts_into(db, ui);
-        Some("已固定到主面板")
-    } else {
-        None
-    }
+    apply_toggle_pin_result_with(
+        ui,
+        target,
+        || db.delete_shortcut_by_target(target),
+        || db.add_shortcut(name, target, kind, None).map(|_| ()),
+        |ui| reload_shortcuts_into(db, ui),
+    )
 }
 
 fn apply_add_shortcut(
@@ -141,20 +176,79 @@ fn apply_add_shortcut(
     name: &str,
     target: &str,
     kind: ShortcutKind,
-) -> Result<&'static str, String> {
+) -> Result<&'static str, &'static str> {
     match db.add_shortcut(name, target, kind, None) {
         Ok(_) => {
             reload_shortcuts_into(db, ui);
             Ok("已添加")
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(e.user_message()),
     }
 }
 
+fn apply_remove_shortcut_by_target_with(
+    ui: &mut UiState,
+    delete_by_target: impl FnOnce() -> DbResult<bool>,
+    reload_shortcuts: impl FnOnce(&mut UiState),
+) -> &'static str {
+    let msg = match delete_by_target() {
+        Ok(true) => "已移除",
+        Ok(false) => "快捷方式不存在或已被移除",
+        Err(e) => e.user_message(),
+    };
+    reload_shortcuts(ui);
+    msg
+}
+
 fn apply_remove_shortcut_by_target(db: &Database, ui: &mut UiState, target: &str) -> &'static str {
-    let _ = db.delete_shortcut_by_target(target);
-    reload_shortcuts_into(db, ui);
-    "已移除"
+    apply_remove_shortcut_by_target_with(
+        ui,
+        || db.delete_shortcut_by_target(target),
+        |ui| reload_shortcuts_into(db, ui),
+    )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ShellActionOutcome {
+    HideWindow,
+    ShowToast(&'static str),
+}
+
+fn plan_shell_action_outcome(ok: bool, fail_msg: &'static str) -> ShellActionOutcome {
+    if ok {
+        ShellActionOutcome::HideWindow
+    } else {
+        ShellActionOutcome::ShowToast(fail_msg)
+    }
+}
+
+fn apply_update_shortcut(
+    db: &Database,
+    ui: &mut UiState,
+    id: i64,
+    name: &str,
+    target: &str,
+    kind: ShortcutKind,
+    icon_path: Option<&str>,
+) -> Option<&'static str> {
+    match db.update_shortcut(id, name, target, kind, icon_path) {
+        Ok(updated) => {
+            if let Ok(list) = db.list_shortcuts() {
+                ui.reload_shortcuts_preserving_id(list, Some(updated.id));
+            }
+            ui.clear_edit_shortcut();
+            ui.view = ViewMode::Grid;
+            Some("已保存修改")
+        }
+        Err(DbError::DuplicateTarget(_)) => {
+            ui.edit_error = Some("该目标已存在，请勿重复添加".to_string());
+            None
+        }
+        Err(e) => {
+            ui.edit_error = Some(e.to_string());
+            None
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -234,6 +328,54 @@ where
 }
 
 #[derive(Debug, PartialEq, Eq)]
+enum EverythingActionOutcome {
+    NoOp,
+    RetryBootstrap,
+    OpenedUrl,
+    ShowToast(&'static str),
+}
+
+fn plan_everything_action(
+    status: &EverythingStatus,
+    open_url: impl FnOnce(&str) -> bool,
+) -> EverythingActionOutcome {
+    match status {
+        EverythingStatus::Running | EverythingStatus::Starting(_) => EverythingActionOutcome::NoOp,
+        EverythingStatus::StartFailed { .. } => EverythingActionOutcome::RetryBootstrap,
+        EverythingStatus::NotInstalled => {
+            if open_url(EVERYTHING_DOWNLOAD_URL) {
+                EverythingActionOutcome::OpenedUrl
+            } else {
+                EverythingActionOutcome::ShowToast("无法打开 Everything 下载页面")
+            }
+        }
+    }
+}
+
+fn resolve_everything_bootstrap(
+    initial: EverythingStatus,
+    mut is_running: impl FnMut() -> bool,
+    mut sleep_step: impl FnMut(),
+) -> EverythingStatus {
+    match initial {
+        EverythingStatus::Running => EverythingStatus::Running,
+        EverythingStatus::Starting(path) => {
+            for _ in 0..20 {
+                if is_running() {
+                    return EverythingStatus::Running;
+                }
+                sleep_step();
+            }
+            EverythingStatus::StartFailed {
+                path,
+                error: "启动超时，未检测到 Everything 响应".to_string(),
+            }
+        }
+        other @ (EverythingStatus::StartFailed { .. } | EverythingStatus::NotInstalled) => other,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum UpdateActionOutcome {
     NoOp,
     StartCheck,
@@ -268,35 +410,38 @@ fn search_worker() -> &'static Arc<(Mutex<SearchSlot>, Condvar)> {
     WORKER.get_or_init(|| {
         let shared = Arc::new((Mutex::new(SearchSlot::default()), Condvar::new()));
         let bg = Arc::clone(&shared);
-        std::thread::spawn(move || loop {
-            let job = {
-                let (lock, cv) = &*bg;
-                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                while guard.pending.is_none() {
-                    guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
-                }
-                // The job was superseded by a newer keystroke while it sat in the slot: skip the
-                // Everything IPC entirely (the newer job is already queued behind it).
-                guard.take_if_current(SEARCH_SEQ.load(Ordering::Relaxed))
-            };
-            let Some(job) = job else { continue };
-            let outcome = search::search_all_with_status(
-                &job.query,
-                &job.shortcuts,
-                &job.installed,
-                job.max_results,
-            );
-            unsafe {
-                post_boxed(
-                    job.hwnd as HWND,
-                    WM_SEARCH_DONE,
-                    (
-                        job.seq,
-                        outcome.results,
-                        outcome.everything_running,
-                        outcome.everything_timed_out,
-                    ),
+        std::thread::spawn(move || {
+            loop {
+                let job = {
+                    let (lock, cv) = &*bg;
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while guard.pending.is_none() {
+                        guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    }
+                    // The job was superseded by a newer keystroke while it sat in the slot: skip the
+                    // Everything IPC entirely (the newer job is already queued behind it).
+                    guard.take_if_current(SEARCH_SEQ.load(Ordering::Relaxed))
+                };
+                let Some(job) = job else { continue };
+                let outcome = search::search_all_with_status(
+                    &job.query,
+                    &job.shortcuts,
+                    &job.installed,
+                    &job.web_engines,
+                    job.max_results,
                 );
+                unsafe {
+                    post_boxed(
+                        job.hwnd as HWND,
+                        WM_SEARCH_DONE,
+                        (
+                            job.seq,
+                            outcome.results,
+                            outcome.everything_running,
+                            outcome.everything_timed_out,
+                        ),
+                    );
+                }
             }
         });
         shared
@@ -320,6 +465,19 @@ pub unsafe fn spawn_open_target(
                 WM_LAUNCH_DONE,
                 (ok, shortcut_id, record_search, false),
             );
+        }
+    });
+}
+
+/// Runs `win_shell::execute_sys_command` on a worker thread so power/session/Recycle Bin calls
+/// never stall the UI thread or `WH_KEYBOARD_LL` hook, reporting `Result<(), String>` via
+/// `WM_SYS_CMD_DONE`.
+pub unsafe fn spawn_sys_command(hwnd: HWND, target: String) {
+    let hw = hwnd as isize;
+    std::thread::spawn(move || {
+        let result = win_shell::execute_sys_command(&target);
+        unsafe {
+            post_boxed(hw as HWND, WM_SYS_CMD_DONE, result);
         }
     });
 }
@@ -349,6 +507,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                 App::with(|app| {
                     app.ui.search_pending = false;
                     app.ui.results.clear();
+                    app.ensure_visible_icons();
                     app.invalidate();
                 });
             } else {
@@ -358,6 +517,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                         &q,
                         &app.ui.shortcuts,
                         &app.ui.installed_apps,
+                        &app.ui.web_engines,
                         app.ui.settings.max_results,
                     );
                     app.ui.set_results(instant);
@@ -399,6 +559,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                     App::with(|app| app.show_toast(msg));
                 }
                 LaunchOutcome::HideWindow => hide_window(hwnd),
+                LaunchOutcome::SpawnSysCmd { target } => spawn_sys_command(hwnd, target),
                 LaunchOutcome::SpawnOpen {
                     target,
                     shortcut_id,
@@ -421,7 +582,9 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
         }
         UiCommand::TogglePinResult { name, target, kind } => {
             App::with(|app| {
-                if let Some(msg) = apply_toggle_pin_result(&app.db, &mut app.ui, &name, &target, kind) {
+                if let Some(msg) =
+                    apply_toggle_pin_result(&app.db, &mut app.ui, &name, &target, kind)
+                {
                     app.show_toast(msg);
                 }
             });
@@ -430,12 +593,38 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
             spawn_reveal_target(hwnd, target);
         }
         UiCommand::AddShortcut { name, target, kind } => {
-            App::with(|app| match apply_add_shortcut(&app.db, &mut app.ui, &name, &target, kind) {
-                Ok(msg) => {
+            App::with(
+                |app| match apply_add_shortcut(&app.db, &mut app.ui, &name, &target, kind) {
+                    Ok(msg) => {
+                        app.ensure_visible_icons();
+                        app.show_toast(msg);
+                    }
+                    Err(e) => app.show_toast(e),
+                },
+            );
+        }
+        UiCommand::UpdateShortcut {
+            id,
+            name,
+            target,
+            kind,
+            icon_path,
+        } => {
+            App::with(|app| {
+                if let Some(msg) = apply_update_shortcut(
+                    &app.db,
+                    &mut app.ui,
+                    id,
+                    &name,
+                    &target,
+                    kind,
+                    icon_path.as_deref(),
+                ) {
                     app.ensure_visible_icons();
                     app.show_toast(msg);
+                } else {
+                    app.invalidate();
                 }
-                Err(e) => app.show_toast(e),
             });
         }
         UiCommand::RemoveShortcutByTarget(target) => {
@@ -444,7 +633,11 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                 app.show_toast(msg);
             });
         }
+        UiCommand::EverythingAction => handle_everything_action(hwnd),
         UiCommand::RestartAsAdmin => {
+            if is_hotkey_suspended() {
+                apply_hotkey_setting(hwnd);
+            }
             if let Ok(exe) = std::env::current_exe() {
                 let res = win_shell::shell_execute(
                     hwnd as isize,
@@ -461,7 +654,12 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                 }
             }
         }
-        UiCommand::UpdateAction => handle_update_action(hwnd),
+        UiCommand::UpdateAction => {
+            if is_hotkey_suspended() {
+                apply_hotkey_setting(hwnd);
+            }
+            handle_update_action(hwnd);
+        }
         UiCommand::OpenPortableFilePicker => pick_and_add_file(hwnd, true),
         UiCommand::OpenFilePicker => pick_and_add_file(hwnd, false),
         UiCommand::OpenFolderPicker => pick_and_add_folder(hwnd),
@@ -491,11 +689,144 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                 }
                 saved_ok = outcome.saved_ok;
             });
-            if saved_ok {
+            if saved_ok || is_hotkey_suspended() {
+                apply_hotkey_setting(hwnd);
+            }
+        }
+        UiCommand::SetHotkeyRecording(recording) => {
+            if recording {
+                suspend_hotkey(hwnd);
+            } else {
                 apply_hotkey_setting(hwnd);
             }
         }
         UiCommand::ScanInstalledApps => spawn_apps_scan(hwnd),
+        UiCommand::SaveWebEngine {
+            id,
+            keyword,
+            label,
+            url_template,
+            home_url,
+        } => {
+            App::with(|app| {
+                let res = match id {
+                    Some(engine_id) => app.db.update_web_engine(
+                        engine_id,
+                        &keyword,
+                        &label,
+                        &url_template,
+                        &home_url,
+                    ),
+                    None => app.db.add_web_engine(
+                        &keyword,
+                        &label,
+                        &url_template,
+                        &home_url,
+                        false,
+                        true,
+                    ),
+                };
+                match res {
+                    Ok(saved) => {
+                        if let Ok(list) = app.db.list_web_engines() {
+                            let saved_idx = list.iter().position(|e| e.id == saved.id);
+                            app.ui.set_web_engines(list);
+                            if let Some(idx) = saved_idx {
+                                app.ui.web_engine_sel = idx;
+                                app.ui.ensure_web_engine_visible();
+                            }
+                        }
+                        app.ui.web_engine_error = None;
+                        app.show_toast("已保存搜索引擎");
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        app.ui.web_engine_error = Some(msg.clone());
+                        app.show_toast(msg);
+                    }
+                }
+            });
+        }
+        UiCommand::SetDefaultWebEngine(id) => {
+            App::with(|app| match app.db.set_default_web_engine(id) {
+                Ok(()) => {
+                    if let Ok(list) = app.db.list_web_engines() {
+                        app.ui.set_web_engines(list);
+                    }
+                    app.ui.web_engine_error = None;
+                    app.show_toast("已设为默认搜索引擎");
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    app.ui.web_engine_error = Some(msg.clone());
+                    app.show_toast(msg);
+                }
+            });
+        }
+        UiCommand::ToggleWebEngineEnabled { id, enabled } => {
+            App::with(|app| match app.db.toggle_web_engine_enabled(id, enabled) {
+                Ok(()) => {
+                    if let Ok(list) = app.db.list_web_engines() {
+                        app.ui.set_web_engines(list);
+                    }
+                    app.ui.web_engine_error = None;
+                    app.show_toast(if enabled { "已启用" } else { "已停用" });
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    app.ui.web_engine_error = Some(msg.clone());
+                    app.show_toast(msg);
+                }
+            });
+        }
+        UiCommand::DeleteWebEngine(id) => {
+            App::with(|app| match app.db.delete_web_engine(id) {
+                Ok(()) => {
+                    if let Ok(list) = app.db.list_web_engines() {
+                        app.ui.set_web_engines(list);
+                    }
+                    app.ui.web_engine_error = None;
+                    app.show_toast("已删除");
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    app.ui.web_engine_error = Some(msg.clone());
+                    app.show_toast(msg);
+                }
+            });
+        }
+        UiCommand::ReorderWebEngines(ids) => {
+            App::with(|app| match app.db.reorder_web_engines(&ids) {
+                Ok(()) => {
+                    if let Ok(list) = app.db.list_web_engines() {
+                        app.ui.set_web_engines(list);
+                    }
+                    app.ui.web_engine_error = None;
+                    app.invalidate();
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    app.ui.web_engine_error = Some(msg.clone());
+                    app.show_toast(msg);
+                }
+            });
+        }
+        UiCommand::ResetWebEngines => {
+            App::with(|app| match app.db.reset_web_engines_to_defaults() {
+                Ok(list) => {
+                    app.ui.set_web_engines(list);
+                    app.ui.web_engine_sel = 0;
+                    app.ui.web_engine_scroll = 0;
+                    app.ui.web_engine_error = None;
+                    app.show_toast("已恢复默认搜索引擎");
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    app.ui.web_engine_error = Some(msg.clone());
+                    app.show_toast(msg);
+                }
+            });
+        }
     }
 }
 
@@ -505,14 +836,32 @@ unsafe fn execute_action(hwnd: HWND, action: ActionItem, target: String) {
             spawn_open_target(hwnd, target, None, false);
         }
         ActionItem::OpenWith => {
-            hide_window(hwnd);
+            App::with(|app| app.busy_dialog = true);
+            let hw = hwnd as isize;
             std::thread::spawn(move || {
-                win_shell::open_with(&target);
+                let ok = win_shell::open_with(&target);
+                unsafe {
+                    post_boxed(
+                        hw as HWND,
+                        WM_SHELL_ACTION_DONE,
+                        (ok, "无法打开「打开方式」对话框"),
+                    );
+                }
             });
         }
         ActionItem::RunAsAdmin => {
-            win_shell::run_as_admin(&target);
-            hide_window(hwnd);
+            App::with(|app| app.busy_dialog = true);
+            let hw = hwnd as isize;
+            std::thread::spawn(move || {
+                let ok = win_shell::run_as_admin(&target);
+                unsafe {
+                    post_boxed(
+                        hw as HWND,
+                        WM_SHELL_ACTION_DONE,
+                        (ok, "无法以管理员身份运行"),
+                    );
+                }
+            });
         }
         ActionItem::Reveal => {
             spawn_reveal_target(hwnd, target);
@@ -530,17 +879,31 @@ unsafe fn execute_action(hwnd: HWND, action: ActionItem, target: String) {
         ActionItem::Copy => {
             let ok = win_shell::copy_files_to_clipboard(hwnd as isize, &[target], false);
             App::with(|app| {
-                app.show_toast(if ok { "已复制文件" } else { "复制文件失败" });
+                app.show_toast(if ok {
+                    "已复制文件"
+                } else {
+                    "复制文件失败"
+                });
             });
         }
         ActionItem::Cut => {
             let ok = win_shell::copy_files_to_clipboard(hwnd as isize, &[target], true);
             App::with(|app| {
-                app.show_toast(if ok { "已剪切文件" } else { "剪切文件失败" });
+                app.show_toast(if ok {
+                    "已剪切文件"
+                } else {
+                    "剪切文件失败"
+                });
             });
         }
         ActionItem::Properties => {
-            win_shell::show_properties(hwnd as isize, &target);
+            let ok = win_shell::show_properties(hwnd as isize, &target);
+            match plan_shell_action_outcome(ok, "无法打开文件属性") {
+                ShellActionOutcome::HideWindow => hide_window(hwnd),
+                ShellActionOutcome::ShowToast(msg) => {
+                    App::with(|app| app.show_toast(msg));
+                }
+            }
         }
     }
 }
@@ -551,8 +914,19 @@ unsafe fn pick_and_add_file(hwnd: HWND, exe_filter: bool) {
     App::with(|app| app.busy_dialog = false);
     if let Some(path) = picked {
         let name = win_shell::display_name_from_path(&path);
-        let kind = if exe_filter { ShortcutKind::App } else { ShortcutKind::File };
-        handle_command(hwnd, UiCommand::AddShortcut { name, target: path, kind });
+        let kind = if exe_filter {
+            ShortcutKind::App
+        } else {
+            ShortcutKind::File
+        };
+        handle_command(
+            hwnd,
+            UiCommand::AddShortcut {
+                name,
+                target: path,
+                kind,
+            },
+        );
     }
 }
 
@@ -597,12 +971,13 @@ pub unsafe fn spawn_search(hwnd: HWND) {
             q,
             app.ui.shortcuts.clone(),
             app.ui.installed_apps.clone(),
+            app.ui.web_engines.clone(),
             app.ui.settings.max_results,
         ))
     })
     .flatten();
 
-    let Some((query, shortcuts, installed, max_results)) = params else {
+    let Some((query, shortcuts, installed, web_engines, max_results)) = params else {
         return;
     };
     let seq = SEARCH_SEQ.load(Ordering::Relaxed);
@@ -615,6 +990,7 @@ pub unsafe fn spawn_search(hwnd: HWND) {
         query,
         shortcuts,
         installed,
+        web_engines,
         max_results,
     });
     cv.notify_one();
@@ -623,24 +999,33 @@ pub unsafe fn spawn_search(hwnd: HWND) {
 pub unsafe fn spawn_everything_bootstrap(hwnd: HWND) {
     let hw = hwnd as isize;
     std::thread::spawn(move || {
-        let status = everything_mgr::ensure_running();
-        let running = match status {
-            everything_mgr::EverythingStatus::Running => true,
-            everything_mgr::EverythingStatus::Starting(_) => {
-                let mut ok = false;
-                for _ in 0..20 {
-                    if search::is_everything_running() {
-                        ok = true;
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-                ok
-            }
-            _ => false,
-        };
-        PostMessageW(hw as HWND, WM_EV_STATUS, usize::from(running), 0);
+        let final_status = resolve_everything_bootstrap(
+            everything_mgr::ensure_running(),
+            search::is_everything_running,
+            || std::thread::sleep(Duration::from_millis(200)),
+        );
+        unsafe {
+            post_boxed(hw as HWND, WM_EV_STATUS, final_status);
+        }
     });
+}
+
+pub unsafe fn handle_everything_action(hwnd: HWND) {
+    let status =
+        App::with(|app| app.ui.everything_status.clone()).unwrap_or(EverythingStatus::NotInstalled);
+    match plan_everything_action(&status, win_shell::open_target) {
+        EverythingActionOutcome::NoOp | EverythingActionOutcome::OpenedUrl => {}
+        EverythingActionOutcome::RetryBootstrap => {
+            App::with(|app| {
+                app.ui.everything_status = EverythingStatus::Starting(std::path::PathBuf::new());
+                app.invalidate();
+            });
+            spawn_everything_bootstrap(hwnd);
+        }
+        EverythingActionOutcome::ShowToast(msg) => {
+            App::with(|app| app.show_toast(msg));
+        }
+    }
 }
 
 pub unsafe fn handle_update_action(hwnd: HWND) {
@@ -651,7 +1036,10 @@ pub unsafe fn handle_update_action(hwnd: HWND) {
             "open",
             &installer_path.to_string_lossy(),
             Some(args),
-            installer_path.parent().map(|d| d.to_string_lossy()).as_deref(),
+            installer_path
+                .parent()
+                .map(|d| d.to_string_lossy())
+                .as_deref(),
             windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW,
         )
     }) {
@@ -733,8 +1121,8 @@ pub unsafe fn spawn_update_download(hwnd: HWND, info: UpdateInfo) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use launcher::model::{HotkeyMode, ThemeMode};
+    use std::path::PathBuf;
 
     fn sample_update_info() -> UpdateInfo {
         UpdateInfo {
@@ -858,12 +1246,7 @@ mod tests {
         assert_eq!(copied, "42.5");
         assert_eq!(ok, LaunchOutcome::Toast("已复制计算结果"));
 
-        let fail = route_launch(
-            "calc:42.5".to_string(),
-            None,
-            |_| false,
-            |_| unreachable!(),
-        );
+        let fail = route_launch("calc:42.5".to_string(), None, |_| false, |_| unreachable!());
         assert_eq!(fail, LaunchOutcome::Toast("复制计算结果失败"));
     }
 
@@ -876,7 +1259,10 @@ mod tests {
             |_| unreachable!(),
             |_| unreachable!("persisted cmd shortcut must be blocked"),
         );
-        assert_eq!(blocked, LaunchOutcome::Toast("已阻止从快捷方式直接执行命令"));
+        assert_eq!(
+            blocked,
+            LaunchOutcome::Toast("已阻止从快捷方式直接执行命令")
+        );
 
         // Empty live command is rejected.
         let empty = route_launch(
@@ -902,13 +1288,33 @@ mod tests {
         assert_eq!(ok, LaunchOutcome::HideWindow);
 
         // ShellExecute return <= 32 emits failure toast.
-        let fail = route_launch(
-            "cmd:badcmd".to_string(),
+        let fail = route_launch("cmd:badcmd".to_string(), None, |_| unreachable!(), |_| 32);
+        assert_eq!(fail, LaunchOutcome::Toast("命令启动失败"));
+
+        // Persisted shortcuts cannot launch `sys:` targets, while live results spawn a worker.
+        let blocked_sys = route_launch(
+            "sys:shutdown".to_string(),
+            Some(9),
+            |_| unreachable!(),
+            |_| unreachable!(),
+        );
+        assert_eq!(
+            blocked_sys,
+            LaunchOutcome::Toast("已阻止从快捷方式直接执行系统命令")
+        );
+
+        let live_sys = route_launch(
+            "sys:lock".to_string(),
             None,
             |_| unreachable!(),
-            |_| 32,
+            |_| unreachable!(),
         );
-        assert_eq!(fail, LaunchOutcome::Toast("命令启动失败"));
+        assert_eq!(
+            live_sys,
+            LaunchOutcome::SpawnSysCmd {
+                target: "sys:lock".to_string(),
+            }
+        );
 
         // Normal targets route to SpawnOpen.
         let normal = route_launch(
@@ -935,7 +1341,10 @@ mod tests {
             UpdateActionOutcome::NoOp
         );
         assert_eq!(
-            plan_update_action(UpdateStatus::Downloading(info.clone()), |_, _| unreachable!()),
+            plan_update_action(
+                UpdateStatus::Downloading(info.clone()),
+                |_, _| unreachable!()
+            ),
             UpdateActionOutcome::NoOp
         );
         assert_eq!(
@@ -968,7 +1377,10 @@ mod tests {
             },
         );
         assert_eq!(ready_ok, UpdateActionOutcome::DestroyWindow);
-        assert_eq!(seen, Some((path.clone(), INSTALLER_SILENT_ARGS.to_string())));
+        assert_eq!(
+            seen,
+            Some((path.clone(), INSTALLER_SILENT_ARGS.to_string()))
+        );
 
         let ready_fail = plan_update_action(
             UpdateStatus::Ready {
@@ -977,7 +1389,10 @@ mod tests {
             },
             |_, _| 5,
         );
-        assert_eq!(ready_fail, UpdateActionOutcome::ShowToast("启动安装程序失败"));
+        assert_eq!(
+            ready_fail,
+            UpdateActionOutcome::ShowToast("启动安装程序失败")
+        );
     }
 
     #[test]
@@ -1027,6 +1442,69 @@ mod tests {
     }
 
     #[test]
+    fn apply_update_shortcut_preserves_grid_position_and_usage_and_surfaces_duplicates() {
+        let mut db = Database::open_in_memory().unwrap();
+        let mut ui = UiState::new(AppSettings::default());
+
+        let sc1 = db
+            .add_shortcut("GitHub", "https://github.com", ShortcutKind::Url, None)
+            .unwrap();
+        let sc2 = db
+            .add_shortcut("Docs", "https://docs.rs", ShortcutKind::Url, None)
+            .unwrap();
+        db.set_shortcut_positions(&[(sc1.id, 3, 2), (sc2.id, 4, 2)])
+            .unwrap();
+        db.increment_usage(sc1.id).unwrap();
+        db.increment_usage(sc1.id).unwrap();
+
+        let reloaded = db.list_shortcuts().unwrap();
+        ui.set_shortcuts(reloaded);
+        let sc1_before = ui
+            .shortcuts
+            .iter()
+            .find(|s| s.id == sc1.id)
+            .unwrap()
+            .clone();
+        ui.open_edit_shortcut(&sc1_before);
+
+        // Duplicate target fails inline and stays on EditShortcut.
+        let dup_toast = apply_update_shortcut(
+            &db,
+            &mut ui,
+            sc1.id,
+            "Dup",
+            "https://docs.rs",
+            ShortcutKind::Url,
+            None,
+        );
+        assert_eq!(dup_toast, None);
+        assert_eq!(ui.view, ViewMode::EditShortcut);
+        assert!(ui.edit_error.is_some());
+
+        // Valid update succeeds, preserves grid coordinates/sort_order/use_count, returns to Grid.
+        let ok_toast = apply_update_shortcut(
+            &db,
+            &mut ui,
+            sc1.id,
+            "GH",
+            "https://github.com/ID-VerNe",
+            ShortcutKind::Url,
+            None,
+        );
+        assert_eq!(ok_toast, Some("已保存修改"));
+        assert_eq!(ui.view, ViewMode::Grid);
+        assert!(ui.edit_error.is_none());
+
+        let updated = ui.shortcuts.iter().find(|s| s.id == sc1.id).unwrap();
+        assert_eq!(updated.name, "GH");
+        assert_eq!(updated.target, "https://github.com/ID-VerNe");
+        assert_eq!(updated.grid_col, Some(3));
+        assert_eq!(updated.grid_row, Some(2));
+        assert_eq!(updated.sort_order, sc1_before.sort_order);
+        assert_eq!(updated.use_count, 2);
+    }
+
+    #[test]
     fn search_slot_coalesces_latest_query_and_skips_stale_seq() {
         let mut slot = SearchSlot::default();
         let make_job = |seq: u64, query: &str| SearchJob {
@@ -1035,6 +1513,7 @@ mod tests {
             query: query.to_string(),
             shortcuts: Vec::new(),
             installed: Vec::new(),
+            web_engines: Vec::new(),
             max_results: 20,
         };
 
@@ -1049,8 +1528,172 @@ mod tests {
 
         // Matching seq returns the latest job and empties the slot.
         slot.submit(make_job(5, "note"));
-        let taken = slot.take_if_current(5).expect("matching seq should be taken");
+        let taken = slot
+            .take_if_current(5)
+            .expect("matching seq should be taken");
         assert_eq!(taken.query, "note");
         assert!(slot.pending.is_none());
+    }
+
+    #[test]
+    fn resolve_everything_bootstrap_preserves_variants_and_handles_timeout() {
+        let exe = PathBuf::from(r"C:\Everything\Everything.exe");
+
+        assert_eq!(
+            resolve_everything_bootstrap(EverythingStatus::Running, || unreachable!(), || {}),
+            EverythingStatus::Running
+        );
+        assert_eq!(
+            resolve_everything_bootstrap(EverythingStatus::NotInstalled, || unreachable!(), || {}),
+            EverythingStatus::NotInstalled
+        );
+        let failed = EverythingStatus::StartFailed {
+            path: exe.clone(),
+            error: "UAC declined".into(),
+        };
+        assert_eq!(
+            resolve_everything_bootstrap(failed.clone(), || unreachable!(), || {}),
+            failed
+        );
+
+        // Starting polls until running succeeds.
+        let mut checks = 0;
+        let started = resolve_everything_bootstrap(
+            EverythingStatus::Starting(exe.clone()),
+            || {
+                checks += 1;
+                checks >= 3
+            },
+            || {},
+        );
+        assert_eq!(started, EverythingStatus::Running);
+        assert_eq!(checks, 3);
+
+        // Starting falls back to StartFailed after 20 failed polls.
+        let mut sleeps = 0;
+        let timed_out = resolve_everything_bootstrap(
+            EverythingStatus::Starting(exe.clone()),
+            || false,
+            || sleeps += 1,
+        );
+        assert_eq!(sleeps, 20);
+        assert!(matches!(
+            timed_out,
+            EverythingStatus::StartFailed { ref path, ref error }
+                if path == &exe && !error.is_empty()
+        ));
+    }
+
+    #[test]
+    fn plan_everything_action_covers_all_statuses_and_url_failure() {
+        let exe = PathBuf::from(r"C:\Everything.exe");
+
+        assert_eq!(
+            plan_everything_action(&EverythingStatus::Running, |_| unreachable!()),
+            EverythingActionOutcome::NoOp
+        );
+        assert_eq!(
+            plan_everything_action(&EverythingStatus::Starting(exe.clone()), |_| unreachable!()),
+            EverythingActionOutcome::NoOp
+        );
+        assert_eq!(
+            plan_everything_action(
+                &EverythingStatus::StartFailed {
+                    path: exe,
+                    error: "err".into(),
+                },
+                |_| unreachable!()
+            ),
+            EverythingActionOutcome::RetryBootstrap
+        );
+
+        let mut seen_url = String::new();
+        assert_eq!(
+            plan_everything_action(&EverythingStatus::NotInstalled, |url| {
+                seen_url = url.to_string();
+                true
+            }),
+            EverythingActionOutcome::OpenedUrl
+        );
+        assert_eq!(seen_url, EVERYTHING_DOWNLOAD_URL);
+
+        assert_eq!(
+            plan_everything_action(&EverythingStatus::NotInstalled, |_| false),
+            EverythingActionOutcome::ShowToast("无法打开 Everything 下载页面")
+        );
+    }
+
+    #[test]
+    fn apply_add_shortcut_returns_chinese_errors_for_duplicate_and_invalid() {
+        let db = Database::open_in_memory().unwrap();
+        let mut ui = UiState::new(AppSettings::default());
+
+        assert_eq!(
+            apply_add_shortcut(&db, &mut ui, "App", r"C:\app.exe", ShortcutKind::App),
+            Ok("已添加")
+        );
+
+        let dup = apply_add_shortcut(&db, &mut ui, "App2", r"c:\APP.exe", ShortcutKind::App);
+        assert_eq!(dup, Err("该快捷方式已存在"));
+
+        let invalid = apply_add_shortcut(&db, &mut ui, "   ", r"C:\b.exe", ShortcutKind::App);
+        assert_eq!(invalid, Err("输入内容无效，请检查名称和路径"));
+    }
+
+    #[test]
+    fn toggle_pin_and_remove_surface_db_errors_without_false_success() {
+        let db = Database::open_in_memory().unwrap();
+        let mut ui = UiState::new(AppSettings::default());
+
+        // Simulated DB error when pinning.
+        let mut reloaded = false;
+        let pin_err = apply_toggle_pin_result_with(
+            &mut ui,
+            r"C:\app.exe",
+            || unreachable!("should attempt add when not pinned"),
+            || Err(launcher::db::DbError::Sqlite(rusqlite::Error::InvalidQuery)),
+            |_| reloaded = true,
+        );
+        assert_eq!(pin_err, Some("保存数据失败，请稍后重试"));
+        assert!(reloaded);
+
+        // Pin successfully, then simulate DB error when unpinning.
+        apply_add_shortcut(&db, &mut ui, "App", r"C:\app.exe", ShortcutKind::App).unwrap();
+        let mut reloaded = false;
+        let unpin_err = apply_toggle_pin_result_with(
+            &mut ui,
+            r"C:\app.exe",
+            || Err(launcher::db::DbError::Sqlite(rusqlite::Error::InvalidQuery)),
+            || unreachable!("should attempt delete when pinned"),
+            |_| reloaded = true,
+        );
+        assert_eq!(unpin_err, Some("保存数据失败，请稍后重试"));
+        assert!(reloaded);
+
+        // Simulated DB error in RemoveShortcutByTarget.
+        let mut reloaded = false;
+        let remove_err = apply_remove_shortcut_by_target_with(
+            &mut ui,
+            || Err(launcher::db::DbError::Sqlite(rusqlite::Error::InvalidQuery)),
+            |_| reloaded = true,
+        );
+        assert_eq!(remove_err, "保存数据失败，请稍后重试");
+        assert!(reloaded);
+
+        // Missing target reports not-found Chinese message instead of false success.
+        let missing = apply_remove_shortcut_by_target(&db, &mut ui, r"C:\missing.exe");
+        assert_eq!(missing, "快捷方式不存在或已被移除");
+    }
+
+    #[test]
+    fn plan_shell_action_outcome_hides_on_success_and_toasts_on_failure() {
+        assert_eq!(
+            plan_shell_action_outcome(true, "无法打开文件属性"),
+            ShellActionOutcome::HideWindow
+        );
+        assert_eq!(
+            plan_shell_action_outcome(false, "无法打开文件属性"),
+            ShellActionOutcome::ShowToast("无法打开文件属性")
+        );
     }
 }

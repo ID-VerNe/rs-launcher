@@ -4,17 +4,22 @@
 mod app;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::mem::zeroed;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use launcher::db::{self, Database};
+use launcher::db::{self, Database, DbError, DbResult};
 use launcher::icon_cache;
-use launcher::model::{FileMeta, SearchResult, ShortcutKind};
+use launcher::icon_pool::{
+    HTTP_ICON_WORKERS, IconKey, IconPoolKind, IconWorkerPool, LOCAL_ICON_WORKERS,
+};
+use launcher::model::{
+    FileMeta, HOTKEY_MOD_ALT, HOTKEY_MOD_CONTROL, HOTKEY_MOD_SHIFT, HOTKEY_MOD_WIN, HotkeyMode,
+    SearchResult, ShortcutKind,
+};
 use launcher::search;
 use launcher::theme;
 use launcher::ui_paint::{self, Fonts, PaintCtx};
@@ -30,8 +35,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_TAB, VK_UP,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT,
+    VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -49,6 +54,8 @@ pub(crate) const WM_SHOW_EXISTING: u32 = WM_APP + 8;
 pub(crate) const WM_UPDATE_STATUS: u32 = WM_APP + 9;
 pub(crate) const WM_LAUNCH_DONE: u32 = WM_APP + 10;
 pub(crate) const WM_DROP_DONE: u32 = WM_APP + 11;
+pub(crate) const WM_SHELL_ACTION_DONE: u32 = WM_APP + 12;
+pub(crate) const WM_SYS_CMD_DONE: u32 = WM_APP + 13;
 
 const VK_PROCESSKEY: u16 = 0xE5;
 
@@ -61,155 +68,64 @@ const TIMER_TOAST: usize = 3;
 pub(crate) const APP_NAME: &str = "rs-launcher";
 pub(crate) static SEARCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const ICON_WORKER_THREADS: usize = 3;
-const ICON_JOB_QUEUE_CAPACITY: usize = 128;
-
-#[derive(Debug, PartialEq, Eq)]
 struct IconJob {
     hwnd: isize,
     cache_dir: PathBuf,
     target: String,
     key: String,
     large: bool,
-    is_http: bool,
     icon_gen: u64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum EnqueueOutcome {
-    Enqueued,
-    Deduplicated,
-    EvictedOldest(IconJob),
-}
-
-/// Bounded FIFO queue for icon extraction jobs with `(key, large)` deduplication.
-struct IconJobQueue {
-    queue: VecDeque<IconJob>,
-    capacity: usize,
-}
-
-impl IconJobQueue {
-    fn new(capacity: usize) -> Self {
-        let cap = capacity.max(1);
-        Self {
-            queue: VecDeque::with_capacity(cap),
-            capacity: cap,
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.queue.is_empty()
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.queue.len()
-    }
-
-    fn push(&mut self, job: IconJob) -> EnqueueOutcome {
-        if let Some(existing) = self
-            .queue
-            .iter_mut()
-            .find(|e| e.key == job.key && e.large == job.large)
-        {
-            *existing = job;
-            return EnqueueOutcome::Deduplicated;
-        }
-        if self.queue.len() >= self.capacity {
-            let evicted = self.queue.pop_front();
-            self.queue.push_back(job);
-            if let Some(old) = evicted {
-                return EnqueueOutcome::EvictedOldest(old);
-            }
-        } else {
-            self.queue.push_back(job);
-        }
-        EnqueueOutcome::Enqueued
-    }
-
-    fn pop(&mut self) -> Option<IconJob> {
-        self.queue.pop_front()
-    }
-}
-
-fn clear_evicted_pending_icon(
-    pending_icons: &mut HashMap<(String, bool), u64>,
-    evicted: &IconJob,
-) {
-    let k = (evicted.key.clone(), evicted.large);
-    if pending_icons.get(&k) == Some(&evicted.icon_gen) {
-        pending_icons.remove(&k);
-    }
-}
-
-fn icon_worker_pool() -> &'static Arc<(Mutex<IconJobQueue>, Condvar)> {
-    static POOL: OnceLock<Arc<(Mutex<IconJobQueue>, Condvar)>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let shared = Arc::new((
-            Mutex::new(IconJobQueue::new(ICON_JOB_QUEUE_CAPACITY)),
-            Condvar::new(),
-        ));
-        for _ in 0..ICON_WORKER_THREADS {
-            let bg = Arc::clone(&shared);
-            std::thread::spawn(move || loop {
-                let job = {
-                    let (lock, cv) = &*bg;
-                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    while guard.is_empty() {
-                        guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+fn create_icon_worker_pool() -> IconWorkerPool<IconJob> {
+    IconWorkerPool::new(
+        LOCAL_ICON_WORKERS,
+        HTTP_ICON_WORKERS,
+        win_shell::ComGuard::init_sta,
+        |com, job: IconJob, shutdown| {
+            let hicon = icon_cache::load_hicon(&job.cache_dir, &job.target, job.large)
+                .unwrap_or_else(|| {
+                    let extracted =
+                        win_shell::extract_icon_hicon_in_sta(com, &job.target, job.large)
+                            .unwrap_or(0);
+                    if extracted != 0 {
+                        icon_cache::save_hicon(&job.cache_dir, &job.target, job.large, extracted);
                     }
-                    guard.pop()
-                };
-                let Some(job) = job else { continue };
-                let hicon = if job.is_http {
-                    icon_cache::load_hicon(&job.cache_dir, &job.key, false)
-                        .or_else(|| {
-                            launcher::favicon::load_or_fetch_favicon(&job.cache_dir, &job.target)
-                        })
-                        .unwrap_or(0)
-                } else {
-                    icon_cache::load_hicon(&job.cache_dir, &job.target, job.large).unwrap_or_else(
-                        || {
-                            let extracted =
-                                win_shell::extract_icon_hicon(&job.target, job.large).unwrap_or(0);
-                            if extracted != 0 {
-                                icon_cache::save_hicon(
-                                    &job.cache_dir,
-                                    &job.target,
-                                    job.large,
-                                    extracted,
-                                );
-                            }
-                            extracted
-                        },
-                    )
-                };
-                let ok = unsafe {
+                    extracted
+                });
+            let delivered = !shutdown.is_shutdown()
+                && unsafe {
                     app::win_util::post_boxed(
                         job.hwnd as HWND,
                         WM_ICON_DONE,
                         (job.key, job.large, hicon, job.icon_gen),
                     )
                 };
-                if !ok && hicon != 0 {
-                    win_shell::destroy_hicon(hicon);
-                }
-            });
-        }
-        shared
-    })
-}
-
-fn enqueue_icon_job(job: IconJob) -> Option<IconJob> {
-    let pool = icon_worker_pool();
-    let (lock, cv) = &**pool;
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let outcome = guard.push(job);
-    cv.notify_one();
-    match outcome {
-        EnqueueOutcome::EvictedOldest(evicted) => Some(evicted),
-        EnqueueOutcome::Enqueued | EnqueueOutcome::Deduplicated => None,
-    }
+            launcher::icon_pool::destroy_hicon_if_undelivered(
+                hicon,
+                delivered,
+                win_shell::destroy_hicon,
+            );
+        },
+        |job: IconJob, shutdown| {
+            let hicon = icon_cache::load_hicon(&job.cache_dir, &job.key, false)
+                .or_else(|| launcher::favicon::load_or_fetch_favicon(&job.cache_dir, &job.target))
+                .unwrap_or(0);
+            let delivered = !shutdown.is_shutdown()
+                && unsafe {
+                    app::win_util::post_boxed(
+                        job.hwnd as HWND,
+                        WM_ICON_DONE,
+                        (job.key, job.large, hicon, job.icon_gen),
+                    )
+                };
+            launcher::icon_pool::destroy_hicon_if_undelivered(
+                hicon,
+                delivered,
+                win_shell::destroy_hicon,
+            );
+        },
+    )
 }
 
 thread_local! {
@@ -224,8 +140,9 @@ pub(crate) struct App {
     pub fonts: Fonts,
     pub icons_large: HashMap<String, isize>,
     pub icons_small: HashMap<String, isize>,
-    pub pending_icons: HashMap<(String, bool), u64>,
+    pub pending_icons: HashMap<IconKey, u64>,
     pub icon_gen: u64,
+    icon_pool: IconWorkerPool<IconJob>,
     pub ime_composing: bool,
     pub pending_surrogate: Option<u16>,
     pub visible: bool,
@@ -233,6 +150,7 @@ pub(crate) struct App {
     pub busy_dialog: bool,
     pub drag_grid: Option<(usize, i32, i32, bool)>,
     pub hook: HHOOK,
+    pub active_hotkey: Option<HotkeyMode>,
     pub gdiplus_token: usize,
 }
 
@@ -255,12 +173,6 @@ impl App {
     pub fn reload_shortcuts(&mut self) {
         if let Ok(list) = self.db.list_shortcuts() {
             self.ui.set_shortcuts(list);
-        }
-    }
-
-    pub fn reload_shortcuts_preserving_id(&mut self, selected_id: Option<i64>) {
-        if let Ok(list) = self.db.list_shortcuts() {
-            self.ui.reload_shortcuts_preserving_id(list, selected_id);
         }
     }
 
@@ -299,69 +211,53 @@ impl App {
     }
 
     pub fn request_icon(&mut self, target: &str, large: bool) {
-        if target.starts_with("ms-settings:")
-            || target.starts_with("calc:")
-            || target.starts_with("cmd:")
-        {
+        let Some(((key, large), is_http)) = launcher::icon_pool::icon_request_key(target, large)
+        else {
+            return;
+        };
+        let cache = if large {
+            &mut self.icons_large
+        } else {
+            &mut self.icons_small
+        };
+        if cache.contains_key(&key) {
             return;
         }
-        let lower = target.to_ascii_lowercase();
-        let is_http = lower.starts_with("http://") || lower.starts_with("https://");
         if is_http {
-            let Some(key) = launcher::favicon::favicon_cache_target(target) else {
-                return;
-            };
-            let cache = if large { &mut self.icons_large } else { &mut self.icons_small };
-            if cache.contains_key(&key) {
-                return;
-            }
             // Fast-path: embedded real PNG favicons for Google / Baidu / Translate / GitHub.
-            if let Some(bytes) = launcher::favicon::builtin_favicon_bytes(target) {
-                if let Some(hicon) = launcher::favicon::decode_bytes_to_hicon(bytes) {
-                    cache.insert(key, hicon);
-                    return;
-                }
-            }
-            if self.pending_icons.contains_key(&(key.clone(), large)) {
+            if let Some(bytes) = launcher::favicon::builtin_favicon_bytes(target)
+                && let Some(hicon) = launcher::favicon::decode_bytes_to_hicon(bytes)
+            {
+                cache.insert(key, hicon);
                 return;
             }
-            self.icon_gen = self.icon_gen.wrapping_add(1);
-            let icon_gen = self.icon_gen;
-            self.pending_icons.insert((key.clone(), large), icon_gen);
-            if let Some(evicted) = enqueue_icon_job(IconJob {
+        }
+        let pending_key = (key.clone(), large);
+        if self.pending_icons.contains_key(&pending_key) {
+            return;
+        }
+        self.icon_gen = self.icon_gen.wrapping_add(1);
+        let icon_gen = self.icon_gen;
+        self.pending_icons.insert(pending_key.clone(), icon_gen);
+        let kind = if is_http {
+            IconPoolKind::Http
+        } else {
+            IconPoolKind::Local
+        };
+        let enqueued = self.icon_pool.enqueue(
+            kind,
+            pending_key.clone(),
+            IconJob {
                 hwnd: self.hwnd as isize,
                 cache_dir: icon_cache::default_cache_dir(),
                 target: target.to_string(),
                 key,
                 large,
-                is_http: true,
                 icon_gen,
-            }) {
-                clear_evicted_pending_icon(&mut self.pending_icons, &evicted);
-            }
-            return;
-        }
-        let key = launcher::model::normalize_target_key(target);
-        let cache = if large { &mut self.icons_large } else { &mut self.icons_small };
-        if cache.contains_key(&key) {
-            return;
-        }
-        if self.pending_icons.contains_key(&(key.clone(), large)) {
-            return;
-        }
-        self.icon_gen = self.icon_gen.wrapping_add(1);
-        let icon_gen = self.icon_gen;
-        self.pending_icons.insert((key.clone(), large), icon_gen);
-        if let Some(evicted) = enqueue_icon_job(IconJob {
-            hwnd: self.hwnd as isize,
-            cache_dir: icon_cache::default_cache_dir(),
-            target: target.to_string(),
-            key,
-            large,
-            is_http: false,
-            icon_gen,
-        }) {
-            clear_evicted_pending_icon(&mut self.pending_icons, &evicted);
+            },
+        );
+        if !enqueued {
+            self.pending_icons.remove(&pending_key);
         }
     }
 
@@ -411,20 +307,29 @@ impl App {
                 .collect(),
             ViewMode::AddView(AddTab::Software) => self
                 .ui
-                .installed_apps
-                .iter()
+                .filtered_installed_apps()
+                .into_iter()
                 .skip(self.ui.add_sw_scroll_row * self.ui.grid_cols())
                 .take(self.ui.add_sw_visible_rows() * self.ui.grid_cols())
                 .map(|a| (a.target.clone(), true))
                 .collect(),
             _ => Vec::new(),
         };
+        let visible_keys: HashSet<IconKey> = targets
+            .iter()
+            .filter_map(|(target, large)| {
+                launcher::icon_pool::icon_request_key(target, *large).map(|(k, _)| k)
+            })
+            .collect();
+        self.icon_pool
+            .sync_pending_and_prune(&visible_keys, &mut self.pending_icons);
         for (target, large) in targets {
             self.request_icon(&target, large);
         }
     }
 
     fn cleanup_resources(&mut self) {
+        self.icon_pool.shutdown();
         unsafe {
             app::tray_menu::remove_tray_icon(self.hwnd);
             UnregisterHotKey(self.hwnd, HOTKEY_ALT_SPACE_ID);
@@ -474,25 +379,30 @@ fn main() {
         GdiplusStartup(&mut gdiplus_token, &gdiplus_input, null_mut());
 
         db::migrate_legacy_data_dir_if_needed();
-        let db = match Database::open(db::default_db_path()) {
-            Ok(d) => d,
-            Err(_) => match Database::open_in_memory() {
-                Ok(d) => d,
-                Err(_) => {
-                    GdiplusShutdown(gdiplus_token);
-                    CloseHandle(mutex);
-                    return;
-                }
-            },
+        let Some((db, storage_temporary)) = open_database_with(
+            || Database::open(db::default_db_path()),
+            Database::open_in_memory,
+        ) else {
+            GdiplusShutdown(gdiplus_token);
+            CloseHandle(mutex);
+            return;
         };
         let mut settings = db.load_settings().unwrap_or_default();
         settings.autostart = win_shell::is_autostart_enabled(APP_NAME);
 
         let mut ui = UiState::new(settings);
-        ui.everything_running = search::is_everything_running();
+        ui.everything_status = if search::is_everything_running() {
+            launcher::everything_mgr::EverythingStatus::Running
+        } else {
+            launcher::everything_mgr::EverythingStatus::Starting(std::path::PathBuf::new())
+        };
+        ui.storage_temporary = storage_temporary;
         ui.is_admin = launcher::everything_mgr::is_process_elevated();
         if let Ok(list) = db.list_shortcuts() {
             ui.set_shortcuts(list);
+        }
+        if let Ok(engines) = db.list_web_engines() {
+            ui.set_web_engines(engines);
         }
         ui.set_recent_searches(db.recent_searches(ui_state::RECENT_MAX).unwrap_or_default());
 
@@ -559,6 +469,7 @@ fn main() {
                 icons_small: HashMap::new(),
                 pending_icons: HashMap::new(),
                 icon_gen: 0,
+                icon_pool: create_icon_worker_pool(),
                 ime_composing: false,
                 pending_surrogate: None,
                 visible: false,
@@ -566,6 +477,7 @@ fn main() {
                 busy_dialog: false,
                 drag_grid: None,
                 hook: null_mut(),
+                active_hotkey: None,
                 gdiplus_token,
             });
         });
@@ -574,6 +486,11 @@ fn main() {
         // Apply hotkey after show_window_at_grid so any RegisterHotKey conflict toast is not
         // cleared by ui.reset_for_show().
         app::hotkey::apply_hotkey_setting(hwnd);
+        if storage_temporary {
+            App::with(|app| {
+                app.show_toast_for("无法打开本地数据库，已进入临时模式，更改不会保存", 3000);
+            });
+        }
         app::commands::spawn_everything_bootstrap(hwnd);
         // Pre-scan installed apps once at startup so keystroke searches never block on disk walks.
         app::commands::spawn_apps_scan(hwnd);
@@ -616,8 +533,12 @@ pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
     let (w, h, r) = App::with(|app| {
         app.apply_dpi_scale(mon_scale);
         app.ui.reset_for_show();
-        app.ui.everything_running = search::is_everything_running();
+        app.ui
+            .sync_everything_running(search::is_everything_running());
         app.reload_shortcuts();
+        if let Ok(engines) = app.db.list_web_engines() {
+            app.ui.set_web_engines(engines);
+        }
         app.ui.set_recent_searches(
             app.db
                 .recent_searches(ui_state::RECENT_MAX)
@@ -646,10 +567,18 @@ pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
 }
 
 pub(crate) unsafe fn hide_window(hwnd: HWND) {
-    App::with(|app| {
+    let was_recording = App::with(|app| {
+        let rec = app.ui.hotkey_recording;
+        app.ui.hotkey_recording = false;
         app.visible = false;
         app.shown_at = None;
-    });
+        app.ui.clear_pending_confirm();
+        rec
+    })
+    .unwrap_or(false);
+    if was_recording {
+        app::hotkey::apply_hotkey_setting(hwnd);
+    }
     KillTimer(hwnd, TIMER_CARET);
     ShowWindow(hwnd, SW_HIDE);
 }
@@ -671,6 +600,9 @@ fn active_input_edit_mut(
         ViewMode::Grid | ViewMode::SearchList => {
             Some((&mut ui.query, &mut ui.query_edit, true, 120))
         }
+        ViewMode::AddView(AddTab::Software) => {
+            Some((&mut ui.add_sw_filter, &mut ui.add_sw_filter_edit, false, 60))
+        }
         ViewMode::AddView(AddTab::Url) => match ui.url_focus {
             ui_state::UrlField::Title => {
                 Some((&mut ui.url_title, &mut ui.url_title_edit, false, 80))
@@ -680,14 +612,51 @@ fn active_input_edit_mut(
                 Some((&mut ui.url_value, &mut ui.url_value_edit, false, 300))
             }
         },
+        ViewMode::EditShortcut => {
+            ui.edit_error = None;
+            match ui.edit_focus {
+                ui_state::EditField::Name => {
+                    Some((&mut ui.edit_name, &mut ui.edit_name_edit, false, 80))
+                }
+                ui_state::EditField::Target => {
+                    Some((&mut ui.edit_target, &mut ui.edit_target_edit, false, 300))
+                }
+            }
+        }
+        ViewMode::WebEngines => {
+            let form = ui.web_engine_form.as_mut()?;
+            form.error = None;
+            match form.focus {
+                ui_state::WebEngineField::Label => {
+                    Some((&mut form.label, &mut form.label_edit, false, 60))
+                }
+                ui_state::WebEngineField::Keyword => {
+                    Some((&mut form.keyword, &mut form.keyword_edit, false, 32))
+                }
+                ui_state::WebEngineField::UrlTemplate => Some((
+                    &mut form.url_template,
+                    &mut form.url_template_edit,
+                    false,
+                    400,
+                )),
+                ui_state::WebEngineField::HomeUrl => {
+                    Some((&mut form.home_url, &mut form.home_url_edit, false, 300))
+                }
+            }
+        }
         _ => None,
     }
 }
 
 fn sync_search_after_edit(ui: &mut UiState, is_search: bool) -> UiCommand {
+    if ui.view == ViewMode::AddView(AddTab::Software) {
+        ui.reset_add_sw_filter_selection();
+        return UiCommand::None;
+    }
     if !is_search {
         return UiCommand::None;
     }
+    ui.clear_pending_confirm();
     let q = ui.query.clone();
     if q.is_empty() {
         ui.view = ViewMode::Grid;
@@ -700,11 +669,50 @@ fn sync_search_after_edit(ui: &mut UiState, is_search: bool) -> UiCommand {
     UiCommand::QueryChanged(q)
 }
 
-unsafe fn on_key_down(hwnd: HWND, vk: u16) {
+unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
+    let recording_hotkey =
+        App::with(|app| app.ui.view == ViewMode::Settings && app.ui.hotkey_recording)
+            .unwrap_or(false);
+    if recording_hotkey {
+        if vk == VK_PROCESSKEY {
+            return true;
+        }
+        let mut modifiers = 0u32;
+        if (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 {
+            modifiers |= HOTKEY_MOD_CONTROL;
+        }
+        if (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0 {
+            modifiers |= HOTKEY_MOD_ALT;
+        }
+        if (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 {
+            modifiers |= HOTKEY_MOD_SHIFT;
+        }
+        if (GetKeyState(VK_LWIN as i32) as u16 & 0x8000) != 0
+            || (GetKeyState(VK_RWIN as i32) as u16 & 0x8000) != 0
+        {
+            modifiers |= HOTKEY_MOD_WIN;
+        }
+        if let Some(cmd) = App::with(|app| {
+            let c = app.ui.handle_hotkey_capture(modifiers, vk as u32);
+            app.invalidate();
+            c
+        }) {
+            if cmd != UiCommand::None {
+                app::commands::handle_command(hwnd, cmd);
+                sync_window_size(hwnd);
+            } else if vk != VK_ESCAPE && !HotkeyMode::is_modifier_vk(vk as u32) {
+                App::with(|app| app.show_toast("请同时按住 Ctrl、Alt、Shift 或 Win 键"));
+            }
+        }
+        return true;
+    }
+    if is_syskeydown {
+        return false;
+    }
     // Guard against IME mistouch: while composing (or when Windows reports VK_PROCESSKEY),
     // do not dispatch Enter/Esc/Backspace/arrows or Ctrl shortcuts to UiState.
     if vk == VK_PROCESSKEY || App::with(|app| app.ime_composing).unwrap_or(false) {
-        return;
+        return true;
     }
     let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
     let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
@@ -719,7 +727,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                         app.invalidate();
                     }
                 });
-                return;
+                return true;
             }
             x if x == b'C' as u16 => {
                 let text = App::with(|app| {
@@ -728,12 +736,12 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                     (!picked.is_empty()).then(|| picked.to_string())
                 })
                 .flatten();
-                if let Some(t) = text {
-                    if !win_shell::copy_text_to_clipboard(hwnd as isize, &t) {
-                        App::with(|app| app.show_toast("复制到剪贴板失败"));
-                    }
+                if let Some(t) = text
+                    && !win_shell::copy_text_to_clipboard(hwnd as isize, &t)
+                {
+                    App::with(|app| app.show_toast("复制到剪贴板失败"));
                 }
-                return;
+                return true;
             }
             x if x == b'X' as u16 => {
                 let picked = App::with(|app| {
@@ -748,7 +756,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                 if let Some(t) = picked {
                     if !win_shell::copy_text_to_clipboard(hwnd as isize, &t) {
                         App::with(|app| app.show_toast("剪切到剪贴板失败"));
-                        return;
+                        return true;
                     }
                     let cmd = App::with(|app| {
                         let (s, edit, is_search, _) = active_input_edit_mut(&mut app.ui)?;
@@ -769,11 +777,11 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                         sync_window_size(hwnd);
                     }
                 }
-                return;
+                return true;
             }
             x if x == b'V' as u16 => {
-                if let Some(text) = win_shell::read_text_from_clipboard(hwnd as isize) {
-                    if let Some(cmd) = App::with(|app| {
+                if let Some(text) = win_shell::read_text_from_clipboard(hwnd as isize)
+                    && let Some(cmd) = App::with(|app| {
                         let Some((s, edit, is_search, max_chars)) =
                             active_input_edit_mut(&mut app.ui)
                         else {
@@ -785,14 +793,13 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                         app.ensure_visible_icons();
                         app.invalidate();
                         c
-                    }) {
-                        if cmd != UiCommand::None {
-                            app::commands::handle_command(hwnd, cmd);
-                            sync_window_size(hwnd);
-                        }
-                    }
+                    })
+                    && cmd != UiCommand::None
+                {
+                    app::commands::handle_command(hwnd, cmd);
+                    sync_window_size(hwnd);
                 }
-                return;
+                return true;
             }
             VK_LEFT | VK_RIGHT => {
                 App::with(|app| {
@@ -806,7 +813,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                         app.invalidate();
                     }
                 });
-                return;
+                return true;
             }
             VK_BACK => {
                 if let Some(cmd) = App::with(|app| {
@@ -821,19 +828,32 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                     } else {
                         UiCommand::None
                     }
-                }) {
-                    if cmd != UiCommand::None {
-                        app::commands::handle_command(hwnd, cmd);
-                        sync_window_size(hwnd);
-                    }
+                }) && cmd != UiCommand::None
+                {
+                    app::commands::handle_command(hwnd, cmd);
+                    sync_window_size(hwnd);
                 }
-                return;
+                return true;
+            }
+            VK_TAB => {
+                let key = if shift { Key::PrevTab } else { Key::NextTab };
+                if let Some(cmd) = App::with(|app| {
+                    let c = app.ui.handle_key(key);
+                    app.ensure_visible_icons();
+                    app.invalidate();
+                    c
+                }) {
+                    app::commands::handle_command(hwnd, cmd);
+                    sync_window_size(hwnd);
+                }
+                app::win_util::update_ime_position(hwnd);
+                return true;
             }
             _ => {}
         }
     }
 
-    // Caret / selection navigation inside AddView(Url) and SearchList.
+    // Caret / selection navigation inside AddView(Url), EditShortcut, and SearchList.
     // In SearchList:
     // - VK_LEFT always edits the caret / selection.
     // - VK_RIGHT edits when Shift is held OR caret is before the end of the query;
@@ -841,7 +861,8 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
     // - Shift+Home/End extend selection; bare Home/End fall through to jump list start/end.
     if matches!(vk, VK_LEFT | VK_RIGHT | VK_HOME | VK_END)
         && App::with(|app| match app.ui.view {
-            ViewMode::AddView(AddTab::Url) => true,
+            ViewMode::AddView(AddTab::Url) | ViewMode::EditShortcut => true,
+            ViewMode::WebEngines => app.ui.web_engine_form.is_some(),
             ViewMode::SearchList => match vk {
                 VK_LEFT => true,
                 VK_RIGHT => shift || app.ui.query_edit.cursor < app.ui.query.chars().count(),
@@ -866,7 +887,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
             }
         });
         app::win_util::update_ime_position(hwnd);
-        return;
+        return true;
     }
 
     // Delete forward (or delete active selection).
@@ -883,13 +904,12 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
             } else {
                 UiCommand::None
             }
-        }) {
-            if cmd != UiCommand::None {
-                app::commands::handle_command(hwnd, cmd);
-                sync_window_size(hwnd);
-            }
+        }) && cmd != UiCommand::None
+        {
+            app::commands::handle_command(hwnd, cmd);
+            sync_window_size(hwnd);
         }
-        return;
+        return true;
     }
     let key = match vk {
         VK_UP => Key::Up,
@@ -902,7 +922,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
         VK_BACK => Key::Backspace,
         VK_HOME => Key::Home,
         VK_END => Key::End,
-        _ => return,
+        _ => return true,
     };
     if ctrl && vk == VK_RETURN {
         // Ctrl+Enter reveals the selected result in Explorer. Only real filesystem targets can be
@@ -919,7 +939,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
             if let Some(target) = target {
                 app::commands::spawn_reveal_target(hwnd, target);
             }
-            return;
+            return true;
         }
     }
     if let Some(cmd) = App::with(|app| {
@@ -932,6 +952,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
         sync_window_size(hwnd);
     }
     app::win_util::update_ime_position(hwnd);
+    true
 }
 
 fn decode_wm_char(pending_surrogate: &mut Option<u16>, unit: u16) -> Option<char> {
@@ -1023,18 +1044,14 @@ fn apply_update_status(
     // (draw_footer, gated by UiState::update_pending) keeps a pending update
     // visible even when this toast is missed or the window was hidden.
     let toast = match &status {
-        launcher::updater::UpdateStatus::Available(info) => Some(format!(
-            "发现新版本 v{}，可在设置中更新",
-            info.version
-        )),
-        launcher::updater::UpdateStatus::UpToDate if manual => Some("已是最新版本".to_string()),
-        launcher::updater::UpdateStatus::Ready { info, .. } => Some(format!(
-            "v{} 已下载校验，可在设置中重启安装",
-            info.version
-        )),
-        launcher::updater::UpdateStatus::Failed(msg) if manual => {
-            Some(format!("更新失败：{msg}"))
+        launcher::updater::UpdateStatus::Available(info) => {
+            Some(format!("发现新版本 v{}，可在设置中更新", info.version))
         }
+        launcher::updater::UpdateStatus::UpToDate if manual => Some("已是最新版本".to_string()),
+        launcher::updater::UpdateStatus::Ready { info, .. } => {
+            Some(format!("v{} 已下载校验，可在设置中重启安装", info.version))
+        }
+        launcher::updater::UpdateStatus::Failed(msg) if manual => Some(format!("更新失败：{msg}")),
         _ => None,
     };
     ui.update_status = status;
@@ -1054,7 +1071,7 @@ fn apply_search_done(
     if seq != current_seq {
         return None;
     }
-    ui.everything_running = ev_running;
+    ui.sync_everything_running(ev_running);
     ui.refresh_results(hits);
     Some(if ev_timed_out {
         Some("Everything 响应超时，仅显示本地结果")
@@ -1094,8 +1111,116 @@ fn apply_launch_done(
     }
 }
 
+fn open_database_with(
+    open_disk: impl FnOnce() -> DbResult<Database>,
+    open_memory: impl FnOnce() -> DbResult<Database>,
+) -> Option<(Database, bool)> {
+    match open_disk() {
+        Ok(db) => Some((db, false)),
+        Err(_) => open_memory().ok().map(|db| (db, true)),
+    }
+}
+
+fn apply_grid_drop_plan_with(
+    ui: &mut UiState,
+    plan: &GridDropPlan,
+    selected_id: Option<i64>,
+    save_positions: impl FnOnce(&[(i64, i64, i64)]) -> DbResult<()>,
+    reload_shortcuts: impl FnOnce(&mut UiState, Option<i64>),
+) -> &'static str {
+    let res = save_positions(&plan.updates);
+    reload_shortcuts(ui, selected_id);
+    match res {
+        Ok(()) => {
+            if plan.swapped {
+                "已交换位置"
+            } else {
+                "已移动"
+            }
+        }
+        Err(e) => e.user_message(),
+    }
+}
+
+fn apply_grid_drop_plan(
+    db: &mut Database,
+    ui: &mut UiState,
+    plan: &GridDropPlan,
+    selected_id: Option<i64>,
+) -> &'static str {
+    let res = db.set_shortcut_positions(&plan.updates);
+    apply_grid_drop_plan_with(
+        ui,
+        plan,
+        selected_id,
+        |_| res,
+        |ui, sel_id| {
+            if let Ok(list) = db.list_shortcuts() {
+                ui.reload_shortcuts_preserving_id(list, sel_id);
+            }
+        },
+    )
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DropBatchSummary {
+    added: usize,
+    duplicates: usize,
+    failed: usize,
+}
+
+impl DropBatchSummary {
+    fn toast_message(&self) -> String {
+        match (self.added, self.duplicates, self.failed) {
+            (0, 0, 0) => "未添加任何快捷方式".to_string(),
+            (1, 0, 0) => "已添加到主面板".to_string(),
+            (a, 0, 0) => format!("已添加 {a} 项到主面板"),
+            (0, 1, 0) => "该快捷方式已存在，未重复添加".to_string(),
+            (0, d, 0) => format!("{d} 项已存在，未重复添加"),
+            (0, 0, 1) => "添加失败，未添加到主面板".to_string(),
+            (0, 0, f) => format!("{f} 项添加失败"),
+            (0, d, f) => format!("未新增快捷方式（{d} 项已存在，{f} 项失败）"),
+            (a, d, 0) => format!("已添加 {a} 项，跳过 {d} 项重复"),
+            (a, 0, f) => format!("已添加 {a} 项，{f} 项失败"),
+            (a, d, f) => format!("已添加 {a} 项，跳过 {d} 项重复，{f} 项失败"),
+        }
+    }
+}
+
+fn apply_drop_done(
+    db: &Database,
+    ui: &mut UiState,
+    items: Vec<(String, String, ShortcutKind)>,
+) -> (DropBatchSummary, String) {
+    let mut summary = DropBatchSummary::default();
+    for (name, path, kind) in items {
+        match db.add_shortcut(&name, &path, kind, None) {
+            Ok(_) => summary.added += 1,
+            Err(DbError::DuplicateTarget(_)) => summary.duplicates += 1,
+            Err(_) => summary.failed += 1,
+        }
+    }
+    if let Ok(list) = db.list_shortcuts() {
+        ui.set_shortcuts(list);
+    }
+    let msg = summary.toast_message();
+    (summary, msg)
+}
+
+fn apply_shell_action_done(ok: bool, fail_msg: &'static str) -> LaunchDoneOutcome {
+    if ok {
+        LaunchDoneOutcome::HideWindow
+    } else {
+        LaunchDoneOutcome::ShowToast(fail_msg)
+    }
+}
+
 fn apply_meta_done(ui: &mut UiState, target: &str, meta: FileMeta) -> bool {
-    if ui.action_target.as_ref().is_some_and(|t| t.target == target) {
+    if ui
+        .action_target
+        .as_ref()
+        .is_some_and(|t| t.target == target)
+    {
         ui.action_meta = Some(meta);
         true
     } else {
@@ -1103,35 +1228,12 @@ fn apply_meta_done(ui: &mut UiState, target: &str, meta: FileMeta) -> bool {
     }
 }
 
-fn apply_icon_done(
-    pending_icons: &mut HashMap<(String, bool), u64>,
-    icons_large: &mut HashMap<String, isize>,
-    icons_small: &mut HashMap<String, isize>,
-    key: String,
-    large: bool,
-    hicon: isize,
-    icon_gen: u64,
-    mut destroy_icon: impl FnMut(isize),
-) -> bool {
-    let matches = pending_icons.get(&(key.clone(), large)) == Some(&icon_gen);
-    if matches {
-        pending_icons.remove(&(key.clone(), large));
-        if hicon != 0 {
-            let cache = if large { icons_large } else { icons_small };
-            if let Some(old) = cache.insert(key, hicon) {
-                if old != 0 {
-                    destroy_icon(old);
-                }
-            }
-            return true;
-        }
-    } else if hicon != 0 {
-        destroy_icon(hicon);
-    }
-    false
-}
-
 unsafe fn on_char(hwnd: HWND, unit: u16) {
+    if App::with(|app| app.ui.view == ViewMode::Settings && app.ui.hotkey_recording)
+        .unwrap_or(false)
+    {
+        return;
+    }
     let ch_opt = App::with(|app| decode_wm_char(&mut app.pending_surrogate, unit)).flatten();
     if let Some(ch) = ch_opt {
         if let Some(cmd) = App::with(|app| {
@@ -1163,14 +1265,12 @@ unsafe fn on_lbutton_up(hwnd: HWND) {
             App::with(|app| {
                 let selected_id = app.ui.shortcuts.get(src).map(|s| s.id);
                 let positions = app.ui.resolve_grid_positions();
-                let Some(plan) =
-                    compute_grid_drop_updates(&app.ui.shortcuts, &positions, src, dst)
+                let Some(plan) = compute_grid_drop_updates(&app.ui.shortcuts, &positions, src, dst)
                 else {
                     return;
                 };
-                let _ = app.db.set_shortcut_positions(&plan.updates);
-                app.reload_shortcuts_preserving_id(selected_id);
-                app.show_toast(if plan.swapped { "已交换位置" } else { "已移动" });
+                let msg = apply_grid_drop_plan(&mut app.db, &mut app.ui, &plan, selected_id);
+                app.show_toast(msg);
             });
         }
         App::with(|app| app.invalidate());
@@ -1257,8 +1357,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_EV_STATUS => {
+            if lparam == 0 {
+                return 0;
+            }
+            let status = *Box::from_raw(lparam as *mut launcher::everything_mgr::EverythingStatus);
             App::with(|app| {
-                app.ui.everything_running = wparam != 0;
+                app.ui.everything_status = status;
                 app.invalidate();
             });
             0
@@ -1301,12 +1405,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 TIMER_CARET => {
                     App::with(|app| {
                         let has_focused_input = app.visible
-                            && matches!(
-                                app.ui.view,
+                            && match app.ui.view {
                                 ViewMode::Grid
-                                    | ViewMode::SearchList
-                                    | ViewMode::AddView(AddTab::Url)
-                            );
+                                | ViewMode::SearchList
+                                | ViewMode::AddView(AddTab::Software | AddTab::Url)
+                                | ViewMode::EditShortcut => true,
+                                ViewMode::WebEngines => app.ui.web_engine_form.is_some(),
+                                _ => false,
+                            };
                         if has_focused_input {
                             app.ui.caret_visible = !app.ui.caret_visible;
                             app.invalidate();
@@ -1324,9 +1430,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             0
         }
-        WM_KEYDOWN => {
-            on_key_down(hwnd, wparam as u16);
-            0
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if on_key_down(hwnd, wparam as u16, msg == WM_SYSKEYDOWN) {
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_SYSCHAR => {
+            if App::with(|app| app.ui.view == ViewMode::Settings && app.ui.hotkey_recording)
+                .unwrap_or(false)
+            {
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
         }
         WM_IME_STARTCOMPOSITION => {
             App::with(|app| app.ime_composing = true);
@@ -1395,15 +1513,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (x, y) = app::win_util::unpack_lparam_xy(lparam);
             let start_drag = App::with(|app| {
                 let (lx, ly) = app.to_logical(x, y);
-                if app.ui.view == ViewMode::Grid {
-                    if let Some(GridHit::Shortcut(idx)) = app.ui.hit_test_grid(lx, ly) {
-                        app.ui.grid_sel = idx;
-                        app.drag_grid = Some((idx, lx, ly, false));
-                        app.ui.drag_src = None;
-                        app.ui.drag_drop_cell = None;
-                        app.invalidate();
-                        return true;
-                    }
+                if app.ui.view == ViewMode::Grid
+                    && let Some(GridHit::Shortcut(idx)) = app.ui.hit_test_grid(lx, ly)
+                {
+                    app.ui.grid_sel = idx;
+                    app.drag_grid = Some((idx, lx, ly, false));
+                    app.ui.drag_src = None;
+                    app.ui.drag_drop_cell = None;
+                    app.invalidate();
+                    return true;
                 }
                 false
             })
@@ -1481,9 +1599,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 *Box::from_raw(lparam as *mut (u64, Vec<SearchResult>, bool, bool));
             let current_seq = SEARCH_SEQ.load(Ordering::Relaxed);
             App::with(|app| {
-                if let Some(toast) =
-                    apply_search_done(&mut app.ui, seq, current_seq, hits, ev_running, ev_timed_out)
-                {
+                if let Some(toast) = apply_search_done(
+                    &mut app.ui,
+                    seq,
+                    current_seq,
+                    hits,
+                    ev_running,
+                    ev_timed_out,
+                ) {
                     app.ensure_visible_icons();
                     if let Some(msg) = toast {
                         app.show_toast(msg);
@@ -1519,18 +1642,42 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             0
         }
+        WM_SHELL_ACTION_DONE => {
+            if lparam == 0 {
+                return 0;
+            }
+            let (ok, fail_msg) = *Box::from_raw(lparam as *mut (bool, &'static str));
+            App::with(|app| app.busy_dialog = false);
+            match apply_shell_action_done(ok, fail_msg) {
+                LaunchDoneOutcome::HideWindow => hide_window(hwnd),
+                LaunchDoneOutcome::ShowToast(msg) => {
+                    App::with(|app| app.show_toast(msg));
+                }
+            }
+            0
+        }
+        WM_SYS_CMD_DONE => {
+            if lparam == 0 {
+                return 0;
+            }
+            let result = *Box::from_raw(lparam as *mut Result<(), String>);
+            match result {
+                Ok(()) => hide_window(hwnd),
+                Err(msg) => {
+                    App::with(|app| app.show_toast_for(msg, 3000));
+                }
+            }
+            0
+        }
         WM_DROP_DONE => {
             if lparam == 0 {
                 return 0;
             }
             let items = *Box::from_raw(lparam as *mut Vec<(String, String, ShortcutKind)>);
             App::with(|app| {
-                for (name, path, kind) in items {
-                    let _ = app.db.add_shortcut(&name, &path, kind, None);
-                }
-                app.reload_shortcuts();
+                let (_, msg) = apply_drop_done(&app.db, &mut app.ui, items);
                 app.ensure_visible_icons();
-                app.show_toast("已添加到主面板");
+                app.show_toast(msg);
             });
             0
         }
@@ -1566,7 +1713,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (key, large, hicon, icon_gen) =
                 *Box::from_raw(lparam as *mut (String, bool, isize, u64));
             App::with(|app| {
-                if apply_icon_done(
+                if launcher::icon_pool::apply_icon_done(
                     &mut app.pending_icons,
                     &mut app.icons_large,
                     &mut app.icons_small,
@@ -1612,18 +1759,6 @@ mod tests {
     use launcher::model::{AppSettings, ResultSource, Shortcut};
     use launcher::updater::{UpdateInfo, UpdateStatus};
 
-    fn make_icon_job(key: &str, large: bool, icon_gen: u64) -> IconJob {
-        IconJob {
-            hwnd: 0,
-            cache_dir: PathBuf::from(r"C:\cache"),
-            target: format!(r"C:\apps\{key}.exe"),
-            key: key.to_string(),
-            large,
-            is_http: false,
-            icon_gen,
-        }
-    }
-
     fn sample_update_info(ver: &str) -> UpdateInfo {
         UpdateInfo {
             version: ver.to_string(),
@@ -1663,74 +1798,6 @@ mod tests {
         }
     }
 
-    // ── IconJobQueue tests ───────────────────────────────────────────────────────────────────────
-
-    #[test]
-    fn icon_job_queue_enqueues_and_pops_in_fifo_order() {
-        let mut q = IconJobQueue::new(4);
-        assert!(q.is_empty());
-        assert_eq!(q.push(make_icon_job("a", true, 1)), EnqueueOutcome::Enqueued);
-        assert_eq!(q.push(make_icon_job("b", false, 2)), EnqueueOutcome::Enqueued);
-        assert_eq!(q.push(make_icon_job("c", true, 3)), EnqueueOutcome::Enqueued);
-        assert_eq!(q.len(), 3);
-
-        assert_eq!(q.pop().unwrap().key, "a");
-        assert_eq!(q.pop().unwrap().key, "b");
-        assert_eq!(q.pop().unwrap().key, "c");
-        assert!(q.pop().is_none());
-    }
-
-    #[test]
-    fn icon_job_queue_deduplicates_by_key_and_size() {
-        let mut q = IconJobQueue::new(3);
-        assert_eq!(q.push(make_icon_job("app", true, 1)), EnqueueOutcome::Enqueued);
-        // Same key, different `large` flag is distinct.
-        assert_eq!(q.push(make_icon_job("app", false, 2)), EnqueueOutcome::Enqueued);
-        // Same `(key, large)` updates in place without growing or evicting.
-        assert_eq!(
-            q.push(make_icon_job("app", true, 9)),
-            EnqueueOutcome::Deduplicated
-        );
-        assert_eq!(q.len(), 2);
-
-        let first = q.pop().unwrap();
-        assert_eq!((first.key.as_str(), first.large, first.icon_gen), ("app", true, 9));
-        let second = q.pop().unwrap();
-        assert_eq!((second.key.as_str(), second.large, second.icon_gen), ("app", false, 2));
-    }
-
-    #[test]
-    fn icon_job_queue_evicts_oldest_at_capacity_and_clears_pending_entry() {
-        let mut q = IconJobQueue::new(2);
-        let mut pending = HashMap::new();
-
-        let j1 = make_icon_job("first", true, 1);
-        pending.insert((j1.key.clone(), j1.large), j1.icon_gen);
-        assert_eq!(q.push(j1), EnqueueOutcome::Enqueued);
-
-        let j2 = make_icon_job("second", true, 2);
-        pending.insert((j2.key.clone(), j2.large), j2.icon_gen);
-        assert_eq!(q.push(j2), EnqueueOutcome::Enqueued);
-
-        let j3 = make_icon_job("third", true, 3);
-        pending.insert((j3.key.clone(), j3.large), j3.icon_gen);
-        let outcome = q.push(j3);
-        let EnqueueOutcome::EvictedOldest(evicted) = outcome else {
-            panic!("expected EvictedOldest, got {outcome:?}");
-        };
-        assert_eq!(evicted.key, "first");
-        assert_eq!(q.len(), 2);
-
-        clear_evicted_pending_icon(&mut pending, &evicted);
-        assert!(!pending.contains_key(&("first".to_string(), true)));
-        assert_eq!(pending.get(&("second".to_string(), true)), Some(&2));
-        assert_eq!(pending.get(&("third".to_string(), true)), Some(&3));
-
-        assert_eq!(q.pop().unwrap().key, "second");
-        assert_eq!(q.pop().unwrap().key, "third");
-        assert!(q.is_empty());
-    }
-
     // ── WM_APP message handler tests ─────────────────────────────────────────────────────────────
 
     #[test]
@@ -1767,16 +1834,13 @@ mod tests {
         );
 
         // Available and Ready toast even on automatic checks (`manual = false`).
-        let avail = apply_update_status(
-            &mut ui,
-            3,
-            3,
-            UpdateStatus::Available(info.clone()),
-            false,
-        );
+        let avail =
+            apply_update_status(&mut ui, 3, 3, UpdateStatus::Available(info.clone()), false);
         assert_eq!(
             avail,
-            Some(Some("发现新版本 v2026.1224.120000，可在设置中更新".to_string()))
+            Some(Some(
+                "发现新版本 v2026.1224.120000，可在设置中更新".to_string()
+            ))
         );
         let ready = apply_update_status(
             &mut ui,
@@ -1810,17 +1874,37 @@ mod tests {
 
         // Matching seq updates results and reports timeout toast.
         let timed_out = apply_search_done(&mut ui, 2, 2, vec![hit.clone()], true, true);
-        assert_eq!(
-            timed_out,
-            Some(Some("Everything 响应超时，仅显示本地结果"))
-        );
-        assert!(ui.everything_running);
+        assert_eq!(timed_out, Some(Some("Everything 响应超时，仅显示本地结果")));
+        assert!(ui.everything_running());
         assert_eq!(ui.results.len(), 1);
 
-        // Normal completion produces no toast.
-        let normal = apply_search_done(&mut ui, 3, 3, vec![hit], false, false);
+        // Normal completion produces no toast and transitions Running -> StartFailed when offline.
+        let normal = apply_search_done(&mut ui, 3, 3, vec![hit.clone()], false, false);
         assert_eq!(normal, Some(None));
-        assert!(!ui.everything_running);
+        assert!(!ui.everything_running());
+
+        // Offline search does not clobber NotInstalled or StartFailed details.
+        ui.everything_status = launcher::everything_mgr::EverythingStatus::NotInstalled;
+        apply_search_done(&mut ui, 4, 4, vec![hit.clone()], false, false);
+        assert_eq!(
+            ui.everything_status,
+            launcher::everything_mgr::EverythingStatus::NotInstalled
+        );
+
+        let failed = launcher::everything_mgr::EverythingStatus::StartFailed {
+            path: std::path::PathBuf::from(r"C:\Everything.exe"),
+            error: "timeout".into(),
+        };
+        ui.everything_status = failed.clone();
+        apply_search_done(&mut ui, 5, 5, vec![hit.clone()], false, false);
+        assert_eq!(ui.everything_status, failed);
+
+        // Live search confirming Everything is running upgrades NotInstalled/StartFailed to Running.
+        apply_search_done(&mut ui, 6, 6, vec![hit], true, false);
+        assert_eq!(
+            ui.everything_status,
+            launcher::everything_mgr::EverythingStatus::Running
+        );
     }
 
     #[test]
@@ -1862,7 +1946,7 @@ mod tests {
 
         // Stale icon_gen destroys incoming HICON without storing.
         pending.insert(("app".to_string(), true), 5);
-        let updated = apply_icon_done(
+        let updated = launcher::icon_pool::apply_icon_done(
             &mut pending,
             &mut large_cache,
             &mut small_cache,
@@ -1879,7 +1963,7 @@ mod tests {
 
         // Matching icon_gen inserts HICON and removes pending entry.
         large_cache.insert("app".to_string(), 77);
-        let updated = apply_icon_done(
+        let updated = launcher::icon_pool::apply_icon_done(
             &mut pending,
             &mut large_cache,
             &mut small_cache,
@@ -1971,13 +2055,288 @@ mod tests {
 
     #[test]
     fn classify_dropped_path_classifies_dirs_apps_and_files() {
-        assert_eq!(classify_dropped_path(r"C:\Users\Docs", true), ShortcutKind::Folder);
+        assert_eq!(
+            classify_dropped_path(r"C:\Users\Docs", true),
+            ShortcutKind::Folder
+        );
         // Directory wins even if the folder name ends with ".exe".
-        assert_eq!(classify_dropped_path(r"C:\weird.exe", true), ShortcutKind::Folder);
-        assert_eq!(classify_dropped_path(r"C:\App\tool.exe", false), ShortcutKind::App);
-        assert_eq!(classify_dropped_path(r"C:\App\TOOL.EXE", false), ShortcutKind::App);
-        assert_eq!(classify_dropped_path(r"C:\Desktop\App.lnk", false), ShortcutKind::App);
-        assert_eq!(classify_dropped_path(r"C:\Docs\readme.txt", false), ShortcutKind::File);
-        assert_eq!(classify_dropped_path(r"C:\Docs\Makefile", false), ShortcutKind::File);
+        assert_eq!(
+            classify_dropped_path(r"C:\weird.exe", true),
+            ShortcutKind::Folder
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\App\tool.exe", false),
+            ShortcutKind::App
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\App\TOOL.EXE", false),
+            ShortcutKind::App
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\Desktop\App.lnk", false),
+            ShortcutKind::App
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\Docs\readme.txt", false),
+            ShortcutKind::File
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\Docs\Makefile", false),
+            ShortcutKind::File
+        );
+    }
+
+    #[test]
+    fn open_database_with_marks_temporary_only_on_memory_fallback() {
+        let (_, temp_ok) =
+            open_database_with(Database::open_in_memory, || unreachable!("no fallback")).unwrap();
+        assert!(!temp_ok);
+
+        let (_, temp_fallback) = open_database_with(
+            || Err(DbError::Io(std::io::Error::other("disk locked"))),
+            Database::open_in_memory,
+        )
+        .unwrap();
+        assert!(temp_fallback);
+
+        assert!(
+            open_database_with(
+                || Err(DbError::Io(std::io::Error::other("disk locked"))),
+                || Err(DbError::Sqlite(rusqlite::Error::InvalidQuery)),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn apply_grid_drop_plan_reports_chinese_toast_on_success_and_db_failure() {
+        let mut db = Database::open_in_memory().unwrap();
+        let mut ui = UiState::new(AppSettings::default());
+        let a = db
+            .add_shortcut("A", r"C:\a.exe", ShortcutKind::App, None)
+            .unwrap();
+        let b = db
+            .add_shortcut("B", r"C:\b.exe", ShortcutKind::App, None)
+            .unwrap();
+        ui.set_shortcuts(db.list_shortcuts().unwrap());
+
+        let move_plan = GridDropPlan {
+            updates: vec![(a.id, 2, 1), (b.id, 1, 0)],
+            swapped: false,
+        };
+        assert_eq!(
+            apply_grid_drop_plan(&mut db, &mut ui, &move_plan, Some(a.id)),
+            "已移动"
+        );
+        assert_eq!(ui.shortcuts[0].grid_col, Some(2));
+        assert_eq!(ui.shortcuts[0].grid_row, Some(1));
+
+        let swap_plan = GridDropPlan {
+            updates: vec![(a.id, 1, 0), (b.id, 2, 1)],
+            swapped: true,
+        };
+        assert_eq!(
+            apply_grid_drop_plan(&mut db, &mut ui, &swap_plan, Some(a.id)),
+            "已交换位置"
+        );
+
+        let mut reloaded = false;
+        let err_toast = apply_grid_drop_plan_with(
+            &mut ui,
+            &swap_plan,
+            Some(a.id),
+            |_| Err(DbError::Sqlite(rusqlite::Error::InvalidQuery)),
+            |_, _| reloaded = true,
+        );
+        assert_eq!(err_toast, "保存数据失败，请稍后重试");
+        assert!(reloaded);
+    }
+
+    #[test]
+    fn drop_batch_summary_and_apply_drop_done_cover_all_combinations() {
+        assert_eq!(
+            DropBatchSummary {
+                added: 0,
+                duplicates: 0,
+                failed: 0
+            }
+            .toast_message(),
+            "未添加任何快捷方式"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 1,
+                duplicates: 0,
+                failed: 0
+            }
+            .toast_message(),
+            "已添加到主面板"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 3,
+                duplicates: 0,
+                failed: 0
+            }
+            .toast_message(),
+            "已添加 3 项到主面板"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 0,
+                duplicates: 1,
+                failed: 0
+            }
+            .toast_message(),
+            "该快捷方式已存在，未重复添加"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 0,
+                duplicates: 2,
+                failed: 0
+            }
+            .toast_message(),
+            "2 项已存在，未重复添加"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 0,
+                duplicates: 0,
+                failed: 1
+            }
+            .toast_message(),
+            "添加失败，未添加到主面板"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 0,
+                duplicates: 0,
+                failed: 2
+            }
+            .toast_message(),
+            "2 项添加失败"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 0,
+                duplicates: 1,
+                failed: 2
+            }
+            .toast_message(),
+            "未新增快捷方式（1 项已存在，2 项失败）"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 2,
+                duplicates: 1,
+                failed: 0
+            }
+            .toast_message(),
+            "已添加 2 项，跳过 1 项重复"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 2,
+                duplicates: 0,
+                failed: 1
+            }
+            .toast_message(),
+            "已添加 2 项，1 项失败"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 2,
+                duplicates: 1,
+                failed: 1
+            }
+            .toast_message(),
+            "已添加 2 项，跳过 1 项重复，1 项失败"
+        );
+
+        let db = Database::open_in_memory().unwrap();
+        let mut ui = UiState::new(AppSettings::default());
+
+        // Single valid drop.
+        let (s1, m1) = apply_drop_done(
+            &db,
+            &mut ui,
+            vec![(
+                "Notepad".into(),
+                r"C:\notepad.exe".into(),
+                ShortcutKind::App,
+            )],
+        );
+        assert_eq!(
+            s1,
+            DropBatchSummary {
+                added: 1,
+                duplicates: 0,
+                failed: 0
+            }
+        );
+        assert_eq!(m1, "已添加到主面板");
+        assert_eq!(ui.shortcuts.len(), 1);
+
+        // Dropping only duplicate + invalid reports zero new items added.
+        let (s2, m2) = apply_drop_done(
+            &db,
+            &mut ui,
+            vec![
+                (
+                    "Notepad".into(),
+                    r"c:\NOTEPAD.EXE".into(),
+                    ShortcutKind::App,
+                ),
+                ("   ".into(), r"C:\bad.exe".into(), ShortcutKind::App),
+            ],
+        );
+        assert_eq!(
+            s2,
+            DropBatchSummary {
+                added: 0,
+                duplicates: 1,
+                failed: 1
+            }
+        );
+        assert_eq!(m2, "未新增快捷方式（1 项已存在，1 项失败）");
+        assert_eq!(ui.shortcuts.len(), 1);
+
+        // Mixed batch: 1 new, 1 duplicate, 1 invalid.
+        let (s3, m3) = apply_drop_done(
+            &db,
+            &mut ui,
+            vec![
+                ("Docs".into(), r"C:\Docs".into(), ShortcutKind::Folder),
+                (
+                    "Notepad".into(),
+                    r"C:\notepad.exe".into(),
+                    ShortcutKind::App,
+                ),
+                ("EmptyTarget".into(), "   ".into(), ShortcutKind::File),
+            ],
+        );
+        assert_eq!(
+            s3,
+            DropBatchSummary {
+                added: 1,
+                duplicates: 1,
+                failed: 1
+            }
+        );
+        assert_eq!(m3, "已添加 1 项，跳过 1 项重复，1 项失败");
+        assert_eq!(ui.shortcuts.len(), 2);
+    }
+
+    #[test]
+    fn apply_shell_action_done_hides_on_ok_and_toasts_on_failure() {
+        assert_eq!(
+            apply_shell_action_done(true, "无法以管理员身份运行"),
+            LaunchDoneOutcome::HideWindow
+        );
+        assert_eq!(
+            apply_shell_action_done(false, "无法以管理员身份运行"),
+            LaunchDoneOutcome::ShowToast("无法以管理员身份运行")
+        );
     }
 }

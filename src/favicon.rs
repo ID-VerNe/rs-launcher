@@ -7,12 +7,8 @@
 use std::ffi::c_void;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 #[cfg(windows)]
 use std::ptr::null_mut;
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 use windows_sys::Win32::Graphics::GdiPlus::{
@@ -27,18 +23,9 @@ const FAVICON_FANYI: &[u8] = include_bytes!("../assets/favicons/fanyi.png");
 const FAVICON_GITHUB: &[u8] = include_bytes!("../assets/favicons/github.png");
 
 #[cfg(windows)]
-use crate::win_shell::format::CREATE_NO_WINDOW;
-
-#[cfg(windows)]
 #[link(name = "shlwapi")]
 unsafe extern "system" {
     fn SHCreateMemStream(p_init: *const u8, cb_init: u32) -> *mut c_void;
-}
-
-#[cfg(windows)]
-#[link(name = "ole32")]
-unsafe extern "system" {
-    // Only Release is needed via IUnknown vtable slot 2.
 }
 
 #[cfg(windows)]
@@ -157,26 +144,11 @@ fn fetch_url_bytes(url: &str) -> Option<Vec<u8>> {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    let mut cmd = Command::new(crate::updater::system_curl_path());
-    cmd.args([
-        "-fsSL",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        "6",
-        "-A",
-        "Mozilla/5.0",
-        "-o",
-        &tmp.to_string_lossy(),
-        "--",
-        url,
-    ]);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let ok = cmd.status().is_ok_and(|s| s.success());
-    let data = if ok { fs::read(&tmp).ok() } else { None };
+    let data = if crate::updater::curl_download_to_file(url, &tmp, 6, "Mozilla/5.0").is_ok() {
+        fs::read(&tmp).ok()
+    } else {
+        None
+    };
     let _ = fs::remove_file(&tmp);
     data.filter(|b| b.len() >= 16)
 }
@@ -200,11 +172,11 @@ pub fn load_or_fetch_favicon(cache_dir: &Path, url: &str) -> Option<isize> {
         format!("https://{host}/favicon.ico"),
     ];
     for candidate in candidates {
-        if let Some(bytes) = fetch_url_bytes(&candidate) {
-            if let Some(hicon) = decode_bytes_to_hicon(&bytes) {
-                let _ = crate::icon_cache::save_hicon(cache_dir, &cache_key, false, hicon);
-                return Some(hicon);
-            }
+        if let Some(bytes) = fetch_url_bytes(&candidate)
+            && let Some(hicon) = decode_bytes_to_hicon(&bytes)
+        {
+            let _ = crate::icon_cache::save_hicon(cache_dir, &cache_key, false, hicon);
+            return Some(hicon);
         }
     }
     None
@@ -237,7 +209,9 @@ mod tests {
         assert!(builtin_favicon_bytes("https://google.com/search?q=a").is_some());
         assert!(builtin_favicon_bytes("https://www.baidu.com/s?wd=a").is_some());
         assert!(builtin_favicon_bytes("https://baidu.com/s?wd=a").is_some());
-        assert!(builtin_favicon_bytes("https://fanyi.baidu.com/mtpe-individual/transText").is_some());
+        assert!(
+            builtin_favicon_bytes("https://fanyi.baidu.com/mtpe-individual/transText").is_some()
+        );
         assert!(builtin_favicon_bytes("https://github.com/search?q=a").is_some());
         assert!(builtin_favicon_bytes("https://gist.github.com/").is_some());
         assert!(builtin_favicon_bytes("https://example.com").is_none());

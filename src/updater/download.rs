@@ -3,18 +3,13 @@
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 
 use sha2::{Digest, Sha256};
 
-use super::feed::{is_allowed_release_url, sanitize_asset_name, system_curl_path};
+use super::feed::{is_allowed_release_url, sanitize_asset_name};
 use super::state::{cleanup_old_downloads, updates_dir};
 use super::types::UpdateInfo;
-#[cfg(windows)]
-use crate::win_shell::format::CREATE_NO_WINDOW;
+use super::{CurlDownloadError, curl_download_to_file};
 use crate::win_shell::format::move_file_replace;
 
 /// Computes lowercase hex SHA-256 digest of a file.
@@ -23,7 +18,9 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = file.read(&mut buf).map_err(|e| format!("读取文件失败: {e}"))?;
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("读取文件失败: {e}"))?;
         if n == 0 {
             break;
         }
@@ -35,8 +32,8 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 /// Downloads `info.installer_url` to `%LOCALAPPDATA%\rs-launcher\updates\`, verifies SHA-256
 /// when present in the manifest, and atomically renames `.part` to the final `.exe`.
 pub fn download_and_verify(info: &UpdateInfo) -> Result<PathBuf, String> {
-    let installer_name =
-        sanitize_asset_name(&info.installer_name).ok_or_else(|| "无效的安装包文件名".to_string())?;
+    let installer_name = sanitize_asset_name(&info.installer_name)
+        .ok_or_else(|| "无效的安装包文件名".to_string())?;
     if !is_allowed_release_url(&info.installer_url) {
         return Err("安装包下载地址不在允许的域名白名单内".to_string());
     }
@@ -53,31 +50,13 @@ pub fn download_and_verify(info: &UpdateInfo) -> Result<PathBuf, String> {
     let part_path = dir.join(format!("{installer_name}.part"));
 
     let _ = fs::remove_file(&part_path);
-    let mut cmd = Command::new(system_curl_path());
-    cmd.args([
-        "-fsSL",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        "180",
-        "-A",
-        "rs-launcher-updater",
-        "-o",
-        &part_path.to_string_lossy(),
-        "--",
-        &info.installer_url,
-    ]);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let ok = cmd
-        .status()
-        .map_err(|e| format!("启动下载失败: {e}"))?
-        .success();
-    if !ok {
-        let _ = fs::remove_file(&part_path);
-        return Err("下载安装包失败".to_string());
+    match curl_download_to_file(&info.installer_url, &part_path, 180, "rs-launcher-updater") {
+        Ok(()) => {}
+        Err(CurlDownloadError::Spawn(e)) => return Err(format!("启动下载失败: {e}")),
+        Err(CurlDownloadError::NonZeroStatus) => {
+            let _ = fs::remove_file(&part_path);
+            return Err("下载安装包失败".to_string());
+        }
     }
 
     let actual = sha256_file(&part_path)?;
@@ -100,7 +79,8 @@ mod tests {
 
     #[test]
     fn sha256_file_matches_known_digest() {
-        let p = std::env::temp_dir().join(format!("rs_launcher_sha_test_{}.bin", std::process::id()));
+        let p =
+            std::env::temp_dir().join(format!("rs_launcher_sha_test_{}.bin", std::process::id()));
         fs::write(&p, b"abc").unwrap();
         let digest = sha256_file(&p).unwrap();
         let _ = fs::remove_file(&p);
@@ -117,8 +97,9 @@ mod tests {
             version: "1.0.0".to_string(),
             html_url: "https://github.com/ID-VerNe/rs-launcher/releases/tag/v1.0.0".to_string(),
             installer_name: r"..\evil.exe".to_string(),
-            installer_url: "https://github.com/ID-VerNe/rs-launcher/releases/download/v1.0.0/setup.exe"
-                .to_string(),
+            installer_url:
+                "https://github.com/ID-VerNe/rs-launcher/releases/download/v1.0.0/setup.exe"
+                    .to_string(),
             installer_sha256: Some(valid_sha.clone()),
             notes: String::new(),
         };

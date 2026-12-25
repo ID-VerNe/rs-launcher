@@ -14,7 +14,8 @@ pub use presentation::*;
 pub use text_edit::TextEdit;
 pub use types::*;
 
-use crate::model::{AppSettings, FileMeta, SearchResult, Shortcut};
+use crate::everything_mgr::EverythingStatus;
+use crate::model::{AppSettings, FileMeta, SearchResult, Shortcut, WebEngine};
 use grid::clamp_scroll_window;
 
 #[derive(Debug, Clone)]
@@ -32,11 +33,15 @@ pub struct UiState {
     pub recent_searches: Vec<String>,
     pub list_sel: usize,
     pub list_scroll: usize,
+    /// Target of a destructive `sys:` command awaiting a second Enter/click confirmation.
+    pub pending_confirm_target: Option<String>,
     pub action_sel: usize,
     pub action_target: Option<SearchResult>,
     pub action_meta: Option<FileMeta>,
     pub installed_apps: Vec<SearchResult>,
     pub installed_apps_loading: bool,
+    pub add_sw_filter: String,
+    pub add_sw_filter_edit: TextEdit,
     pub add_sw_sel: usize,
     pub add_sw_scroll_row: usize,
     pub url_title: String,
@@ -45,12 +50,35 @@ pub struct UiState {
     pub url_value_edit: TextEdit,
     pub url_focus: UrlField,
     pub url_error: Option<String>,
+    pub files_focus: FilesBtn,
     pub settings: AppSettings,
-    pub everything_running: bool,
+    pub everything_status: EverythingStatus,
+    /// `true` while Settings row 0 is actively listening for a custom hotkey combination.
+    pub hotkey_recording: bool,
+    pub settings_focus: usize,
+    pub settings_grid_axis_rows: bool,
+    pub settings_scroll: usize,
+    pub edit_shortcut_id: Option<i64>,
+    pub edit_shortcut_kind: crate::model::ShortcutKind,
+    pub edit_shortcut_icon: Option<String>,
+    pub edit_name: String,
+    pub edit_name_edit: TextEdit,
+    pub edit_target: String,
+    pub edit_target_edit: TextEdit,
+    pub edit_focus: EditField,
+    pub edit_error: Option<String>,
+    pub web_engines: Vec<WebEngine>,
+    pub web_engine_sel: usize,
+    pub web_engine_scroll: usize,
+    pub web_engine_form: Option<WebEngineForm>,
+    pub web_engine_error: Option<String>,
     /// `true` while phase 2 (Everything IPC) for the current query is still in flight, i.e. the
     /// rendered `results` are the fast local phase-1 batch and a merged refresh will follow.
     pub search_pending: bool,
     pub is_admin: bool,
+    /// `true` when startup failed to open the on-disk SQLite database and fell back to an
+    /// in-memory database (changes will not persist after exit).
+    pub storage_temporary: bool,
     pub update_status: crate::updater::UpdateStatus,
     pub hover_pos: Option<(i32, i32)>,
     pub drag_src: Option<usize>,
@@ -79,11 +107,14 @@ impl UiState {
             recent_searches: Vec::new(),
             list_sel: 0,
             list_scroll: 0,
+            pending_confirm_target: None,
             action_sel: 0,
             action_target: None,
             action_meta: None,
             installed_apps: Vec::new(),
             installed_apps_loading: false,
+            add_sw_filter: String::new(),
+            add_sw_filter_edit: TextEdit::new(),
             add_sw_sel: 0,
             add_sw_scroll_row: 0,
             url_title: String::new(),
@@ -92,10 +123,30 @@ impl UiState {
             url_value_edit: TextEdit::new(),
             url_focus: UrlField::Title,
             url_error: None,
+            files_focus: FilesBtn::File,
             settings,
-            everything_running: false,
+            everything_status: EverythingStatus::NotInstalled,
+            hotkey_recording: false,
+            settings_focus: 0,
+            settings_grid_axis_rows: false,
+            settings_scroll: 0,
+            edit_shortcut_id: None,
+            edit_shortcut_kind: crate::model::ShortcutKind::App,
+            edit_shortcut_icon: None,
+            edit_name: String::new(),
+            edit_name_edit: TextEdit::new(),
+            edit_target: String::new(),
+            edit_target_edit: TextEdit::new(),
+            edit_focus: EditField::Name,
+            edit_error: None,
+            web_engines: crate::search::web::default_web_engines(),
+            web_engine_sel: 0,
+            web_engine_scroll: 0,
+            web_engine_form: None,
+            web_engine_error: None,
             search_pending: false,
             is_admin: false,
+            storage_temporary: false,
             update_status: crate::updater::UpdateStatus::Idle,
             hover_pos: None,
             drag_src: None,
@@ -108,6 +159,24 @@ impl UiState {
     /// Total items in the Grid view including the trailing `+ 添加` tile.
     pub fn grid_total_items(&self) -> usize {
         self.shortcuts.len() + 1
+    }
+
+    /// Returns `true` when Everything IPC is confirmed active.
+    pub fn everything_running(&self) -> bool {
+        matches!(self.everything_status, EverythingStatus::Running)
+    }
+
+    /// Synchronizes `everything_status` with a live IPC probe without clobbering detailed
+    /// offline states (`NotInstalled`, `StartFailed`, or `Starting`).
+    pub fn sync_everything_running(&mut self, running: bool) {
+        if running {
+            self.everything_status = EverythingStatus::Running;
+        } else if matches!(self.everything_status, EverythingStatus::Running) {
+            self.everything_status = EverythingStatus::StartFailed {
+                path: std::path::PathBuf::new(),
+                error: String::new(),
+            };
+        }
     }
 
     pub fn grid_cols(&self) -> usize {
@@ -128,9 +197,11 @@ impl UiState {
     pub fn window_size(&self) -> (i32, i32) {
         let (w, h) = (grid_win_w(self.grid_cols()), grid_win_h(self.grid_rows()));
         match self.view {
-            ViewMode::Settings | ViewMode::ActionPanel | ViewMode::AddView(_) => {
-                (w.max(WIN_W), h.max(WIN_H))
-            }
+            ViewMode::Settings
+            | ViewMode::ActionPanel
+            | ViewMode::AddView(_)
+            | ViewMode::EditShortcut
+            | ViewMode::WebEngines => (w.max(WIN_W), h.max(WIN_H)),
             ViewMode::Grid | ViewMode::SearchList => (w, h),
         }
     }
@@ -144,7 +215,75 @@ impl UiState {
     /// Dynamic visible row capacity for `AddView(Software)` based on current window height.
     pub fn add_sw_visible_rows(&self) -> usize {
         let (_, win_h) = self.window_size();
-        ((win_h - 62 - ADD_SW_ORIGIN_Y) / ADD_SW_CELL_H).max(1) as usize
+        let grid_bottom = add_portable_btn_h(win_h).top - 6;
+        ((grid_bottom - ADD_SW_ORIGIN_Y) / ADD_SW_CELL_H).max(1) as usize
+    }
+
+    /// Installed apps matching `add_sw_filter` (case-insensitive substring on `name`).
+    pub fn filtered_installed_apps(&self) -> Vec<&SearchResult> {
+        let needle = self.add_sw_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            self.installed_apps.iter().collect()
+        } else {
+            self.installed_apps
+                .iter()
+                .filter(|app| app.name.to_lowercase().contains(&needle))
+                .collect()
+        }
+    }
+
+    pub fn reset_add_sw_filter_selection(&mut self) {
+        self.add_sw_sel = 0;
+        self.add_sw_scroll_row = 0;
+    }
+
+    /// Dynamic visible row capacity for `Settings` based on current window height.
+    pub fn settings_visible_rows(&self) -> usize {
+        let (_, win_h) = self.window_size();
+        ((win_h - FOOTER_H - SETTINGS_ROW_Y0 + SETTINGS_ROW_GAP)
+            / (SETTINGS_ROW_H + SETTINGS_ROW_GAP))
+            .max(1) as usize
+    }
+
+    /// Dynamic visible row capacity for `ViewMode::WebEngines` list based on current window height.
+    pub fn web_engine_visible_rows(&self) -> usize {
+        let (_, win_h) = self.window_size();
+        let avail = win_h - FOOTER_H - WEB_ENGINE_ACTION_BAR_H - 12 - WEB_ENGINE_LIST_Y0;
+        ((avail + WEB_ENGINE_ROW_GAP) / (WEB_ENGINE_ROW_H + WEB_ENGINE_ROW_GAP)).max(1) as usize
+    }
+
+    pub fn set_web_engines(&mut self, engines: Vec<WebEngine>) {
+        self.web_engines = engines;
+        if self.web_engines.is_empty() {
+            self.web_engine_sel = 0;
+            self.web_engine_scroll = 0;
+        } else {
+            self.web_engine_sel = self.web_engine_sel.min(self.web_engines.len() - 1);
+            self.ensure_web_engine_visible();
+        }
+    }
+
+    pub fn ensure_web_engine_visible(&mut self) {
+        let vis = self.web_engine_visible_rows();
+        clamp_scroll_window(
+            self.web_engine_sel,
+            &mut self.web_engine_scroll,
+            vis,
+            self.web_engines.len(),
+        );
+    }
+
+    pub fn open_web_engines(&mut self) {
+        self.hover_pos = None;
+        self.web_engine_form = None;
+        self.web_engine_error = None;
+        if !self.web_engines.is_empty() {
+            self.web_engine_sel = self.web_engine_sel.min(self.web_engines.len() - 1);
+        } else {
+            self.web_engine_sel = 0;
+        }
+        self.ensure_web_engine_visible();
+        self.view = ViewMode::WebEngines;
     }
 
     pub fn is_target_pinned(&self, target: &str) -> bool {
@@ -162,11 +301,24 @@ impl UiState {
         self.results.clear();
         self.list_sel = 0;
         self.list_scroll = 0;
+        self.pending_confirm_target = None;
         self.search_pending = false;
         self.action_sel = 0;
         self.action_target = None;
         self.action_meta = None;
+        self.add_sw_filter.clear();
+        self.add_sw_filter_edit = TextEdit::new();
+        self.add_sw_sel = 0;
+        self.add_sw_scroll_row = 0;
         self.url_error = None;
+        self.hotkey_recording = false;
+        self.files_focus = FilesBtn::File;
+        self.settings_focus = 0;
+        self.settings_grid_axis_rows = false;
+        self.settings_scroll = 0;
+        self.clear_edit_shortcut();
+        self.web_engine_form = None;
+        self.web_engine_error = None;
         self.hover_pos = None;
         self.drag_src = None;
         self.drag_drop_cell = None;
@@ -194,12 +346,12 @@ impl UiState {
         selected_id: Option<i64>,
     ) {
         self.shortcuts = shortcuts;
-        if let Some(id) = selected_id {
-            if let Some(idx) = self.shortcuts.iter().position(|s| s.id == id) {
-                self.grid_sel = idx;
-                self.ensure_grid_visible();
-                return;
-            }
+        if let Some(id) = selected_id
+            && let Some(idx) = self.shortcuts.iter().position(|s| s.id == id)
+        {
+            self.grid_sel = idx;
+            self.ensure_grid_visible();
+            return;
         }
         let total = self.grid_total_items();
         if self.grid_sel >= total {
@@ -212,6 +364,21 @@ impl UiState {
         self.results = results;
         self.list_sel = 0;
         self.list_scroll = 0;
+        self.pending_confirm_target = None;
+    }
+
+    pub fn clear_pending_confirm(&mut self) {
+        self.pending_confirm_target = None;
+    }
+
+    pub fn is_confirming_target(&self, target: &str) -> bool {
+        self.pending_confirm_target.as_deref() == Some(target)
+    }
+
+    pub fn is_selected_confirming(&self) -> bool {
+        self.results
+            .get(self.list_sel)
+            .is_some_and(|r| self.is_confirming_target(&r.target))
     }
 
     /// Stores recent search history (newest first); blanks are ignored and the list is capped
@@ -246,6 +413,7 @@ impl UiState {
         self.results.clear();
         self.list_sel = 0;
         self.list_scroll = 0;
+        self.pending_confirm_target = None;
         UiCommand::QueryChanged(self.query.clone())
     }
 
@@ -256,6 +424,7 @@ impl UiState {
         self.results.clear();
         self.list_sel = 0;
         self.list_scroll = 0;
+        self.pending_confirm_target = None;
         self.view = ViewMode::Grid;
         UiCommand::QueryChanged(String::new())
     }
@@ -270,16 +439,18 @@ impl UiState {
         if self.results.is_empty() {
             self.list_sel = 0;
             self.list_scroll = 0;
+            self.pending_confirm_target = None;
             return;
         }
-        if let Some(target) = selected_target {
-            if let Some(idx) = self.results.iter().position(|r| r.target == target) {
-                self.list_sel = idx;
-                self.ensure_list_visible();
-                return;
-            }
+        if let Some(target) = selected_target
+            && let Some(idx) = self.results.iter().position(|r| r.target == target)
+        {
+            self.list_sel = idx;
+            self.ensure_list_visible();
+            return;
         }
         self.list_sel = self.list_sel.min(self.results.len() - 1);
+        self.pending_confirm_target = None;
         self.ensure_list_visible();
     }
 
@@ -295,13 +466,18 @@ impl UiState {
 
     pub fn ensure_list_visible(&mut self) {
         let vis = self.list_visible_rows();
-        clamp_scroll_window(self.list_sel, &mut self.list_scroll, vis, self.results.len());
+        clamp_scroll_window(
+            self.list_sel,
+            &mut self.list_scroll,
+            vis,
+            self.results.len(),
+        );
     }
 
     pub fn ensure_add_sw_visible(&mut self) {
         let cols = self.grid_cols();
         let vis_rows = self.add_sw_visible_rows();
-        let total_rows = self.installed_apps.len().div_ceil(cols);
+        let total_rows = self.filtered_installed_apps().len().div_ceil(cols);
         clamp_scroll_window(
             self.add_sw_sel / cols,
             &mut self.add_sw_scroll_row,
@@ -314,18 +490,63 @@ impl UiState {
         self.view = ViewMode::AddView(tab);
         self.hover_pos = None;
         self.url_error = None;
-        if tab == AddTab::Software {
-            self.add_sw_sel = 0;
-            self.add_sw_scroll_row = 0;
-            self.installed_apps_loading = self.installed_apps.is_empty();
-            return UiCommand::ScanInstalledApps;
+        self.pending_confirm_target = None;
+        match tab {
+            AddTab::Software => {
+                self.add_sw_filter.clear();
+                self.add_sw_filter_edit = TextEdit::new();
+                self.add_sw_sel = 0;
+                self.add_sw_scroll_row = 0;
+                self.installed_apps_loading = self.installed_apps.is_empty();
+                UiCommand::ScanInstalledApps
+            }
+            AddTab::Files => {
+                self.files_focus = FilesBtn::File;
+                UiCommand::None
+            }
+            AddTab::Url => UiCommand::None,
         }
-        UiCommand::None
     }
 
     pub fn open_settings(&mut self) {
         self.hover_pos = None;
+        self.hotkey_recording = false;
+        self.settings_focus = 0;
+        self.settings_grid_axis_rows = false;
+        self.settings_scroll = 0;
+        self.pending_confirm_target = None;
         self.view = ViewMode::Settings;
+    }
+
+    pub fn open_edit_shortcut(&mut self, shortcut: &Shortcut) {
+        self.hover_pos = None;
+        self.edit_shortcut_id = Some(shortcut.id);
+        self.edit_shortcut_kind = shortcut.kind;
+        self.edit_shortcut_icon = shortcut.icon_path.clone();
+        self.edit_name = shortcut.name.clone();
+        self.edit_name_edit = TextEdit {
+            cursor: shortcut.name.chars().count(),
+            anchor: None,
+        };
+        self.edit_target = shortcut.target.clone();
+        self.edit_target_edit = TextEdit {
+            cursor: shortcut.target.chars().count(),
+            anchor: None,
+        };
+        self.edit_focus = EditField::Name;
+        self.edit_error = None;
+        self.view = ViewMode::EditShortcut;
+    }
+
+    pub fn clear_edit_shortcut(&mut self) {
+        self.edit_shortcut_id = None;
+        self.edit_shortcut_icon = None;
+        self.edit_name.clear();
+        self.edit_name_edit = TextEdit::new();
+        self.edit_target.clear();
+        self.edit_target_edit = TextEdit::new();
+        self.edit_focus = EditField::Name;
+        self.edit_error = None;
     }
 
     /// True when the updater has news awaiting a user action: an update is available for
@@ -352,6 +573,7 @@ impl UiState {
             self.view
         };
         self.hover_pos = None;
+        self.pending_confirm_target = None;
         let req_target = target.target.clone();
         let req_kind = target.kind;
         self.action_target = Some(target);
@@ -380,11 +602,25 @@ impl UiState {
             }
             ViewMode::AddView(AddTab::Software) => {
                 let cols = self.grid_cols();
-                let total_rows = self.installed_apps.len().div_ceil(cols);
-                let max_scroll =
-                    total_rows.saturating_sub(self.add_sw_visible_rows()) as isize;
+                let total_rows = self.filtered_installed_apps().len().div_ceil(cols);
+                let max_scroll = total_rows.saturating_sub(self.add_sw_visible_rows()) as isize;
                 self.add_sw_scroll_row =
                     (self.add_sw_scroll_row as isize + row_delta).clamp(0, max_scroll) as usize;
+            }
+            ViewMode::Settings => {
+                let max_scroll =
+                    SETTINGS_ROW_COUNT.saturating_sub(self.settings_visible_rows()) as isize;
+                self.settings_scroll =
+                    (self.settings_scroll as isize + row_delta).clamp(0, max_scroll) as usize;
+            }
+            ViewMode::WebEngines if self.web_engine_form.is_none() => {
+                let max_scroll = self
+                    .web_engines
+                    .len()
+                    .saturating_sub(self.web_engine_visible_rows())
+                    as isize;
+                self.web_engine_scroll =
+                    (self.web_engine_scroll as isize + row_delta).clamp(0, max_scroll) as usize;
             }
             _ => {}
         }
@@ -704,46 +940,69 @@ mod tests {
         s.set_shortcuts(vec![mk_shortcut(1, "VS Code", r"C:\Code.exe")]);
 
         let c0 = grid_cell_rect(0, 0);
-        assert_eq!(s.hit_test_grid(c0.left + 10, c0.top + 10), Some(GridHit::Shortcut(0)));
+        assert_eq!(
+            s.hit_test_grid(c0.left + 10, c0.top + 10),
+            Some(GridHit::Shortcut(0))
+        );
         let c1 = grid_cell_rect(s.grid_rows() - 1, s.grid_cols() - 1);
-        assert_eq!(s.hit_test_grid(c1.left + 10, c1.top + 10), Some(GridHit::AddTile));
-        s.handle_click(GEAR_BTN_RECT.left + 5, GEAR_BTN_RECT.top + 5);
+        assert_eq!(
+            s.hit_test_grid(c1.left + 10, c1.top + 10),
+            Some(GridHit::AddTile)
+        );
+        let gear = gear_btn_rect_for_size(WIN_W, WIN_H);
+        s.handle_click(gear.left + 5, gear.top + 5);
         assert_eq!(s.view, ViewMode::Settings);
 
-        let dk = settings_theme_btn_rect(ThemeMode::Dark);
+        let dk = settings_theme_btn_rect_w(ThemeMode::Dark, WIN_W);
         let cmd = s.handle_click(dk.left + 10, dk.top + 10);
         assert_eq!(s.settings.theme, ThemeMode::Dark);
         assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
 
-        let dc = settings_hotkey_btn_rect(HotkeyMode::DoubleCtrl);
+        let dc = settings_hotkey_btn_rect_w(HotkeyMode::DoubleCtrl, WIN_W);
         s.handle_click(dc.left + 10, dc.top + 10);
         assert_eq!(s.settings.hotkey, HotkeyMode::DoubleCtrl);
 
-        let tg = settings_autostart_toggle_rect();
+        let tg = settings_autostart_toggle_rect_w(WIN_W);
         let cmd = s.handle_click(tg.left + 10, tg.top + 10);
         assert!(s.settings.autostart);
         assert!(matches!(
             cmd,
-            UiCommand::UpdateSettings { prev_autostart: false, .. }
+            UiCommand::UpdateSettings {
+                prev_autostart: false,
+                ..
+            }
         ));
 
         s.handle_click(BACK_BTN_RECT.left + 5, BACK_BTN_RECT.top + 5);
         assert_eq!(s.view, ViewMode::Grid);
 
         s.view = ViewMode::SearchList;
-        s.set_results(vec![mk_result("Notes", r"C:\Notes.txt", ResultSource::Everything)]);
-        let (pin, reveal) = list_quick_btn_rects(0);
-        assert_eq!(s.hit_test_list_quick_btn(pin.left + 5, pin.top + 5), Some((0, ListQuickBtn::Pin)));
+        s.set_results(vec![mk_result(
+            "Notes",
+            r"C:\Notes.txt",
+            ResultSource::Everything,
+        )]);
+        let (pin, reveal) = list_quick_btn_rects_w(0, WIN_W);
+        assert_eq!(
+            s.hit_test_list_quick_btn(pin.left + 5, pin.top + 5),
+            Some((0, ListQuickBtn::Pin))
+        );
         assert_eq!(
             s.hit_test_list_quick_btn(reveal.left + 5, reveal.top + 5),
             Some((0, ListQuickBtn::Reveal))
         );
 
         let ar = action_row_rect(4);
-        assert_eq!(s.hit_test_action(ar.left + 10, ar.top + 10), Some(ActionItem::CopyPath));
+        assert_eq!(
+            s.hit_test_action(ar.left + 10, ar.top + 10),
+            Some(ActionItem::CopyPath)
+        );
 
         let tr = add_tab_rect(AddTab::Url);
-        assert_eq!(s.hit_test_add_tab(tr.left + 10, tr.top + 10), Some(AddTab::Url));
+        assert_eq!(
+            s.hit_test_add_tab(tr.left + 10, tr.top + 10),
+            Some(AddTab::Url)
+        );
     }
 
     #[test]
@@ -781,7 +1040,10 @@ mod tests {
         s.url_value = "notadomain".into();
         assert!(s.validate_url_form().is_err());
         s.url_value = "localhost".into();
-        assert_eq!(s.validate_url_form().unwrap(), ("localhost".into(), "https://localhost".into()));
+        assert_eq!(
+            s.validate_url_form().unwrap(),
+            ("localhost".into(), "https://localhost".into())
+        );
 
         s.url_title.clear();
         s.url_value = "https://docs.rs/rusqlite".into();
@@ -792,11 +1054,19 @@ mod tests {
 
     #[test]
     fn list_scrolling_clamps_properly() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            ..Default::default()
+        };
         s.set_results(
             (0..15)
-                .map(|i| mk_result(&format!("F{i}"), &format!(r"C:\f{i}"), ResultSource::Everything))
+                .map(|i| {
+                    mk_result(
+                        &format!("F{i}"),
+                        &format!(r"C:\f{i}"),
+                        ResultSource::Everything,
+                    )
+                })
                 .collect(),
         );
         for _ in 0..8 {
@@ -868,7 +1138,7 @@ mod tests {
     #[test]
     fn clicking_search_bar_on_grid_browses_blank_search_and_esc_returns() {
         let mut s = UiState::default();
-        let bar = search_bar_rect();
+        let bar = search_bar_rect_w(WIN_W);
         let cmd = s.handle_click(bar.left + 30, bar.top + 20);
         assert_eq!(cmd, UiCommand::None);
         assert_eq!(s.view, ViewMode::SearchList);
@@ -889,7 +1159,11 @@ mod tests {
         let mut s = UiState::default();
         s.handle_key(Key::Char('r'));
         s.handle_key(Key::Char('e'));
-        s.set_results(vec![mk_result("readme", r"C:\readme.txt", ResultSource::Everything)]);
+        s.set_results(vec![mk_result(
+            "readme",
+            r"C:\readme.txt",
+            ResultSource::Everything,
+        )]);
         let clear = s.search_clear_btn_rect();
         assert!(clear.right <= s.window_size().0 - OUTER_PAD);
         let cmd = s.handle_click(clear.left + 4, clear.top + 4);
@@ -913,7 +1187,12 @@ mod tests {
         ]);
         assert_eq!(
             s.visible_recent_searches(),
-            &["readme".to_string(), "?gg rust".to_string(), "notepad".to_string(), "a".to_string()]
+            &[
+                "readme".to_string(),
+                "?gg rust".to_string(),
+                "notepad".to_string(),
+                "a".to_string()
+            ]
         );
         assert_eq!(s.visible_recent_count(), 4);
         assert!(s.recent_chips_visible());
@@ -922,7 +1201,11 @@ mod tests {
         s.search_pending = true;
         assert!(!s.recent_chips_visible());
         s.search_pending = false;
-        s.results = vec![mk_result("readme", r"C:\readme.txt", ResultSource::Everything)];
+        s.results = vec![mk_result(
+            "readme",
+            r"C:\readme.txt",
+            ResultSource::Everything,
+        )];
         assert!(!s.recent_chips_visible());
         s.results.clear();
         assert!(s.recent_chips_visible());
@@ -945,7 +1228,8 @@ mod tests {
     #[test]
     fn blank_query_empty_state_offers_help_and_recent_chips() {
         let mut s = UiState::default();
-        s.handle_click(search_bar_rect().left + 20, search_bar_rect().top + 20);
+        let bar = search_bar_rect_w(WIN_W);
+        s.handle_click(bar.left + 20, bar.top + 20);
         assert_eq!(s.view, ViewMode::SearchList);
         let copy = search_empty_copy(&s);
         assert_eq!(copy.title, "输入关键词开始搜索");
@@ -959,5 +1243,31 @@ mod tests {
         s.handle_key(Key::Char('n'));
         assert_eq!(s.query, "n");
         let _ = chip;
+    }
+
+    #[test]
+    fn storage_temporary_persists_across_reset_and_badge_avoids_footer_controls() {
+        let mut s = UiState::default();
+        assert!(!s.storage_temporary);
+        s.storage_temporary = true;
+        s.reset_for_show();
+        assert!(
+            s.storage_temporary,
+            "temporary-storage warning must persist across window reopen"
+        );
+
+        let (w, h) = s.window_size();
+        let gear = gear_btn_rect_for_size(w, h);
+        let chip = update_chip_rect_for_size(w, h);
+
+        let badge_with_chip = temp_storage_badge_rect_for_size(w, h, true, true);
+        assert!(badge_with_chip.right <= chip.left - UPDATE_CHIP_GAP);
+        assert_eq!(badge_with_chip.width(), TEMP_STORAGE_BADGE_W);
+
+        let badge_with_gear = temp_storage_badge_rect_for_size(w, h, true, false);
+        assert!(badge_with_gear.right <= gear.left - UPDATE_CHIP_GAP);
+
+        let badge_no_gear = temp_storage_badge_rect_for_size(w, h, false, false);
+        assert_eq!(badge_no_gear.right, w - OUTER_PAD);
     }
 }

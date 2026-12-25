@@ -75,26 +75,26 @@ impl Palette {
         border: (218, 222, 228),
         input_bg: (230, 233, 238),
         divider: (224, 227, 232),
-        grid_sel: (207, 228, 247),       // #CFE4F7
+        grid_sel: (207, 228, 247), // #CFE4F7
         grid_sel_border: (168, 206, 240),
-        list_sel: (207, 228, 247),       // #CFE4F7
+        list_sel: (207, 228, 247), // #CFE4F7
         hover: (226, 231, 238),
         control_hover: (216, 222, 231),
         row_btn_hover: (238, 244, 251),
-        accent: (29, 100, 224),          // #1D64E0 (WCAG AA >= 4.5:1 w/ white)
+        accent: (29, 100, 224), // #1D64E0 (WCAG AA >= 4.5:1 w/ white)
         accent_hover: (22, 82, 192),
         accent_text: (255, 255, 255),
-        success: (21, 128, 61),          // #15803D (WCAG AA >= 4.5:1 w/ white)
+        success: (21, 128, 61), // #15803D (WCAG AA >= 4.5:1 w/ white)
         danger: (185, 28, 28),
         text: (28, 31, 36),
         dim: (82, 90, 102),
         faint: (96, 104, 116),
-        dashed: (134, 142, 155),         // >= 3:1 on bg for the add-tile outline
+        dashed: (134, 142, 155), // >= 3:1 on bg for the add-tile outline
         panel_bg: (236, 238, 242),
         field_bg: (255, 255, 255),
         field_border: (162, 170, 182),
         btn_border: (168, 175, 187),
-        scrollbar: (132, 140, 153),      // >= 3:1 on bg
+        scrollbar: (132, 140, 153), // >= 3:1 on bg
         icon_muted: (110, 118, 130),
         warning: (161, 80, 7),
     };
@@ -294,11 +294,23 @@ mod tests {
                 );
             }
             // Dashed drag/add outlines also render over `hover` (drag source) and `panel_bg`.
-            assert!(contrast(p.dashed, p.hover) >= 2.5, "is_dark={}: dashed on hover", p.is_dark);
-            assert!(contrast(p.dashed, p.panel_bg) >= 2.8, "is_dark={}: dashed on panel", p.is_dark);
+            assert!(
+                contrast(p.dashed, p.hover) >= 2.5,
+                "is_dark={}: dashed on hover",
+                p.is_dark
+            );
+            assert!(
+                contrast(p.dashed, p.panel_bg) >= 2.8,
+                "is_dark={}: dashed on panel",
+                p.is_dark
+            );
 
             // Hover / outline steps must be perceptibly distinct from their resting surfaces.
-            assert!(contrast(p.hover, p.bg) >= 1.12, "is_dark={}: hover vs bg", p.is_dark);
+            assert!(
+                contrast(p.hover, p.bg) >= 1.12,
+                "is_dark={}: hover vs bg",
+                p.is_dark
+            );
             assert!(
                 contrast(p.control_hover, p.panel_bg) >= 1.15,
                 "is_dark={}: control_hover vs panel_bg",

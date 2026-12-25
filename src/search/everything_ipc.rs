@@ -6,10 +6,9 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
-    GetWindowLongPtrW, GWLP_USERDATA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
-    SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetWindowLongPtrW, TranslateMessage, WM_COPYDATA,
-    WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GWLP_USERDATA,
+    GetWindowLongPtrW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, SetWindowLongPtrW, TranslateMessage, WM_COPYDATA, WNDCLASSW,
 };
 
 use crate::win_shell::{from_wide, to_wide};
@@ -42,16 +41,6 @@ pub enum IpcQueryOutcome {
     Timeout,
 }
 
-impl IpcQueryOutcome {
-    /// Extracts hits if `Ok`, otherwise returns an empty `Vec`.
-    pub fn into_hits(self) -> Vec<(String, bool)> {
-        match self {
-            Self::Ok(hits) => hits,
-            Self::NotRunning | Self::Timeout => Vec::new(),
-        }
-    }
-}
-
 struct CacheEntry {
     key: (String, usize),
     hits: Vec<(String, bool)>,
@@ -73,7 +62,12 @@ impl QueryCache {
         }
     }
 
-    fn get(&mut self, query: &str, max_results: usize, now: Instant) -> Option<Vec<(String, bool)>> {
+    fn get(
+        &mut self,
+        query: &str,
+        max_results: usize,
+        now: Instant,
+    ) -> Option<Vec<(String, bool)>> {
         self.evict_expired(now);
         let key = (query.to_lowercase(), max_results);
         let pos = self.entries.iter().position(|e| e.key == key)?;
@@ -266,24 +260,28 @@ fn pump_reply_messages(reply_hwnd: HWND, capture: *mut ReplyCapture, remaining: 
 /// 0.24 s with exclusions vs ~0.10 s for every query without them.
 ///
 /// Successful (`Ok`) responses are cached in memory for a short TTL; timeouts and errors are not cached.
-pub fn query_everything_status(query: &str, max_results: usize, timeout_ms: u32) -> IpcQueryOutcome {
+pub fn query_everything_status(
+    query: &str,
+    max_results: usize,
+    timeout_ms: u32,
+) -> IpcQueryOutcome {
     let trimmed = query.trim();
     if trimmed.is_empty() || max_results == 0 {
         return IpcQueryOutcome::Ok(Vec::new());
     }
 
     let now = Instant::now();
-    if let Ok(mut cache) = global_cache().lock() {
-        if let Some(hits) = cache.get(trimmed, max_results, now) {
-            return IpcQueryOutcome::Ok(hits);
-        }
+    if let Ok(mut cache) = global_cache().lock()
+        && let Some(hits) = cache.get(trimmed, max_results, now)
+    {
+        return IpcQueryOutcome::Ok(hits);
     }
 
     let outcome = send_ipc_query(trimmed, max_results, timeout_ms);
-    if let IpcQueryOutcome::Ok(hits) = &outcome {
-        if let Ok(mut cache) = global_cache().lock() {
-            cache.insert(trimmed, max_results, hits.clone(), Instant::now());
-        }
+    if let IpcQueryOutcome::Ok(hits) = &outcome
+        && let Ok(mut cache) = global_cache().lock()
+    {
+        cache.insert(trimmed, max_results, hits.clone(), Instant::now());
     }
     outcome
 }
@@ -365,7 +363,10 @@ pub fn send_ipc_query(ipc_query: &str, max_results: usize, timeout_ms: u32) -> I
 /// Returns an empty `Vec` gracefully if Everything is not running, the query is empty,
 /// or the timeout expires.
 pub fn query_everything(query: &str, max_results: usize, timeout_ms: u32) -> Vec<(String, bool)> {
-    query_everything_status(query, max_results, timeout_ms).into_hits()
+    match query_everything_status(query, max_results, timeout_ms) {
+        IpcQueryOutcome::Ok(hits) => hits,
+        IpcQueryOutcome::NotRunning | IpcQueryOutcome::Timeout => Vec::new(),
+    }
 }
 
 /// Convenience wrapper for `query_everything` using `Duration`.
@@ -589,14 +590,23 @@ mod tests {
         cache.insert("Alpha", 20, hit_a.clone(), t0);
         cache.insert("Beta", 20, hit_b.clone(), t0);
         // Case-insensitive hit refreshes "alpha" recency
-        assert_eq!(cache.get("alpha", 20, t0 + Duration::from_secs(1)), Some(hit_a.clone()));
+        assert_eq!(
+            cache.get("alpha", 20, t0 + Duration::from_secs(1)),
+            Some(hit_a.clone())
+        );
         assert_eq!(cache.get("alpha", 10, t0 + Duration::from_secs(1)), None);
 
         // Inserting "Gamma" should evict least-recently-used "Beta"
         cache.insert("Gamma", 20, hit_c.clone(), t0 + Duration::from_secs(2));
         assert_eq!(cache.get("beta", 20, t0 + Duration::from_secs(3)), None);
-        assert_eq!(cache.get("alpha", 20, t0 + Duration::from_secs(3)), Some(hit_a));
-        assert_eq!(cache.get("gamma", 20, t0 + Duration::from_secs(3)), Some(hit_c));
+        assert_eq!(
+            cache.get("alpha", 20, t0 + Duration::from_secs(3)),
+            Some(hit_a)
+        );
+        assert_eq!(
+            cache.get("gamma", 20, t0 + Duration::from_secs(3)),
+            Some(hit_c)
+        );
 
         // Expired after TTL
         assert_eq!(cache.get("alpha", 20, t0 + Duration::from_secs(11)), None);
