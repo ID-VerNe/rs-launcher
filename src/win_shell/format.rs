@@ -142,6 +142,15 @@ pub fn file_type_label(path: &str, is_dir: bool) -> String {
     "文件".to_string()
 }
 
+fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let bytes = s.as_bytes().get(..prefix.len())?;
+    if bytes.eq_ignore_ascii_case(prefix.as_bytes()) {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
 /// Normalizes user-entered URLs (`http://`, `https://`, or bare domain -> `https://...`).
 /// Returns `None` for empty, whitespace-containing, or invalid inputs.
 pub fn normalize_url(input: &str) -> Option<String> {
@@ -150,13 +159,13 @@ pub fn normalize_url(input: &str) -> Option<String> {
         return None;
     }
 
-    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+    let (scheme, rest) = if let Some(r) = strip_ascii_prefix_ignore_case(trimmed, "https://") {
         ("https://", r)
-    } else if let Some(r) = trimmed.strip_prefix("http://") {
+    } else if let Some(r) = strip_ascii_prefix_ignore_case(trimmed, "http://") {
         ("http://", r)
     } else if trimmed.contains("://")
-        || trimmed.starts_with("javascript:")
-        || trimmed.starts_with("data:")
+        || strip_ascii_prefix_ignore_case(trimmed, "javascript:").is_some()
+        || strip_ascii_prefix_ignore_case(trimmed, "data:").is_some()
     {
         return None;
     } else {
@@ -307,6 +316,31 @@ mod tests {
         assert_eq!(normalize_url(".example.com"), None);
         assert_eq!(normalize_url("example.com."), None);
         assert_eq!(normalize_url("exa..mple.com"), None);
+    }
+
+    #[test]
+    fn normalize_url_case_insensitive_schemes() {
+        assert_eq!(
+            normalize_url("HTTPS://example.com"),
+            Some("https://example.com".to_string())
+        );
+        assert_eq!(
+            normalize_url("HTTPS://Example.COM/Path?Q=1"),
+            Some("https://Example.COM/Path?Q=1".to_string())
+        );
+        assert_eq!(
+            normalize_url("Http://example.com"),
+            Some("http://example.com".to_string())
+        );
+        assert_eq!(
+            normalize_url("hTtP://example.com:8080/test"),
+            Some("http://example.com:8080/test".to_string())
+        );
+        assert_eq!(normalize_url("HTTPS://"), None);
+        assert_eq!(normalize_url("JavaScript:alert(1)"), None);
+        assert_eq!(normalize_url("JAVASCRIPT:void(0)"), None);
+        assert_eq!(normalize_url("DATA:text/html,<script>alert(1)</script>"), None);
+        assert_eq!(normalize_url("Data:text/plain;base64,SGVsbG8="), None);
     }
 
     #[test]

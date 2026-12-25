@@ -169,7 +169,11 @@ impl Rect {
 }
 
 pub const fn search_bar_rect() -> Rect {
-    Rect::new(SEARCH_X, SEARCH_Y, SEARCH_X + SEARCH_W, SEARCH_Y + SEARCH_H)
+    search_bar_rect_w(WIN_W)
+}
+
+pub const fn search_bar_rect_w(win_w: i32) -> Rect {
+    Rect::new(OUTER_PAD, SEARCH_Y, win_w - OUTER_PAD, SEARCH_Y + SEARCH_H)
 }
 
 /// In-search-bar clear (×) button, shown while the SearchList has a non-empty query.

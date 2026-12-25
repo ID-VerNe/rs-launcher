@@ -15,8 +15,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, HHOOK, KBDLLHOOKSTRUCT, PostMessageW, SetWindowsHookExW, WH_KEYBOARD_LL,
-    WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, HHOOK, KBDLLHOOKSTRUCT, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 use crate::{App, HOTKEY_ALT_SPACE_ID, WM_TOGGLE_SHOW};
@@ -26,24 +26,119 @@ const DOUBLE_CTRL_MS: u64 = 380;
 static HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
 static DOUBLE_CTRL_ENABLED: AtomicBool = AtomicBool::new(false);
 
+/// Pure state machine for detecting a clean double-tap of `Ctrl` within [`DOUBLE_CTRL_MS`].
+#[derive(Debug, Default, Clone)]
+struct DoubleCtrlDetector {
+    ctrl_down: bool,
+    other_key_while_ctrl: bool,
+    last_tap: Option<Instant>,
+}
+
+impl DoubleCtrlDetector {
+    fn reset(&mut self) {
+        self.ctrl_down = false;
+        self.other_key_while_ctrl = false;
+        self.last_tap = None;
+    }
+
+    /// Processes a low-level keyboard event and returns `true` when a clean double-Ctrl
+    /// tap completes within [`DOUBLE_CTRL_MS`].
+    fn on_key(&mut self, is_ctrl: bool, is_down: bool, is_up: bool, now: Instant) -> bool {
+        if is_ctrl {
+            if is_down {
+                if !self.ctrl_down {
+                    self.ctrl_down = true;
+                    self.other_key_while_ctrl = false;
+                }
+                false
+            } else if is_up {
+                let was_combo = self.other_key_while_ctrl;
+                self.ctrl_down = false;
+                self.other_key_while_ctrl = false;
+                if was_combo {
+                    self.last_tap = None;
+                    false
+                } else if let Some(prev) = self.last_tap {
+                    if now.saturating_duration_since(prev) <= Duration::from_millis(DOUBLE_CTRL_MS)
+                    {
+                        self.last_tap = None;
+                        true
+                    } else {
+                        self.last_tap = Some(now);
+                        false
+                    }
+                } else {
+                    self.last_tap = Some(now);
+                    false
+                }
+            } else {
+                false
+            }
+        } else if is_down {
+            if self.ctrl_down {
+                self.other_key_while_ctrl = true;
+            }
+            // Any non-Ctrl key press breaks a pending first Ctrl tap.
+            self.last_tap = None;
+            false
+        } else {
+            false
+        }
+    }
+}
+
 thread_local! {
-    static LAST_CTRL_TAP: RefCell<(Option<Instant>, bool)> = const { RefCell::new((None, false)) };
+    static DETECTOR: RefCell<DoubleCtrlDetector> = RefCell::new(DoubleCtrlDetector::default());
+}
+
+unsafe fn uninstall_keyboard_hook() {
+    let hook = App::with(|app| {
+        let h = app.hook;
+        app.hook = null_mut();
+        h
+    })
+    .unwrap_or(null_mut());
+    if !hook.is_null() {
+        UnhookWindowsHookEx(hook);
+    }
 }
 
 pub unsafe fn apply_hotkey_setting(hwnd: HWND) {
     let mode = App::with(|app| app.ui.settings.hotkey).unwrap_or(HotkeyMode::AltSpace);
     UnregisterHotKey(hwnd, HOTKEY_ALT_SPACE_ID);
+    DETECTOR.with(|cell| cell.borrow_mut().reset());
     match mode {
         HotkeyMode::AltSpace => {
             DOUBLE_CTRL_ENABLED.store(false, Ordering::Relaxed);
-            RegisterHotKey(
+            uninstall_keyboard_hook();
+            let ok = RegisterHotKey(
                 hwnd,
                 HOTKEY_ALT_SPACE_ID,
                 MOD_ALT | MOD_NOREPEAT,
                 VK_SPACE as u32,
             );
+            if ok == 0 {
+                App::with(|app| {
+                    app.show_toast_for("全局热键 Alt+Space 注册失败，可能已被其他程序占用", 3000);
+                });
+            }
         }
         HotkeyMode::DoubleCtrl => {
+            let already_installed = App::with(|app| !app.hook.is_null()).unwrap_or(false);
+            if !already_installed {
+                let hook = install_keyboard_hook(hwnd);
+                if hook.is_null() {
+                    DOUBLE_CTRL_ENABLED.store(false, Ordering::Relaxed);
+                    App::with(|app| {
+                        app.show_toast_for("双击 Ctrl 键盘钩子安装失败", 3000);
+                    });
+                    return;
+                }
+                App::with(|app| {
+                    app.hook = hook;
+                });
+            }
+            HOOK_HWND.store(hwnd as isize, Ordering::Relaxed);
             DOUBLE_CTRL_ENABLED.store(true, Ordering::Relaxed);
         }
     }
@@ -65,38 +160,86 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
         let vk = kb.vkCode as u16;
         let is_ctrl = vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_CONTROL;
         let msg = wparam as u32;
-        if is_ctrl {
-            if msg == WM_KEYUP || msg == WM_SYSKEYUP {
-                let mut trigger = false;
-                LAST_CTRL_TAP.with(|cell| {
-                    let mut st = cell.borrow_mut();
-                    if st.1 {
-                        // A non-Ctrl key occurred while holding Ctrl: ignore combo
-                        st.0 = None;
-                        st.1 = false;
-                    } else if let Some(prev) = st.0 {
-                        if prev.elapsed() <= Duration::from_millis(DOUBLE_CTRL_MS) {
-                            st.0 = None;
-                            trigger = true;
-                        } else {
-                            st.0 = Some(Instant::now());
-                        }
-                    } else {
-                        st.0 = Some(Instant::now());
-                    }
-                });
-                if trigger {
-                    let hw = HOOK_HWND.load(Ordering::Relaxed) as HWND;
-                    if !hw.is_null() {
-                        PostMessageW(hw, WM_TOGGLE_SHOW, 0, 0);
-                    }
-                }
+        let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+        let trigger =
+            DETECTOR.with(|cell| cell.borrow_mut().on_key(is_ctrl, is_down, is_up, Instant::now()));
+        if trigger {
+            let hw = HOOK_HWND.load(Ordering::Relaxed) as HWND;
+            if !hw.is_null() {
+                PostMessageW(hw, WM_TOGGLE_SHOW, 0, 0);
             }
-        } else if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-            LAST_CTRL_TAP.with(|cell| {
-                cell.borrow_mut().1 = true;
-            });
         }
     }
     CallNextHookEx(null_mut(), code, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_typing_does_not_swallow_first_ctrl_tap() {
+        let mut det = DoubleCtrlDetector::default();
+        let t0 = Instant::now();
+        // Type normal keys before tapping Ctrl.
+        assert!(!det.on_key(false, true, false, t0));
+        assert!(!det.on_key(false, false, true, t0 + Duration::from_millis(10)));
+        assert!(!det.on_key(false, true, false, t0 + Duration::from_millis(20)));
+        assert!(!det.on_key(false, false, true, t0 + Duration::from_millis(30)));
+
+        // First Ctrl tap should be recorded cleanly (not swallowed).
+        assert!(!det.on_key(true, true, false, t0 + Duration::from_millis(100)));
+        assert!(!det.on_key(true, false, true, t0 + Duration::from_millis(130)));
+
+        // Second Ctrl tap within DOUBLE_CTRL_MS triggers immediately (2 taps total).
+        assert!(!det.on_key(true, true, false, t0 + Duration::from_millis(200)));
+        assert!(det.on_key(true, false, true, t0 + Duration::from_millis(240)));
+
+        // A 3rd tap immediately after should start a fresh pair, not double-trigger.
+        assert!(!det.on_key(true, true, false, t0 + Duration::from_millis(280)));
+        assert!(!det.on_key(true, false, true, t0 + Duration::from_millis(310)));
+    }
+
+    #[test]
+    fn ctrl_combo_and_key_repeat_do_not_trigger() {
+        let mut det = DoubleCtrlDetector::default();
+        let t0 = Instant::now();
+        // Hold Ctrl, press C, repeat Ctrl keydown while held, release C, release Ctrl.
+        assert!(!det.on_key(true, true, false, t0));
+        assert!(!det.on_key(false, true, false, t0 + Duration::from_millis(20)));
+        assert!(!det.on_key(true, true, false, t0 + Duration::from_millis(40)));
+        assert!(!det.on_key(false, false, true, t0 + Duration::from_millis(60)));
+        assert!(!det.on_key(true, false, true, t0 + Duration::from_millis(80)));
+
+        // Immediately following single Ctrl tap must NOT trigger with the earlier Ctrl+C.
+        assert!(!det.on_key(true, true, false, t0 + Duration::from_millis(120)));
+        assert!(!det.on_key(true, false, true, t0 + Duration::from_millis(150)));
+
+        // Next clean Ctrl tap completes the double-tap.
+        assert!(!det.on_key(true, true, false, t0 + Duration::from_millis(220)));
+        assert!(det.on_key(true, false, true, t0 + Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn intervening_key_or_timeout_breaks_double_ctrl() {
+        let mut det = DoubleCtrlDetector::default();
+        let t0 = Instant::now();
+        // Tap Ctrl #1, then press 'a', then tap Ctrl #2 within 380ms -> must NOT trigger.
+        assert!(!det.on_key(true, true, false, t0));
+        assert!(!det.on_key(true, false, true, t0 + Duration::from_millis(20)));
+        assert!(!det.on_key(false, true, false, t0 + Duration::from_millis(50)));
+        assert!(!det.on_key(false, false, true, t0 + Duration::from_millis(60)));
+        assert!(!det.on_key(true, true, false, t0 + Duration::from_millis(100)));
+        assert!(!det.on_key(true, false, true, t0 + Duration::from_millis(120)));
+
+        // Wait longer than DOUBLE_CTRL_MS -> next tap does not trigger, becomes new first tap.
+        let t_late = t0 + Duration::from_millis(120 + DOUBLE_CTRL_MS + 50);
+        assert!(!det.on_key(true, true, false, t_late));
+        assert!(!det.on_key(true, false, true, t_late + Duration::from_millis(20)));
+
+        // Tap within DOUBLE_CTRL_MS of t_late triggers.
+        assert!(!det.on_key(true, true, false, t_late + Duration::from_millis(120)));
+        assert!(det.on_key(true, false, true, t_late + Duration::from_millis(150)));
+    }
 }

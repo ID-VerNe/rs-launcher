@@ -2,8 +2,9 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use std::ptr::null_mut;
-use std::sync::{Mutex, OnceLock};
+use std::cell::Cell;
+use std::ops::Index;
+use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{RECT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -34,6 +35,66 @@ pub const F_ICON: usize = 5;
 pub const F_ICON_LARGE: usize = 6;
 pub const F_COUNT: usize = 7;
 
+/// Owned set of DPI-scaled GDI font handles plus their per-instance optical-centring cache.
+///
+/// Storing the optical-shift cache on `Fonts` guarantees it is automatically cleared on
+/// `destroy_fonts` / DPI changes, avoiding stale metrics on `HFONT` handle reuse and unbounded
+/// global growth.
+pub struct Fonts {
+    handles: [isize; F_COUNT],
+    optical_dy: [Cell<Option<i32>>; F_COUNT],
+}
+
+impl Index<usize> for Fonts {
+    type Output = isize;
+
+    #[inline]
+    fn index(&self, idx: usize) -> &Self::Output {
+        &self.handles[idx]
+    }
+}
+
+impl Fonts {
+    unsafe fn optical_dy_for(&self, dc: HDC, font: isize) -> i32 {
+        if let Some(idx) = self.handles.iter().position(|&h| h == font && h != 0) {
+            if let Some(dy) = self.optical_dy[idx].get() {
+                return dy;
+            }
+            let dy = measure_optical_center_dy(dc, font);
+            self.optical_dy[idx].set(Some(dy));
+            return dy;
+        }
+        measure_optical_center_dy(dc, font)
+    }
+}
+
+thread_local! {
+    static ACTIVE_FONTS: Cell<*const Fonts> = const { Cell::new(null()) };
+}
+
+/// Scoped guard that binds `ctx.fonts` for the duration of a `WM_PAINT` `draw_scene` call so
+/// `draw_text` resolves optical metrics from the active `Fonts` instance.
+pub(crate) struct ActiveFontsGuard {
+    prev: *const Fonts,
+}
+
+impl ActiveFontsGuard {
+    pub(crate) fn enter(fonts: &Fonts) -> Self {
+        let prev = ACTIVE_FONTS.with(|slot| {
+            let old = slot.get();
+            slot.set(fonts as *const Fonts);
+            old
+        });
+        Self { prev }
+    }
+}
+
+impl Drop for ActiveFontsGuard {
+    fn drop(&mut self) {
+        ACTIVE_FONTS.with(|slot| slot.set(self.prev));
+    }
+}
+
 /// Creates the ClearType UI fonts scaled to the monitor DPI factor.
 ///
 /// Sizes are logical pixels (em height at 100% DPI, scaled by `scale`), not typographic
@@ -42,7 +103,7 @@ pub const F_COUNT: usize = 7;
 ///
 /// # Safety
 /// Caller must eventually release the returned GDI font handles via `destroy_fonts`.
-pub unsafe fn create_fonts(scale: f32) -> [isize; F_COUNT] {
+pub unsafe fn create_fonts(scale: f32) -> Fonts {
     let mk = |size_px: i32, weight: i32, face: &str| -> isize {
         let h = -((size_px as f32 * scale).round() as i32);
         let wface = crate::win_shell::to_wide(face);
@@ -64,27 +125,32 @@ pub unsafe fn create_fonts(scale: f32) -> [isize; F_COUNT] {
         ) as isize
     };
     let ui = "Microsoft YaHei UI";
-    [
-        mk(16, FW_SEMIBOLD as i32, ui), // F_TITLE
-        mk(15, FW_NORMAL as i32, ui),   // F_INPUT
-        mk(13, FW_MEDIUM as i32, ui),   // F_NAME
-        mk(12, FW_NORMAL as i32, ui),   // F_SUB
-        mk(11, FW_NORMAL as i32, ui),   // F_SMALL
-        mk(15, FW_NORMAL as i32, "Segoe MDL2 Assets"), // F_ICON
-        mk(24, FW_NORMAL as i32, "Segoe MDL2 Assets"), // F_ICON_LARGE
-    ]
+    Fonts {
+        handles: [
+            mk(16, FW_SEMIBOLD as i32, ui), // F_TITLE
+            mk(15, FW_NORMAL as i32, ui),   // F_INPUT
+            mk(13, FW_MEDIUM as i32, ui),   // F_NAME
+            mk(12, FW_NORMAL as i32, ui),   // F_SUB
+            mk(11, FW_NORMAL as i32, ui),   // F_SMALL
+            mk(15, FW_NORMAL as i32, "Segoe MDL2 Assets"), // F_ICON
+            mk(24, FW_NORMAL as i32, "Segoe MDL2 Assets"), // F_ICON_LARGE
+        ],
+        optical_dy: [const { Cell::new(None) }; F_COUNT],
+    }
 }
 
-/// Destroys all non-zero GDI font handles in `fonts` and zeroes the array.
+/// Destroys all non-zero GDI font handles in `fonts`, zeroes the handles, and clears the cached
+/// optical-centring metrics.
 ///
 /// # Safety
 /// Every non-zero handle in `fonts` must be a valid GDI font handle owned by the caller.
-pub unsafe fn destroy_fonts(fonts: &mut [isize; F_COUNT]) {
-    for f in fonts.iter_mut() {
+pub unsafe fn destroy_fonts(fonts: &mut Fonts) {
+    for (f, dy) in fonts.handles.iter_mut().zip(fonts.optical_dy.iter_mut()) {
         if *f != 0 {
             DeleteObject(*f as _);
             *f = 0;
         }
+        dy.set(None);
     }
 }
 
@@ -106,8 +172,10 @@ pub(crate) fn resolve_icon_src<'a>(
 
 pub(crate) unsafe fn fill_rect_gdi(dc: HDC, l: i32, t: i32, r: i32, b: i32, c: Rgb) {
     let br = CreateSolidBrush(Palette::to_colorref(c));
-    FillRect(dc, &RECT { left: l, top: t, right: r, bottom: b }, br);
-    DeleteObject(br);
+    if !br.is_null() {
+        FillRect(dc, &RECT { left: l, top: t, right: r, bottom: b }, br);
+        DeleteObject(br);
+    }
 }
 
 unsafe fn make_round_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> *mut GpPath {
@@ -115,7 +183,9 @@ unsafe fn make_round_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> *mut GpPath
     let r = r.clamp(0.5, max_r);
     let d = r * 2.0;
     let mut path: *mut GpPath = null_mut();
-    GdipCreatePath(FillModeAlternate, &mut path);
+    if GdipCreatePath(FillModeAlternate, &mut path) != 0 || path.is_null() {
+        return null_mut();
+    }
     GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
     GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
     GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
@@ -138,10 +208,14 @@ pub(crate) unsafe fn fill_round(
         ctx.pf(r.height()),
         ctx.pf(radius),
     );
+    if path.is_null() {
+        return;
+    }
     let mut brush: *mut GpSolidFill = null_mut();
-    GdipCreateSolidFill(Palette::to_argb(c, 255), &mut brush);
-    GdipFillPath(g, brush as *mut GpBrush, path);
-    GdipDeleteBrush(brush as *mut GpBrush);
+    if GdipCreateSolidFill(Palette::to_argb(c, 255), &mut brush) == 0 && !brush.is_null() {
+        GdipFillPath(g, brush as *mut GpBrush, path);
+        GdipDeleteBrush(brush as *mut GpBrush);
+    }
     GdipDeletePath(path);
 }
 
@@ -161,26 +235,33 @@ pub(crate) unsafe fn stroke_round(
         ctx.pf(r.height()) - 1.0,
         ctx.pf(radius),
     );
+    if path.is_null() {
+        return;
+    }
     let mut pen: *mut GpPen = null_mut();
-    GdipCreatePen1(
+    if GdipCreatePen1(
         Palette::to_argb(c, 255),
         width * ctx.scale,
         UnitPixel,
         &mut pen,
-    );
-    if dashed {
-        GdipSetPenDashStyle(pen, DashStyleDash);
+    ) == 0
+        && !pen.is_null()
+    {
+        if dashed {
+            GdipSetPenDashStyle(pen, DashStyleDash);
+        }
+        GdipDrawPath(g, pen, path);
+        GdipDeletePen(pen);
     }
-    GdipDrawPath(g, pen, path);
-    GdipDeletePen(pen);
     GdipDeletePath(path);
 }
 
 pub(crate) unsafe fn fill_circle(g: *mut GpGraphics, x: f32, y: f32, d: f32, c: Rgb) {
     let mut brush: *mut GpSolidFill = null_mut();
-    GdipCreateSolidFill(Palette::to_argb(c, 255), &mut brush);
-    GdipFillEllipse(g, brush as *mut GpBrush, x, y, d, d);
-    GdipDeleteBrush(brush as *mut GpBrush);
+    if GdipCreateSolidFill(Palette::to_argb(c, 255), &mut brush) == 0 && !brush.is_null() {
+        GdipFillEllipse(g, brush as *mut GpBrush, x, y, d, d);
+        GdipDeleteBrush(brush as *mut GpBrush);
+    }
 }
 
 /// Computes the vertical optical nudge (physical px, upward when positive) that moves the ink of
@@ -203,25 +284,19 @@ fn optical_shift_from_metrics(
     (baseline_below_center + ink_center_below_baseline).round() as i32
 }
 
-/// Measures the optical shift for `font` on the current DC, caching the result per font handle.
+/// Measures the optical shift for `font` on the current DC, caching the result inside the active
+/// `Fonts` instance so it is cleared automatically on `destroy_fonts` / DPI changes.
 ///
 /// Only the YaHei UI text face is adjusted: GDI's `DT_VCENTER` centres its line box slightly
 /// below the CJK/mixed ink body, so every label, button caption, chip and subtitle renders
 /// ~0.4–0.8 logical px low (measured on screenshots at 125% DPI). MDL2 icon glyphs are drawn
 /// centred in their own em box and must stay untouched.
 unsafe fn optical_center_dy(dc: HDC, font: isize) -> i32 {
-    static CACHE: OnceLock<Mutex<Vec<(isize, i32)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
-    if let Ok(guard) = cache.lock() {
-        if let Some(&(_, dy)) = guard.iter().find(|(h, _)| *h == font) {
-            return dy;
-        }
+    let active = ACTIVE_FONTS.with(|slot| slot.get());
+    if !active.is_null() {
+        return (*active).optical_dy_for(dc, font);
     }
-    let dy = measure_optical_center_dy(dc, font);
-    if let Ok(mut guard) = cache.lock() {
-        guard.push((font, dy));
-    }
-    dy
+    measure_optical_center_dy(dc, font)
 }
 
 unsafe fn measure_optical_center_dy(dc: HDC, font: isize) -> i32 {
@@ -280,6 +355,71 @@ pub(crate) unsafe fn text_width(dc: HDC, font: isize, text: &str) -> i32 {
     sz.cx
 }
 
+fn host_matches(host: &str, domain: &str) -> bool {
+    host == domain
+        || (host.len() > domain.len()
+            && host.ends_with(domain)
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+}
+
+fn parse_url_parts(target: &str) -> Option<(String, &str, &str)> {
+    let trimmed = target.trim();
+    let rest = if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        &trimmed[8..]
+    } else if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        &trimmed[7..]
+    } else {
+        return None;
+    };
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    if authority.is_empty() {
+        return None;
+    }
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if host_port.starts_with('[') {
+        host_port.split(']').next()?.trim_start_matches('[')
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let tail = &rest[auth_end..];
+    let tail_no_frag = tail.split('#').next().unwrap_or("");
+    let (path, query) = tail_no_frag.split_once('?').unwrap_or((tail_no_frag, ""));
+    Some((host.to_ascii_lowercase(), path, query))
+}
+
+fn has_query_param(query: &str, key: &str, val: &str) -> bool {
+    query.split('&').any(|pair| {
+        pair.split_once('=')
+            .is_some_and(|(k, v)| k.eq_ignore_ascii_case(key) && v.eq_ignore_ascii_case(val))
+    })
+}
+
+fn url_badge_spec(target: &str) -> (Rgb, &'static str, bool) {
+    let Some((host, path, query)) = parse_url_parts(target) else {
+        return ((37, 99, 235), "\u{E774}", true);
+    };
+    if host_matches(&host, "google.com")
+        && path.eq_ignore_ascii_case("/search")
+        && has_query_param(query, "udm", "50")
+    {
+        ((91, 92, 230), "AI", false)
+    } else if host_matches(&host, "google.com") {
+        ((66, 133, 244), "G", false)
+    } else if host_matches(&host, "fanyi.baidu.com") {
+        ((31, 111, 235), "译", false)
+    } else if host_matches(&host, "baidu.com") {
+        ((41, 50, 225), "百", false)
+    } else if host_matches(&host, "github.com") {
+        ((36, 41, 47), "GH", false)
+    } else {
+        ((37, 99, 235), "\u{E774}", true)
+    }
+}
+
 unsafe fn draw_url_badge(
     dc: HDC,
     g: *mut GpGraphics,
@@ -287,20 +427,7 @@ unsafe fn draw_url_badge(
     r: Rect,
     target: &str,
 ) {
-    let lower = target.to_ascii_lowercase();
-    let (bg, label, is_glyph) = if lower.contains("google.com/search") && lower.contains("udm=50") {
-        ((91, 92, 230), "AI", false)
-    } else if lower.contains("google.com") {
-        ((66, 133, 244), "G", false)
-    } else if lower.contains("fanyi.baidu.com") {
-        ((31, 111, 235), "译", false)
-    } else if lower.contains("baidu.com") {
-        ((41, 50, 225), "百", false)
-    } else if lower.contains("github.com") {
-        ((36, 41, 47), "GH", false)
-    } else {
-        ((37, 99, 235), "\u{E774}", true)
-    };
+    let (bg, label, is_glyph) = url_badge_spec(target);
     fill_round(g, ctx, r, RADIUS_BADGE, bg);
     let font = if is_glyph {
         ctx.fonts[F_ICON]
@@ -510,12 +637,7 @@ pub(crate) unsafe fn draw_glyph_button(
 
 pub(crate) unsafe fn draw_search_bar(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     let (win_w, _) = ctx.state.window_size();
-    let bar = Rect::new(
-        ui_state::OUTER_PAD,
-        ui_state::SEARCH_Y,
-        win_w - ui_state::OUTER_PAD,
-        ui_state::SEARCH_Y + ui_state::SEARCH_H,
-    );
+    let bar = ui_state::search_bar_rect_w(win_w);
     fill_round(g, ctx, bar, SEARCH_RADIUS, ctx.pal.input_bg);
 
     let glyph_r = Rect::new(bar.left + 12, bar.top, bar.left + 40, bar.bottom);
@@ -756,7 +878,37 @@ pub(crate) unsafe fn draw_toast(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>,
 
 #[cfg(test)]
 mod tests {
-    use super::optical_shift_from_metrics;
+    use super::{host_matches, optical_shift_from_metrics, url_badge_spec};
+
+    #[test]
+    fn host_matches_enforces_domain_boundaries() {
+        assert!(host_matches("google.com", "google.com"));
+        assert!(host_matches("www.google.com", "google.com"));
+        assert!(host_matches("sub.a.google.com", "google.com"));
+        assert!(!host_matches("notgoogle.com", "google.com"));
+        assert!(!host_matches("evil-google.com", "google.com"));
+        assert!(!host_matches("google.com.evil.org", "google.com"));
+    }
+
+    #[test]
+    fn url_badge_spec_matches_exact_hosts_and_rejects_substrings() {
+        assert_eq!(
+            url_badge_spec("https://www.google.com/search?q=rust&udm=50").1,
+            "AI"
+        );
+        assert_eq!(url_badge_spec("https://google.com/maps").1, "G");
+        assert_eq!(url_badge_spec("https://fanyi.baidu.com/#en/zh/hi").1, "译");
+        assert_eq!(url_badge_spec("https://www.baidu.com/s?wd=test").1, "百");
+        assert_eq!(url_badge_spec("https://github.com/ID-VerNe/rs-launcher").1, "GH");
+
+        // Spoofed hostnames and query-string mentions must fall back to the generic globe glyph.
+        let generic = "\u{E774}";
+        assert_eq!(url_badge_spec("https://evil.com/?q=google.com/search&udm=50").1, generic);
+        assert_eq!(url_badge_spec("https://notgoogle.com/search?udm=50").1, generic);
+        assert_eq!(url_badge_spec("https://mygithub.com/repo").1, generic);
+        assert_eq!(url_badge_spec("https://evil-baidu.com/").1, generic);
+        assert_eq!(url_badge_spec("https://fakefanyi.baidu.com/").1, "百");
+    }
 
     #[test]
     fn optical_shift_matches_measured_yahei_ui_metrics_at_125pct() {

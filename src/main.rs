@@ -4,11 +4,12 @@
 mod app;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::mem::zeroed;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use launcher::db::{self, Database};
@@ -16,7 +17,7 @@ use launcher::icon_cache;
 use launcher::model::{FileMeta, SearchResult, ShortcutKind};
 use launcher::search;
 use launcher::theme;
-use launcher::ui_paint::{self, F_COUNT, PaintCtx};
+use launcher::ui_paint::{self, Fonts, PaintCtx};
 use launcher::ui_state::{self, AddTab, GridHit, Key, UiCommand, UiState, ViewMode};
 use launcher::win_shell;
 
@@ -60,6 +61,81 @@ const TIMER_TOAST: usize = 3;
 pub(crate) const APP_NAME: &str = "rs-launcher";
 pub(crate) static SEARCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
+const ICON_WORKER_THREADS: usize = 3;
+
+struct IconJob {
+    hwnd: isize,
+    cache_dir: PathBuf,
+    target: String,
+    key: String,
+    large: bool,
+    is_http: bool,
+    icon_gen: u64,
+}
+
+fn icon_worker_pool() -> &'static Arc<(Mutex<VecDeque<IconJob>>, Condvar)> {
+    static POOL: OnceLock<Arc<(Mutex<VecDeque<IconJob>>, Condvar)>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let shared = Arc::new((Mutex::new(VecDeque::<IconJob>::new()), Condvar::new()));
+        for _ in 0..ICON_WORKER_THREADS {
+            let bg = Arc::clone(&shared);
+            std::thread::spawn(move || loop {
+                let job = {
+                    let (lock, cv) = &*bg;
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while guard.is_empty() {
+                        guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    }
+                    guard.pop_front()
+                };
+                let Some(job) = job else { continue };
+                let hicon = if job.is_http {
+                    icon_cache::load_hicon(&job.cache_dir, &job.key, false)
+                        .or_else(|| {
+                            launcher::favicon::load_or_fetch_favicon(&job.cache_dir, &job.target)
+                        })
+                        .unwrap_or(0)
+                } else {
+                    icon_cache::load_hicon(&job.cache_dir, &job.target, job.large).unwrap_or_else(
+                        || {
+                            let extracted =
+                                win_shell::extract_icon_hicon(&job.target, job.large).unwrap_or(0);
+                            if extracted != 0 {
+                                icon_cache::save_hicon(
+                                    &job.cache_dir,
+                                    &job.target,
+                                    job.large,
+                                    extracted,
+                                );
+                            }
+                            extracted
+                        },
+                    )
+                };
+                let ok = unsafe {
+                    app::win_util::post_boxed(
+                        job.hwnd as HWND,
+                        WM_ICON_DONE,
+                        (job.key, job.large, hicon, job.icon_gen),
+                    )
+                };
+                if !ok && hicon != 0 {
+                    win_shell::destroy_hicon(hicon);
+                }
+            });
+        }
+        shared
+    })
+}
+
+fn enqueue_icon_job(job: IconJob) {
+    let pool = icon_worker_pool();
+    let (lock, cv) = &**pool;
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    guard.push_back(job);
+    cv.notify_one();
+}
+
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
@@ -69,7 +145,7 @@ pub(crate) struct App {
     pub db: Database,
     pub ui: UiState,
     pub scale: f32,
-    pub fonts: [isize; F_COUNT],
+    pub fonts: Fonts,
     pub icons_large: HashMap<String, isize>,
     pub icons_small: HashMap<String, isize>,
     pub pending_icons: HashMap<(String, bool), u64>,
@@ -176,23 +252,14 @@ impl App {
             self.icon_gen = self.icon_gen.wrapping_add(1);
             let icon_gen = self.icon_gen;
             self.pending_icons.insert((key.clone(), large), icon_gen);
-            let cache_dir = icon_cache::default_cache_dir();
-            let target_owned = target.to_string();
-            let hwnd = self.hwnd as isize;
-            std::thread::spawn(move || {
-                let hicon = icon_cache::load_hicon(&cache_dir, &key, false)
-                    .or_else(|| launcher::favicon::load_or_fetch_favicon(&cache_dir, &target_owned))
-                    .unwrap_or(0);
-                let ok = unsafe {
-                    app::win_util::post_boxed(
-                        hwnd as HWND,
-                        WM_ICON_DONE,
-                        (key, large, hicon, icon_gen),
-                    )
-                };
-                if !ok && hicon != 0 {
-                    win_shell::destroy_hicon(hicon);
-                }
+            enqueue_icon_job(IconJob {
+                hwnd: self.hwnd as isize,
+                cache_dir: icon_cache::default_cache_dir(),
+                target: target.to_string(),
+                key,
+                large,
+                is_http: true,
+                icon_gen,
             });
             return;
         }
@@ -207,27 +274,14 @@ impl App {
         self.icon_gen = self.icon_gen.wrapping_add(1);
         let icon_gen = self.icon_gen;
         self.pending_icons.insert((key.clone(), large), icon_gen);
-        let cache_dir = icon_cache::default_cache_dir();
-        let target_owned = target.to_string();
-        let hwnd = self.hwnd as isize;
-        std::thread::spawn(move || {
-            let hicon = icon_cache::load_hicon(&cache_dir, &target_owned, large).unwrap_or_else(|| {
-                let extracted = win_shell::extract_icon_hicon(&target_owned, large).unwrap_or(0);
-                if extracted != 0 {
-                    icon_cache::save_hicon(&cache_dir, &target_owned, large, extracted);
-                }
-                extracted
-            });
-            unsafe {
-                if !app::win_util::post_boxed(
-                    hwnd as HWND,
-                    WM_ICON_DONE,
-                    (key, large, hicon, icon_gen),
-                ) && hicon != 0
-                {
-                    win_shell::destroy_hicon(hicon);
-                }
-            }
+        enqueue_icon_job(IconJob {
+            hwnd: self.hwnd as isize,
+            cache_dir: icon_cache::default_cache_dir(),
+            target: target.to_string(),
+            key,
+            large,
+            is_http: false,
+            icon_gen,
         });
     }
 
@@ -413,7 +467,6 @@ fn main() {
         app::tray_menu::add_tray_icon(hwnd);
 
         let fonts = ui_paint::create_fonts(scale);
-        let hook = app::hotkey::install_keyboard_hook(hwnd);
 
         APP.with(|cell| {
             *cell.borrow_mut() = Some(App {
@@ -432,13 +485,15 @@ fn main() {
                 shown_at: None,
                 busy_dialog: false,
                 drag_grid: None,
-                hook,
+                hook: null_mut(),
                 gdiplus_token,
             });
         });
 
-        app::hotkey::apply_hotkey_setting(hwnd);
         show_window_at_grid(hwnd);
+        // Apply hotkey after show_window_at_grid so any RegisterHotKey conflict toast is not
+        // cleared by ui.reset_for_show().
+        app::hotkey::apply_hotkey_setting(hwnd);
         app::commands::spawn_everything_bootstrap(hwnd);
         // Pre-scan installed apps once at startup so keystroke searches never block on disk walks.
         app::commands::spawn_apps_scan(hwnd);
@@ -594,36 +649,45 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                 })
                 .flatten();
                 if let Some(t) = text {
-                    win_shell::copy_text_to_clipboard(hwnd as isize, &t);
+                    if !win_shell::copy_text_to_clipboard(hwnd as isize, &t) {
+                        App::with(|app| app.show_toast("复制到剪贴板失败"));
+                    }
                 }
                 return;
             }
             x if x == b'X' as u16 => {
-                let res = App::with(|app| {
-                    let (s, edit, is_search, _) = active_input_edit_mut(&mut app.ui)?;
+                let picked = App::with(|app| {
+                    let (s, edit, _, _) = active_input_edit_mut(&mut app.ui)?;
                     if s.is_empty() {
                         return None;
                     }
-                    let picked = if let Some(sel) = edit.selected_text(s) {
-                        let owned = sel.to_string();
-                        edit.delete_selection(s);
-                        owned
-                    } else {
-                        let owned = s.clone();
-                        s.clear();
-                        *edit = ui_state::TextEdit::new();
-                        owned
-                    };
-                    let cmd = sync_search_after_edit(&mut app.ui, is_search);
-                    app.ui.caret_visible = true;
-                    app.invalidate();
-                    Some((picked, cmd))
+                    let text = edit.selected_text(s).unwrap_or(s.as_str());
+                    (!text.is_empty()).then(|| text.to_string())
                 })
                 .flatten();
-                if let Some((t, cmd)) = res {
-                    win_shell::copy_text_to_clipboard(hwnd as isize, &t);
-                    app::commands::handle_command(hwnd, cmd);
-                    sync_window_size(hwnd);
+                if let Some(t) = picked {
+                    if !win_shell::copy_text_to_clipboard(hwnd as isize, &t) {
+                        App::with(|app| app.show_toast("剪切到剪贴板失败"));
+                        return;
+                    }
+                    let cmd = App::with(|app| {
+                        let (s, edit, is_search, _) = active_input_edit_mut(&mut app.ui)?;
+                        if edit.selected_text(s).is_some() {
+                            edit.delete_selection(s);
+                        } else {
+                            s.clear();
+                            *edit = ui_state::TextEdit::new();
+                        }
+                        let cmd = sync_search_after_edit(&mut app.ui, is_search);
+                        app.ui.caret_visible = true;
+                        app.invalidate();
+                        Some(cmd)
+                    })
+                    .flatten();
+                    if let Some(cmd) = cmd {
+                        app::commands::handle_command(hwnd, cmd);
+                        sync_window_size(hwnd);
+                    }
                 }
                 return;
             }
@@ -963,6 +1027,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_UPDATE_STATUS => {
+            if lparam == 0 {
+                return 0;
+            }
             let (seq, status, manual) =
                 *Box::from_raw(lparam as *mut (u64, launcher::updater::UpdateStatus, bool));
             if seq != app::commands::UPDATE_CHECK_SEQ.load(Ordering::Relaxed) {
@@ -1017,8 +1084,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 TIMER_CARET => {
                     App::with(|app| {
-                        app.ui.caret_visible = !app.ui.caret_visible;
-                        app.invalidate();
+                        let has_focused_input = app.visible
+                            && matches!(
+                                app.ui.view,
+                                ViewMode::Grid
+                                    | ViewMode::SearchList
+                                    | ViewMode::AddView(AddTab::Url)
+                            );
+                        if has_focused_input {
+                            app.ui.caret_visible = !app.ui.caret_visible;
+                            app.invalidate();
+                        }
                     });
                 }
                 TIMER_TOAST => {
@@ -1077,18 +1153,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (x, y) = app::win_util::unpack_lparam_xy(lparam);
             App::with(|app| {
                 let (lx, ly) = app.to_logical(x, y);
-                app.ui.handle_hover(lx, ly);
+                let mut needs_redraw = app.ui.handle_hover(lx, ly);
                 if let Some((src, sx, sy, ref mut active)) = app.drag_grid {
                     let (dx, dy) = (lx - sx, ly - sy);
                     if !*active && (dx * dx + dy * dy) >= 36 {
                         *active = true;
                         app.ui.drag_src = Some(src);
+                        needs_redraw = true;
                     }
                     if *active {
-                        app.ui.drag_drop_cell = app.ui.grid_cell_at(lx, ly);
+                        let next_cell = app.ui.grid_cell_at(lx, ly);
+                        if app.ui.drag_drop_cell != next_cell {
+                            app.ui.drag_drop_cell = next_cell;
+                            needs_redraw = true;
+                        }
                     }
                 }
-                app.invalidate();
+                if needs_redraw {
+                    app.invalidate();
+                }
             });
             0
         }
@@ -1175,6 +1258,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_SEARCH_DONE => {
+            if lparam == 0 {
+                return 0;
+            }
             let (seq, hits, ev_running, ev_timed_out) =
                 *Box::from_raw(lparam as *mut (u64, Vec<SearchResult>, bool, bool));
             if seq == SEARCH_SEQ.load(Ordering::Relaxed) {
@@ -1192,6 +1278,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_LAUNCH_DONE => {
+            if lparam == 0 {
+                return 0;
+            }
             let (ok, shortcut_id, record_search, is_reveal) =
                 *Box::from_raw(lparam as *mut (bool, Option<i64>, bool, bool));
             if ok {
@@ -1216,6 +1305,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_DROP_DONE => {
+            if lparam == 0 {
+                return 0;
+            }
             let items = *Box::from_raw(lparam as *mut Vec<(String, String, ShortcutKind)>);
             App::with(|app| {
                 for (name, path, kind) in items {
@@ -1228,6 +1320,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_APPS_DONE => {
+            if lparam == 0 {
+                return 0;
+            }
             let apps = *Box::from_raw(lparam as *mut Vec<SearchResult>);
             App::with(|app| {
                 app.ui.installed_apps = apps;
@@ -1238,6 +1333,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_META_DONE => {
+            if lparam == 0 {
+                return 0;
+            }
             let (target, meta) = *Box::from_raw(lparam as *mut (String, FileMeta));
             App::with(|app| {
                 if app.ui.action_target.as_ref().is_some_and(|t| t.target == target) {
@@ -1248,6 +1346,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_ICON_DONE => {
+            if lparam == 0 {
+                return 0;
+            }
             let (key, large, hicon, icon_gen) =
                 *Box::from_raw(lparam as *mut (String, bool, isize, u64));
             App::with(|app| {
