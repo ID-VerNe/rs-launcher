@@ -255,6 +255,14 @@ pub enum Key {
     Home,
     End,
     Char(char),
+    /// Quick-launch visible SearchList row at 0-based offset `0..9` (`Alt+1..9`).
+    QuickLaunch(usize),
+    /// Run the selected SearchList file result as administrator (`Ctrl+Shift+Enter`).
+    RunAsAdmin,
+    /// Copy the selected SearchList file result's full path (`Ctrl+Shift+C`).
+    CopyPath,
+    /// Open the ActionPanel for the selected SearchList file result (`Shift+Enter`).
+    OpenActions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

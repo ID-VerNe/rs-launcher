@@ -3,6 +3,7 @@
 //! Keeps user-facing copy (row subtitles, empty-state text, footer hints, quick-button
 //! availability) out of the GDI renderer so every wording rule is unit-testable.
 
+pub use crate::model::is_uwp_target;
 use crate::model::{SearchResult, ShortcutKind};
 
 use super::UiState;
@@ -41,17 +42,18 @@ pub fn result_can_pin(r: &SearchResult) -> bool {
 
 /// The "reveal in Explorer" quick button only makes sense for real filesystem targets.
 pub fn result_can_reveal(r: &SearchResult) -> bool {
-    !is_virtual_target(&r.target) && !is_url_target(r.kind, &r.target)
+    !is_virtual_target(&r.target) && !is_url_target(r.kind, &r.target) && !is_uwp_target(&r.target)
 }
 
 /// The ActionPanel's 8 actions (open with / run as admin / reveal / copy path / cut / properties)
-/// are file-centric and meaningless for calculator, command-mode, settings and URL rows.
+/// are file-centric and meaningless for calculator, command-mode, settings, URL, and UWP rows.
 pub fn result_supports_action_panel(r: &SearchResult) -> bool {
-    !is_virtual_target(&r.target) && !is_url_target(r.kind, &r.target)
+    !is_virtual_target(&r.target) && !is_url_target(r.kind, &r.target) && !is_uwp_target(&r.target)
 }
 
 /// Secondary line drawn under a result's title. Virtual rows describe what Enter does instead
-/// of exposing `calc:` / `cmd:` / `ms-settings:`; filesystem rows keep showing their path.
+/// of exposing `calc:` / `cmd:` / `ms-settings:`; UWP rows show a plain label instead of
+/// `shell:AppsFolder\`; filesystem rows keep showing their path.
 pub fn result_subtitle(r: &SearchResult) -> String {
     if r.target.starts_with("calc:") {
         return "回车复制计算结果".to_string();
@@ -70,6 +72,9 @@ pub fn result_subtitle(r: &SearchResult) -> String {
             .map(|cmd| cmd.subtitle)
             .unwrap_or("系统命令")
             .to_string();
+    }
+    if is_uwp_target(&r.target) {
+        return "Windows 应用".to_string();
     }
     if is_web_query_row(r) {
         return "回车在浏览器中打开".to_string();
@@ -880,5 +885,44 @@ mod tests {
         // always keeps core navigation and launch hints intact.
         s.update_status = crate::updater::UpdateStatus::Available(sample_info());
         assert_eq!(grid_footer_hint(&s), "↑↓←→ 选择   ↵ 打开");
+    }
+
+    #[test]
+    fn uwp_rows_hide_appsfolder_scheme_allow_pin_and_disable_file_actions() {
+        let uwp = row(
+            "计算器",
+            r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+            ShortcutKind::App,
+            ResultSource::InstalledApp,
+        );
+        assert!(is_uwp_target(&uwp.target));
+        assert!(!is_virtual_target(&uwp.target));
+        assert!(result_can_pin(&uwp));
+        assert!(!result_can_reveal(&uwp));
+        assert!(!result_supports_action_panel(&uwp));
+
+        let sub = result_subtitle(&uwp);
+        assert_eq!(sub, "Windows 应用");
+        assert!(!sub.to_ascii_lowercase().contains("shell:appsfolder"));
+
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            query: "计算器".into(),
+            results: vec![uwp],
+            ..Default::default()
+        };
+        assert_eq!(search_list_footer_hint(&s), "↑↓ 选择   ↵ 打开   Esc 返回");
+        assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
+        assert_eq!(s.view, ViewMode::SearchList);
+
+        let (pin, reveal) = list_quick_btn_rects_w(0, s.window_size().0);
+        assert_eq!(
+            s.hit_test_list_quick_btn(pin.left + 2, pin.top + 2),
+            Some((0, crate::ui_state::ListQuickBtn::Pin))
+        );
+        assert_eq!(
+            s.hit_test_list_quick_btn(reveal.left + 2, reveal.top + 2),
+            None
+        );
     }
 }

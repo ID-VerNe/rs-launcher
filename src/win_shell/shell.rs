@@ -4,11 +4,13 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::ptr::null;
 
-use crate::model::{FileMeta, ShortcutKind};
+use crate::model::{FileMeta, ShortcutKind, is_uwp_target};
 
-#[cfg(windows)]
-use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::Foundation::{FILETIME, HWND, MAX_PATH};
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{SIZE, SYSTEMTIME};
+#[cfg(windows)]
+use windows_sys::Win32::Graphics::Gdi::{BITMAP, CreateBitmap, DeleteObject, GetObjectW, HBITMAP};
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -28,7 +30,13 @@ use windows_sys::Win32::UI::Shell::{
     SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetPathFromIDListW, SHOpenFolderAndSelectItems,
     SHOpenWithDialog, ShellExecuteExW, ShellExecuteW,
 };
+#[cfg(windows)]
+use windows_sys::Win32::UI::Shell::{SHCreateItemFromParsingName, SIIGBF, SIIGBF_ICONONLY};
+#[cfg(windows)]
+use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON, SW_SHOWNORMAL};
+#[cfg(windows)]
+use windows_sys::core::{GUID, HRESULT};
 
 #[cfg(windows)]
 use super::format::format_systemtime;
@@ -67,10 +75,21 @@ pub fn shell_execute(
     }
 }
 
-/// Opens a file, folder, or URL with its default handler.
+fn resolve_open_command(target: &str) -> (&str, Option<&str>) {
+    if is_uwp_target(target) {
+        ("explorer.exe", Some(target.trim()))
+    } else {
+        (target, None)
+    }
+}
+
+/// Opens a file, folder, URL, or packaged UWP (`shell:AppsFolder\<AUMID>`) target with its default
+/// handler. UWP targets are routed through `explorer.exe` so packaged apps launch reliably even
+/// when `rs-launcher` runs elevated.
 /// Returns `true` when `ShellExecuteW` reports success (`> 32`).
 pub fn open_target(target: &str) -> bool {
-    shell_execute(0, "open", target, None, None, SW_SHOWNORMAL) > 32
+    let (file, params) = resolve_open_command(target);
+    shell_execute(0, "open", file, params, None, SW_SHOWNORMAL) > 32
 }
 
 /// Opens the Windows "Open with" dialog for the target file using `SHOpenWithDialog`
@@ -293,9 +312,147 @@ impl Drop for ComGuard {
     }
 }
 
+#[cfg(windows)]
+const IID_ISHELLITEMIMAGEFACTORY: GUID = GUID::from_u128(0xbcc18b79_ba16_442f_80c4_8a59c30c463b);
+
+#[cfg(windows)]
+#[repr(C)]
+struct IShellItemImageFactoryVtbl {
+    query_interface: unsafe extern "system" fn(
+        this: *mut c_void,
+        riid: *const GUID,
+        ppv: *mut *mut c_void,
+    ) -> HRESULT,
+    add_ref: unsafe extern "system" fn(this: *mut c_void) -> u32,
+    release: unsafe extern "system" fn(this: *mut c_void) -> u32,
+    get_image: unsafe extern "system" fn(
+        this: *mut c_void,
+        size: SIZE,
+        flags: SIIGBF,
+        phbm: *mut HBITMAP,
+    ) -> HRESULT,
+}
+
+#[cfg(windows)]
+struct ImageFactoryGuard(*mut c_void);
+
+#[cfg(windows)]
+impl Drop for ImageFactoryGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let vtbl = *(self.0 as *const *const IShellItemImageFactoryVtbl);
+                ((*vtbl).release)(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+struct HBitmapGuard(HBITMAP);
+
+#[cfg(windows)]
+impl Drop for HBitmapGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                DeleteObject(self.0 as _);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn extract_uwp_icon_hicon_in_sta(target: &str, large: bool) -> Option<isize> {
+    let target_w = to_wide(target);
+    let mut factory_ptr: *mut c_void = std::ptr::null_mut();
+    let hr = unsafe {
+        SHCreateItemFromParsingName(
+            target_w.as_ptr(),
+            std::ptr::null_mut(),
+            &IID_ISHELLITEMIMAGEFACTORY,
+            &mut factory_ptr,
+        )
+    };
+    if hr < 0 || factory_ptr.is_null() {
+        return None;
+    }
+    let factory = ImageFactoryGuard(factory_ptr);
+
+    let px = if large { 64 } else { 32 };
+    let size = SIZE { cx: px, cy: px };
+    let mut hbm: HBITMAP = std::ptr::null_mut();
+    unsafe {
+        let vtbl = *(factory.0 as *const *const IShellItemImageFactoryVtbl);
+        let hr_icon = ((*vtbl).get_image)(factory.0, size, SIIGBF_ICONONLY, &mut hbm);
+        if hr_icon < 0 || hbm.is_null() {
+            let hr_fit = ((*vtbl).get_image)(factory.0, size, 0, &mut hbm);
+            if hr_fit < 0 || hbm.is_null() {
+                return None;
+            }
+        }
+    }
+    let hbm_guard = HBitmapGuard(hbm);
+
+    unsafe {
+        let mut bm: BITMAP = std::mem::zeroed();
+        if GetObjectW(
+            hbm_guard.0 as _,
+            std::mem::size_of::<BITMAP>() as i32,
+            &mut bm as *mut _ as *mut _,
+        ) == 0
+            || bm.bmWidth <= 0
+            || bm.bmHeight <= 0
+            || bm.bmWidth > 512
+            || bm.bmHeight > 512
+        {
+            return None;
+        }
+
+        let w = bm.bmWidth as usize;
+        let h = bm.bmHeight as usize;
+        let mask_len = w.div_ceil(16) * 2 * h;
+        let mask_bits = vec![0u8; mask_len];
+        let mask_bmp = CreateBitmap(
+            bm.bmWidth,
+            bm.bmHeight,
+            1,
+            1,
+            mask_bits.as_ptr() as *const _,
+        );
+        if mask_bmp.is_null() {
+            return None;
+        }
+        let mask_guard = HBitmapGuard(mask_bmp);
+
+        let info = ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask_guard.0,
+            hbmColor: hbm_guard.0,
+        };
+        let hicon = CreateIconIndirect(&info);
+        if hicon.is_null() {
+            None
+        } else {
+            Some(hicon as isize)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn extract_uwp_icon_hicon_in_sta(_target: &str, _large: bool) -> Option<isize> {
+    None
+}
+
 /// Extracts a shell icon (`HICON` as `isize`) on a thread that already holds a [`ComGuard`] STA
 /// apartment. Caller owns the returned handle and should release it with [`destroy_hicon`].
 pub fn extract_icon_hicon_in_sta(_com: &ComGuard, target: &str, large: bool) -> Option<isize> {
+    if is_uwp_target(target) {
+        return extract_uwp_icon_hicon_in_sta(target.trim(), large);
+    }
+
     let target_w = to_wide(target);
     let size_flag = if large {
         SHGFI_LARGEICON
@@ -569,5 +726,23 @@ mod tests {
             .map(String::from_utf16_lossy)
             .collect();
         assert_eq!(all_parts, vec!["所有文件 (*.*)", "*.*"]);
+    }
+
+    #[test]
+    fn resolve_open_command_routes_uwp_through_explorer() {
+        let uwp = r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+        assert_eq!(resolve_open_command(uwp), ("explorer.exe", Some(uwp)));
+        assert_eq!(
+            resolve_open_command(&format!("  {uwp}  ")),
+            ("explorer.exe", Some(uwp))
+        );
+        assert_eq!(
+            resolve_open_command(r"C:\Windows\notepad.exe"),
+            (r"C:\Windows\notepad.exe", None)
+        );
+        assert_eq!(
+            resolve_open_command("https://github.com"),
+            ("https://github.com", None)
+        );
     }
 }

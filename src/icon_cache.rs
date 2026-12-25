@@ -198,6 +198,21 @@ mod tests {
         assert_eq!(k1, k2);
         assert_ne!(k1, k3);
         assert_eq!(k1.len(), 16);
+
+        let uwp1 = cache_key(
+            r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+            true,
+        );
+        let uwp2 = cache_key(
+            r"  SHELL:APPSFOLDER/microsoft.windowsterminal_8wekyb3d8bbwe!app\  ",
+            true,
+        );
+        let uwp_small = cache_key(
+            r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+            false,
+        );
+        assert_eq!(uwp1, uwp2);
+        assert_ne!(uwp1, uwp_small);
     }
 
     #[test]
