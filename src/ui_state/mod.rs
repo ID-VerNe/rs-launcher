@@ -726,19 +726,20 @@ mod tests {
         assert_eq!(s.hit_test_grid(c0.left + 10, c0.top + 10), Some(GridHit::Shortcut(0)));
         let c1 = grid_cell_rect(s.grid_rows() - 1, s.grid_cols() - 1);
         assert_eq!(s.hit_test_grid(c1.left + 10, c1.top + 10), Some(GridHit::AddTile));
-        s.handle_click(GEAR_BTN_RECT.left + 5, GEAR_BTN_RECT.top + 5);
+        let gear = gear_btn_rect_for_size(WIN_W, WIN_H);
+        s.handle_click(gear.left + 5, gear.top + 5);
         assert_eq!(s.view, ViewMode::Settings);
 
-        let dk = settings_theme_btn_rect(ThemeMode::Dark);
+        let dk = settings_theme_btn_rect_w(ThemeMode::Dark, WIN_W);
         let cmd = s.handle_click(dk.left + 10, dk.top + 10);
         assert_eq!(s.settings.theme, ThemeMode::Dark);
         assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
 
-        let dc = settings_hotkey_btn_rect(HotkeyMode::DoubleCtrl);
+        let dc = settings_hotkey_btn_rect_w(HotkeyMode::DoubleCtrl, WIN_W);
         s.handle_click(dc.left + 10, dc.top + 10);
         assert_eq!(s.settings.hotkey, HotkeyMode::DoubleCtrl);
 
-        let tg = settings_autostart_toggle_rect();
+        let tg = settings_autostart_toggle_rect_w(WIN_W);
         let cmd = s.handle_click(tg.left + 10, tg.top + 10);
         assert!(s.settings.autostart);
         assert!(matches!(
@@ -751,7 +752,7 @@ mod tests {
 
         s.view = ViewMode::SearchList;
         s.set_results(vec![mk_result("Notes", r"C:\Notes.txt", ResultSource::Everything)]);
-        let (pin, reveal) = list_quick_btn_rects(0);
+        let (pin, reveal) = list_quick_btn_rects_w(0, WIN_W);
         assert_eq!(s.hit_test_list_quick_btn(pin.left + 5, pin.top + 5), Some((0, ListQuickBtn::Pin)));
         assert_eq!(
             s.hit_test_list_quick_btn(reveal.left + 5, reveal.top + 5),
@@ -887,7 +888,7 @@ mod tests {
     #[test]
     fn clicking_search_bar_on_grid_browses_blank_search_and_esc_returns() {
         let mut s = UiState::default();
-        let bar = search_bar_rect();
+        let bar = search_bar_rect_w(WIN_W);
         let cmd = s.handle_click(bar.left + 30, bar.top + 20);
         assert_eq!(cmd, UiCommand::None);
         assert_eq!(s.view, ViewMode::SearchList);
@@ -964,7 +965,8 @@ mod tests {
     #[test]
     fn blank_query_empty_state_offers_help_and_recent_chips() {
         let mut s = UiState::default();
-        s.handle_click(search_bar_rect().left + 20, search_bar_rect().top + 20);
+        let bar = search_bar_rect_w(WIN_W);
+        s.handle_click(bar.left + 20, bar.top + 20);
         assert_eq!(s.view, ViewMode::SearchList);
         let copy = search_empty_copy(&s);
         assert_eq!(copy.title, "输入关键词开始搜索");

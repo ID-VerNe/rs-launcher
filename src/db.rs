@@ -347,18 +347,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn reorder_shortcuts(&mut self, ordered_ids: &[i64]) -> DbResult<()> {
-        let tx = self.conn.transaction()?;
-        for (idx, id) in ordered_ids.iter().enumerate() {
-            tx.execute(
-                "UPDATE shortcuts SET sort_order = ?1 WHERE id = ?2",
-                params![idx as i64, id],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
     /// Persists explicit `(id, col, row)` grid coordinates for free-position shortcut layout.
     pub fn set_shortcut_positions(&mut self, positions: &[(i64, i64, i64)]) -> DbResult<()> {
         let tx = self.conn.transaction()?;
@@ -743,27 +731,6 @@ mod tests {
         let loaded = db.get_shortcut(s.id).unwrap().unwrap();
         assert_eq!(loaded.use_count, 2);
         assert!(loaded.last_used.is_some());
-    }
-
-    #[test]
-    fn reorder_shortcuts_persists_new_order() {
-        let mut db = Database::open_in_memory().unwrap();
-        let a = db
-            .add_shortcut("A", "C:\\a.exe", ShortcutKind::App, None)
-            .unwrap();
-        let b = db
-            .add_shortcut("B", "C:\\b.exe", ShortcutKind::App, None)
-            .unwrap();
-        let c = db
-            .add_shortcut("C", "C:\\c.exe", ShortcutKind::App, None)
-            .unwrap();
-
-        db.reorder_shortcuts(&[c.id, a.id, b.id]).unwrap();
-        let list = db.list_shortcuts().unwrap();
-        let names: Vec<_> = list.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["C", "A", "B"]);
-        let orders: Vec<_> = list.iter().map(|s| s.sort_order).collect();
-        assert_eq!(orders, vec![0, 1, 2]);
     }
 
     #[test]
