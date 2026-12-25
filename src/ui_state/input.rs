@@ -1141,9 +1141,50 @@ impl UiState {
                 UiCommand::None
             }
             Key::Enter => self.activate_list_item(self.list_sel),
-            // Tab is the only ActionPanel trigger; → stays a plain caret key (see `on_key_down`).
-            // Virtual rows (calc/cmd/settings/URL) have no meaningful file actions, so Tab is inert.
-            Key::Tab => {
+            Key::QuickLaunch(offset) => {
+                if offset >= 9 {
+                    return UiCommand::None;
+                }
+                let idx = self.list_scroll.saturating_add(offset);
+                if idx >= self.results.len() {
+                    return UiCommand::None;
+                }
+                if idx != self.list_sel {
+                    self.pending_confirm_target = None;
+                    self.list_sel = idx;
+                }
+                self.activate_list_item(idx)
+            }
+            Key::RunAsAdmin => {
+                if let Some(r) = self.results.get(self.list_sel)
+                    && result_supports_action_panel(r)
+                {
+                    self.pending_confirm_target = None;
+                    UiCommand::ExecuteAction {
+                        action: ActionItem::RunAsAdmin,
+                        target: r.target.clone(),
+                        kind: r.kind,
+                    }
+                } else {
+                    UiCommand::None
+                }
+            }
+            Key::CopyPath => {
+                if let Some(r) = self.results.get(self.list_sel)
+                    && result_supports_action_panel(r)
+                {
+                    UiCommand::ExecuteAction {
+                        action: ActionItem::CopyPath,
+                        target: r.target.clone(),
+                        kind: r.kind,
+                    }
+                } else {
+                    UiCommand::None
+                }
+            }
+            // Tab and Shift+Enter open ActionPanel; → stays a plain caret key (see `on_key_down`).
+            // Virtual rows (calc/cmd/settings/URL) have no meaningful file actions, so both are inert.
+            Key::Tab | Key::OpenActions => {
                 if let Some(r) = self.results.get(self.list_sel).cloned() {
                     if result_supports_action_panel(&r) {
                         self.open_action_panel_for(r)
@@ -1781,6 +1822,185 @@ mod tests {
         let cmd = s.handle_click(row.left + 10, row.top + 10);
         assert!(matches!(cmd, UiCommand::Launch { .. }));
         assert_eq!(s.view, ViewMode::SearchList);
+    }
+
+    fn mk_file_result(name: &str, target: &str) -> SearchResult {
+        SearchResult {
+            id: None,
+            name: name.to_string(),
+            target: target.to_string(),
+            kind: ShortcutKind::File,
+            source: ResultSource::Everything,
+            score: 100,
+            use_count: 0,
+        }
+    }
+
+    #[test]
+    fn quick_launch_respects_list_scroll_and_bounds() {
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![
+                mk_file_result("Row0", r"C:\row0.txt"),
+                mk_file_result("Row1", r"C:\row1.txt"),
+                mk_file_result("Row2", r"C:\row2.txt"),
+                mk_file_result("Row3", r"C:\row3.txt"),
+            ],
+            list_scroll: 2,
+            list_sel: 2,
+            ..Default::default()
+        };
+
+        // Offset 1 with list_scroll=2 launches results[3].
+        assert_eq!(
+            s.handle_key(Key::QuickLaunch(1)),
+            UiCommand::Launch {
+                target: r"C:\row3.txt".to_string(),
+                kind: ShortcutKind::File,
+                shortcut_id: None,
+            }
+        );
+        assert_eq!(s.list_sel, 3);
+
+        // Out-of-bounds offset (2 + 2 >= 4) is ignored without changing selection.
+        assert_eq!(s.handle_key(Key::QuickLaunch(2)), UiCommand::None);
+        assert_eq!(s.list_sel, 3);
+
+        // Offset >= 9 is always ignored.
+        assert_eq!(s.handle_key(Key::QuickLaunch(9)), UiCommand::None);
+        assert_eq!(s.list_sel, 3);
+    }
+
+    #[test]
+    fn quick_launch_requires_confirmation_for_destructive_sys_command() {
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![
+                mk_file_result("Notes", r"C:\Notes.txt"),
+                SearchResult {
+                    id: None,
+                    name: "关机".to_string(),
+                    target: "sys:shutdown".to_string(),
+                    kind: ShortcutKind::App,
+                    source: ResultSource::Everything,
+                    score: 100,
+                    use_count: 0,
+                },
+            ],
+            list_sel: 0,
+            ..Default::default()
+        };
+        s.settings.confirm_sys_commands = true;
+
+        // First Alt+2 arms confirmation and selects the destructive row.
+        assert_eq!(s.handle_key(Key::QuickLaunch(1)), UiCommand::None);
+        assert_eq!(s.list_sel, 1);
+        assert!(s.is_confirming_target("sys:shutdown"));
+
+        // Second Alt+2 confirms and emits Launch.
+        assert_eq!(
+            s.handle_key(Key::QuickLaunch(1)),
+            UiCommand::Launch {
+                target: "sys:shutdown".to_string(),
+                kind: ShortcutKind::App,
+                shortcut_id: None,
+            }
+        );
+        assert!(!s.is_confirming_target("sys:shutdown"));
+    }
+
+    #[test]
+    fn run_as_admin_and_copy_path_work_on_file_rows_and_ignore_virtual_and_url_rows() {
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![
+                mk_file_result("App", r"C:\Tools\app.exe"),
+                SearchResult {
+                    id: None,
+                    name: "= 42".to_string(),
+                    target: "calc:42".to_string(),
+                    kind: ShortcutKind::App,
+                    source: ResultSource::Everything,
+                    score: 100,
+                    use_count: 0,
+                },
+                SearchResult {
+                    id: None,
+                    name: "GitHub".to_string(),
+                    target: "https://github.com".to_string(),
+                    kind: ShortcutKind::Url,
+                    source: ResultSource::Shortcut,
+                    score: 90,
+                    use_count: 0,
+                },
+            ],
+            list_sel: 0,
+            ..Default::default()
+        };
+
+        // File row supports both RunAsAdmin and CopyPath.
+        assert_eq!(
+            s.handle_key(Key::RunAsAdmin),
+            UiCommand::ExecuteAction {
+                action: ActionItem::RunAsAdmin,
+                target: r"C:\Tools\app.exe".to_string(),
+                kind: ShortcutKind::File,
+            }
+        );
+        assert_eq!(
+            s.handle_key(Key::CopyPath),
+            UiCommand::ExecuteAction {
+                action: ActionItem::CopyPath,
+                target: r"C:\Tools\app.exe".to_string(),
+                kind: ShortcutKind::File,
+            }
+        );
+
+        // Virtual calc row swallows both shortcuts instead of launching.
+        s.list_sel = 1;
+        assert_eq!(s.handle_key(Key::RunAsAdmin), UiCommand::None);
+        assert_eq!(s.handle_key(Key::CopyPath), UiCommand::None);
+
+        // URL row swallows both shortcuts instead of launching.
+        s.list_sel = 2;
+        assert_eq!(s.handle_key(Key::RunAsAdmin), UiCommand::None);
+        assert_eq!(s.handle_key(Key::CopyPath), UiCommand::None);
+    }
+
+    #[test]
+    fn open_actions_opens_action_panel_for_files_and_ignores_virtual_rows() {
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![
+                mk_file_result("Notes", r"C:\Notes.txt"),
+                SearchResult {
+                    id: None,
+                    name: "Settings".to_string(),
+                    target: "ms-settings:display".to_string(),
+                    kind: ShortcutKind::App,
+                    source: ResultSource::Everything,
+                    score: 90,
+                    use_count: 0,
+                },
+            ],
+            list_sel: 1,
+            ..Default::default()
+        };
+
+        // Virtual row: Shift+Enter (Key::OpenActions) is swallowed and view stays SearchList.
+        assert_eq!(s.handle_key(Key::OpenActions), UiCommand::None);
+        assert_eq!(s.view, ViewMode::SearchList);
+
+        // File row: Shift+Enter opens ActionPanel and requests file metadata.
+        s.list_sel = 0;
+        assert_eq!(
+            s.handle_key(Key::OpenActions),
+            UiCommand::RequestFileMeta {
+                target: r"C:\Notes.txt".to_string(),
+                kind: ShortcutKind::File,
+            }
+        );
+        assert_eq!(s.view, ViewMode::ActionPanel);
     }
 
     #[test]

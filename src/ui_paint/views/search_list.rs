@@ -193,8 +193,11 @@ unsafe fn draw_row(
     let show_pin = ui_state::result_can_pin(r);
     let show_reveal = ui_state::result_can_reveal(r);
     let has_quick = is_sel && (show_pin || show_reveal);
+    let show_hotkey = !is_sel && vr < 9;
     let text_right = if has_quick {
         row.right - 84
+    } else if show_hotkey {
+        row.right - 60
     } else {
         row.right - 16
     };
@@ -264,5 +267,16 @@ unsafe fn draw_row(
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
         }
+    } else if show_hotkey {
+        let label = format!("Alt+{}", vr + 1);
+        let badge_r = Rect::new(row.right - 54, row.top, row.right - 14, row.bottom);
+        draw_text(
+            dc,
+            ctx.fonts[F_SMALL],
+            ctx.pal.faint,
+            ctx.rect(badge_r),
+            &label,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
     }
 }
