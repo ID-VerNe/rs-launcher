@@ -12,6 +12,7 @@ pub use format::{
     from_wide, move_file_replace, normalize_url, to_wide, unix_now, write_atomic,
 };
 pub use shell::{
-    destroy_hicon, extract_icon_hicon, get_file_meta, open_target, open_with, pick_file_dialog,
-    pick_folder_dialog, reveal_in_explorer, run_as_admin, shell_execute, show_properties,
+    ComGuard, destroy_hicon, extract_icon_hicon, extract_icon_hicon_in_sta, get_file_meta,
+    open_target, open_with, pick_file_dialog, pick_folder_dialog, reveal_in_explorer, run_as_admin,
+    shell_execute, show_properties,
 };

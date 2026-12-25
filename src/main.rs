@@ -4,16 +4,18 @@
 mod app;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::mem::zeroed;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use launcher::db::{self, Database};
 use launcher::icon_cache;
+use launcher::icon_pool::{
+    HTTP_ICON_WORKERS, IconKey, IconPoolKind, IconWorkerPool, LOCAL_ICON_WORKERS,
+};
 use launcher::model::{FileMeta, SearchResult, ShortcutKind};
 use launcher::search;
 use launcher::theme;
@@ -61,79 +63,64 @@ const TIMER_TOAST: usize = 3;
 pub(crate) const APP_NAME: &str = "rs-launcher";
 pub(crate) static SEARCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const ICON_WORKER_THREADS: usize = 3;
-
 struct IconJob {
     hwnd: isize,
     cache_dir: PathBuf,
     target: String,
     key: String,
     large: bool,
-    is_http: bool,
     icon_gen: u64,
 }
 
-fn icon_worker_pool() -> &'static Arc<(Mutex<VecDeque<IconJob>>, Condvar)> {
-    static POOL: OnceLock<Arc<(Mutex<VecDeque<IconJob>>, Condvar)>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let shared = Arc::new((Mutex::new(VecDeque::<IconJob>::new()), Condvar::new()));
-        for _ in 0..ICON_WORKER_THREADS {
-            let bg = Arc::clone(&shared);
-            std::thread::spawn(move || loop {
-                let job = {
-                    let (lock, cv) = &*bg;
-                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    while guard.is_empty() {
-                        guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+fn create_icon_worker_pool() -> IconWorkerPool<IconJob> {
+    IconWorkerPool::new(
+        LOCAL_ICON_WORKERS,
+        HTTP_ICON_WORKERS,
+        win_shell::ComGuard::init_sta,
+        |com, job: IconJob, shutdown| {
+            let hicon = icon_cache::load_hicon(&job.cache_dir, &job.target, job.large)
+                .unwrap_or_else(|| {
+                    let extracted =
+                        win_shell::extract_icon_hicon_in_sta(com, &job.target, job.large)
+                            .unwrap_or(0);
+                    if extracted != 0 {
+                        icon_cache::save_hicon(&job.cache_dir, &job.target, job.large, extracted);
                     }
-                    guard.pop_front()
-                };
-                let Some(job) = job else { continue };
-                let hicon = if job.is_http {
-                    icon_cache::load_hicon(&job.cache_dir, &job.key, false)
-                        .or_else(|| {
-                            launcher::favicon::load_or_fetch_favicon(&job.cache_dir, &job.target)
-                        })
-                        .unwrap_or(0)
-                } else {
-                    icon_cache::load_hicon(&job.cache_dir, &job.target, job.large).unwrap_or_else(
-                        || {
-                            let extracted =
-                                win_shell::extract_icon_hicon(&job.target, job.large).unwrap_or(0);
-                            if extracted != 0 {
-                                icon_cache::save_hicon(
-                                    &job.cache_dir,
-                                    &job.target,
-                                    job.large,
-                                    extracted,
-                                );
-                            }
-                            extracted
-                        },
-                    )
-                };
-                let ok = unsafe {
+                    extracted
+                });
+            let delivered = !shutdown.is_shutdown()
+                && unsafe {
                     app::win_util::post_boxed(
                         job.hwnd as HWND,
                         WM_ICON_DONE,
                         (job.key, job.large, hicon, job.icon_gen),
                     )
                 };
-                if !ok && hicon != 0 {
-                    win_shell::destroy_hicon(hicon);
-                }
-            });
-        }
-        shared
-    })
-}
-
-fn enqueue_icon_job(job: IconJob) {
-    let pool = icon_worker_pool();
-    let (lock, cv) = &**pool;
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    guard.push_back(job);
-    cv.notify_one();
+            launcher::icon_pool::destroy_hicon_if_undelivered(
+                hicon,
+                delivered,
+                win_shell::destroy_hicon,
+            );
+        },
+        |job: IconJob, shutdown| {
+            let hicon = icon_cache::load_hicon(&job.cache_dir, &job.key, false)
+                .or_else(|| launcher::favicon::load_or_fetch_favicon(&job.cache_dir, &job.target))
+                .unwrap_or(0);
+            let delivered = !shutdown.is_shutdown()
+                && unsafe {
+                    app::win_util::post_boxed(
+                        job.hwnd as HWND,
+                        WM_ICON_DONE,
+                        (job.key, job.large, hicon, job.icon_gen),
+                    )
+                };
+            launcher::icon_pool::destroy_hicon_if_undelivered(
+                hicon,
+                delivered,
+                win_shell::destroy_hicon,
+            );
+        },
+    )
 }
 
 thread_local! {
@@ -148,8 +135,9 @@ pub(crate) struct App {
     pub fonts: Fonts,
     pub icons_large: HashMap<String, isize>,
     pub icons_small: HashMap<String, isize>,
-    pub pending_icons: HashMap<(String, bool), u64>,
+    pub pending_icons: HashMap<IconKey, u64>,
     pub icon_gen: u64,
+    icon_pool: IconWorkerPool<IconJob>,
     pub ime_composing: bool,
     pub pending_surrogate: Option<u16>,
     pub visible: bool,
@@ -223,22 +211,15 @@ impl App {
     }
 
     pub fn request_icon(&mut self, target: &str, large: bool) {
-        if target.starts_with("ms-settings:")
-            || target.starts_with("calc:")
-            || target.starts_with("cmd:")
-        {
+        let Some(((key, large), is_http)) = launcher::icon_pool::icon_request_key(target, large)
+        else {
+            return;
+        };
+        let cache = if large { &mut self.icons_large } else { &mut self.icons_small };
+        if cache.contains_key(&key) {
             return;
         }
-        let lower = target.to_ascii_lowercase();
-        let is_http = lower.starts_with("http://") || lower.starts_with("https://");
         if is_http {
-            let Some(key) = launcher::favicon::favicon_cache_target(target) else {
-                return;
-            };
-            let cache = if large { &mut self.icons_large } else { &mut self.icons_small };
-            if cache.contains_key(&key) {
-                return;
-            }
             // Fast-path: embedded real PNG favicons for Google / Baidu / Translate / GitHub.
             if let Some(bytes) = launcher::favicon::builtin_favicon_bytes(target) {
                 if let Some(hicon) = launcher::favicon::decode_bytes_to_hicon(bytes) {
@@ -246,43 +227,34 @@ impl App {
                     return;
                 }
             }
-            if self.pending_icons.contains_key(&(key.clone(), large)) {
-                return;
-            }
-            self.icon_gen = self.icon_gen.wrapping_add(1);
-            let icon_gen = self.icon_gen;
-            self.pending_icons.insert((key.clone(), large), icon_gen);
-            enqueue_icon_job(IconJob {
+        }
+        let pending_key = (key.clone(), large);
+        if self.pending_icons.contains_key(&pending_key) {
+            return;
+        }
+        self.icon_gen = self.icon_gen.wrapping_add(1);
+        let icon_gen = self.icon_gen;
+        self.pending_icons.insert(pending_key.clone(), icon_gen);
+        let kind = if is_http {
+            IconPoolKind::Http
+        } else {
+            IconPoolKind::Local
+        };
+        let enqueued = self.icon_pool.enqueue(
+            kind,
+            pending_key.clone(),
+            IconJob {
                 hwnd: self.hwnd as isize,
                 cache_dir: icon_cache::default_cache_dir(),
                 target: target.to_string(),
                 key,
                 large,
-                is_http: true,
                 icon_gen,
-            });
-            return;
+            },
+        );
+        if !enqueued {
+            self.pending_icons.remove(&pending_key);
         }
-        let key = launcher::model::normalize_target_key(target);
-        let cache = if large { &mut self.icons_large } else { &mut self.icons_small };
-        if cache.contains_key(&key) {
-            return;
-        }
-        if self.pending_icons.contains_key(&(key.clone(), large)) {
-            return;
-        }
-        self.icon_gen = self.icon_gen.wrapping_add(1);
-        let icon_gen = self.icon_gen;
-        self.pending_icons.insert((key.clone(), large), icon_gen);
-        enqueue_icon_job(IconJob {
-            hwnd: self.hwnd as isize,
-            cache_dir: icon_cache::default_cache_dir(),
-            target: target.to_string(),
-            key,
-            large,
-            is_http: false,
-            icon_gen,
-        });
     }
 
     pub fn ensure_visible_icons(&mut self) {
@@ -339,12 +311,21 @@ impl App {
                 .collect(),
             _ => Vec::new(),
         };
+        let visible_keys: HashSet<IconKey> = targets
+            .iter()
+            .filter_map(|(target, large)| {
+                launcher::icon_pool::icon_request_key(target, *large).map(|(k, _)| k)
+            })
+            .collect();
+        self.icon_pool
+            .sync_pending_and_prune(&visible_keys, &mut self.pending_icons);
         for (target, large) in targets {
             self.request_icon(&target, large);
         }
     }
 
     fn cleanup_resources(&mut self) {
+        self.icon_pool.shutdown();
         unsafe {
             app::tray_menu::remove_tray_icon(self.hwnd);
             UnregisterHotKey(self.hwnd, HOTKEY_ALT_SPACE_ID);
@@ -479,6 +460,7 @@ fn main() {
                 icons_small: HashMap::new(),
                 pending_icons: HashMap::new(),
                 icon_gen: 0,
+                icon_pool: create_icon_worker_pool(),
                 ime_composing: false,
                 pending_surrogate: None,
                 visible: false,
@@ -1352,20 +1334,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (key, large, hicon, icon_gen) =
                 *Box::from_raw(lparam as *mut (String, bool, isize, u64));
             App::with(|app| {
-                let matches = app.pending_icons.get(&(key.clone(), large)) == Some(&icon_gen);
-                if matches {
-                    app.pending_icons.remove(&(key.clone(), large));
-                    if hicon != 0 {
-                        let cache = if large { &mut app.icons_large } else { &mut app.icons_small };
-                        if let Some(old) = cache.insert(key, hicon) {
-                            if old != 0 {
-                                win_shell::destroy_hicon(old);
-                            }
-                        }
-                        app.invalidate();
-                    }
-                } else if hicon != 0 {
-                    win_shell::destroy_hicon(hicon);
+                if launcher::icon_pool::apply_icon_done(
+                    &mut app.pending_icons,
+                    &mut app.icons_large,
+                    &mut app.icons_small,
+                    key,
+                    large,
+                    hicon,
+                    icon_gen,
+                    win_shell::destroy_hicon,
+                ) {
+                    app.invalidate();
                 }
             });
             0
