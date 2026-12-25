@@ -48,6 +48,8 @@ pub struct UiState {
     pub url_error: Option<String>,
     pub settings: AppSettings,
     pub everything_status: EverythingStatus,
+    /// `true` while Settings row 0 is actively listening for a custom hotkey combination.
+    pub hotkey_recording: bool,
     /// `true` while phase 2 (Everything IPC) for the current query is still in flight, i.e. the
     /// rendered `results` are the fast local phase-1 batch and a merged refresh will follow.
     pub search_pending: bool,
@@ -98,6 +100,7 @@ impl UiState {
             url_error: None,
             settings,
             everything_status: EverythingStatus::NotInstalled,
+            hotkey_recording: false,
             search_pending: false,
             is_admin: false,
             storage_temporary: false,
@@ -190,6 +193,7 @@ impl UiState {
         self.action_target = None;
         self.action_meta = None;
         self.url_error = None;
+        self.hotkey_recording = false;
         self.hover_pos = None;
         self.drag_src = None;
         self.drag_drop_cell = None;
@@ -353,6 +357,7 @@ impl UiState {
 
     pub fn open_settings(&mut self) {
         self.hover_pos = None;
+        self.hotkey_recording = false;
         self.view = ViewMode::Settings;
     }
 

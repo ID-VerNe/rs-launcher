@@ -20,7 +20,7 @@ use launcher::win_shell;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
-use super::hotkey::apply_hotkey_setting;
+use super::hotkey::{apply_hotkey_setting, is_hotkey_suspended, suspend_hotkey};
 use super::win_util::post_boxed;
 use crate::{
     APP_NAME, App, SEARCH_SEQ, TIMER_SEARCH, WM_APPS_DONE, WM_EV_STATUS, WM_LAUNCH_DONE,
@@ -554,6 +554,9 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
         }
         UiCommand::EverythingAction => handle_everything_action(hwnd),
         UiCommand::RestartAsAdmin => {
+            if is_hotkey_suspended() {
+                apply_hotkey_setting(hwnd);
+            }
             if let Ok(exe) = std::env::current_exe() {
                 let res = win_shell::shell_execute(
                     hwnd as isize,
@@ -570,7 +573,12 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                 }
             }
         }
-        UiCommand::UpdateAction => handle_update_action(hwnd),
+        UiCommand::UpdateAction => {
+            if is_hotkey_suspended() {
+                apply_hotkey_setting(hwnd);
+            }
+            handle_update_action(hwnd);
+        }
         UiCommand::OpenPortableFilePicker => pick_and_add_file(hwnd, true),
         UiCommand::OpenFilePicker => pick_and_add_file(hwnd, false),
         UiCommand::OpenFolderPicker => pick_and_add_folder(hwnd),
@@ -600,7 +608,14 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                 }
                 saved_ok = outcome.saved_ok;
             });
-            if saved_ok {
+            if saved_ok || is_hotkey_suspended() {
+                apply_hotkey_setting(hwnd);
+            }
+        }
+        UiCommand::SetHotkeyRecording(recording) => {
+            if recording {
+                suspend_hotkey(hwnd);
+            } else {
                 apply_hotkey_setting(hwnd);
             }
         }
