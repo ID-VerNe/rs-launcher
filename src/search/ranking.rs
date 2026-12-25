@@ -1,59 +1,94 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pinyin::ToPinyin;
 
 use crate::model::{ResultSource, SearchResult, Shortcut, normalize_target_key};
 
-/// System junk directory fragments excluded in both Everything IPC queries and post-filtering.
-pub(crate) const SYSTEM_JUNK_PATTERNS: [&str; 7] = [
-    "\\winsxs\\",
-    "\\windowsapps\\",
-    "\\windows\\recent\\",
-    "\\windows\\prefetch\\",
-    "\\crashdumps\\",
-    "\\wer\\reportarchive\\",
-    "\\$recycle.bin\\",
-];
-
-/// Dev/build/cache/runtime environment directories filtered out in `is_junk_path` post-filtering.
+/// Single-segment system and dev/build/cache junk directory names (matched case-insensitively
+/// between two path separators, equivalent to `\segment\`).
+///
 /// Kept out of IPC `!` query exclusions because appending dozens of full-path exclusions causes
 /// Everything to time out; bundled installs exclude them at index level via `Everything.ini`
 /// (`exclude_folders`).
-const DEV_JUNK_PATTERNS: [&str; 24] = [
-    "\\node_modules\\",
-    "\\.pnpm\\",
-    "\\.pnpm-store\\",
-    "\\.npm\\",
-    "\\.yarn\\",
-    "\\bower_components\\",
-    "\\.venv\\",
-    "\\venv\\",
-    "\\.virtualenv\\",
-    "\\__pycache__\\",
-    "\\site-packages\\",
-    "\\.conda\\",
-    "\\miniconda3\\",
-    "\\anaconda3\\",
-    "\\.cargo\\",
-    "\\.rustup\\",
-    "\\target\\debug\\",
-    "\\target\\release\\",
-    "\\go\\pkg\\",
-    "\\.gradle\\",
-    "\\.m2\\",
-    "\\.nuget\\",
-    "\\.git\\",
-    "\\.cache\\",
+const SINGLE_JUNK_SEGMENTS: [&str; 25] = [
+    "winsxs",
+    "windowsapps",
+    "crashdumps",
+    "$recycle.bin",
+    "node_modules",
+    ".pnpm",
+    ".pnpm-store",
+    ".npm",
+    ".yarn",
+    "bower_components",
+    ".venv",
+    "venv",
+    ".virtualenv",
+    "__pycache__",
+    "site-packages",
+    ".conda",
+    "miniconda3",
+    "anaconda3",
+    ".cargo",
+    ".rustup",
+    ".gradle",
+    ".m2",
+    ".nuget",
+    ".git",
+    ".cache",
 ];
 
-/// Returns `true` if `path` falls inside a noisy system or dev/build/cache directory.
-pub fn is_junk_path(path: &str) -> bool {
-    let lower = path.replace('/', "\\").to_lowercase();
-    SYSTEM_JUNK_PATTERNS
+/// Two-segment junk directory pairs (matched case-insensitively as `\first\second\`).
+const DOUBLE_JUNK_SEGMENTS: [(&str, &str); 6] = [
+    ("windows", "recent"),
+    ("windows", "prefetch"),
+    ("wer", "reportarchive"),
+    ("target", "debug"),
+    ("target", "release"),
+    ("go", "pkg"),
+];
+
+#[inline]
+fn is_single_junk_segment(seg: &str) -> bool {
+    SINGLE_JUNK_SEGMENTS
         .iter()
-        .chain(DEV_JUNK_PATTERNS.iter())
-        .any(|pattern| lower.contains(pattern))
+        .any(|p| seg.eq_ignore_ascii_case(p))
+}
+
+#[inline]
+fn is_double_junk_segment(first: &str, second: &str) -> bool {
+    DOUBLE_JUNK_SEGMENTS
+        .iter()
+        .any(|(a, b)| first.eq_ignore_ascii_case(a) && second.eq_ignore_ascii_case(b))
+}
+
+/// Returns `true` if `path` falls inside a noisy system or dev/build/cache directory.
+///
+/// Scans path segments in a single pass without heap allocations.
+pub fn is_junk_path(path: &str) -> bool {
+    let mut parts = path.split(['\\', '/']);
+    // Skip prefix before the first separator; `\seg\` requires a leading separator.
+    parts.next();
+    let Some(mut prev1) = parts.next() else {
+        return false;
+    };
+    let mut prev2: Option<&str> = None;
+    for next in parts {
+        // Having a following segment `next` guarantees `prev1` is strictly between two separators.
+        if is_single_junk_segment(prev1) {
+            return true;
+        }
+        if let Some(p2) = prev2 {
+            if is_double_junk_segment(p2, prev1) {
+                return true;
+            }
+        }
+        prev2 = Some(prev1);
+        prev1 = next;
+    }
+    false
 }
 
 /// Returns `true` if `name` has a launchable Windows extension.
@@ -135,38 +170,205 @@ fn has_word_start(haystack: &str, needle: &str) -> bool {
     })
 }
 
-fn pinyin_term_score(term: &str, stem: &str) -> Option<i32> {
-    if term.is_empty() || !term.is_ascii() || stem.is_ascii() {
-        return None;
+const MAX_NAME_INDEX_CACHE_ENTRIES: usize = 4096;
+
+/// Precomputed pinyin initials and full-pinyin strings for a non-ASCII item stem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinyinIndex {
+    pub initials: String,
+    pub full: String,
+}
+
+/// Precomputed lowercase name, stripped stem boundary, and optional pinyin index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrecomputedName {
+    name_lower: String,
+    stem_len: usize,
+    pinyin: Option<PinyinIndex>,
+}
+
+impl PrecomputedName {
+    #[inline]
+    pub fn name_lower(&self) -> &str {
+        &self.name_lower
     }
-    let mut initials = String::with_capacity(stem.len());
-    let mut full = String::with_capacity(stem.len() * 3);
-    for ch in stem.chars() {
-        if let Some(py) = ch.to_pinyin() {
-            let s = py.plain();
-            if let Some(first) = s.chars().next() {
-                initials.push(first);
-            }
-            full.push_str(s);
-        } else if ch.is_alphanumeric() {
-            for lc in ch.to_lowercase() {
-                initials.push(lc);
-                full.push(lc);
+
+    #[inline]
+    pub fn stem(&self) -> &str {
+        &self.name_lower[..self.stem_len]
+    }
+
+    #[inline]
+    pub fn pinyin(&self) -> Option<&PinyinIndex> {
+        self.pinyin.as_ref()
+    }
+}
+
+/// Computes the normalized lowercase name, stripped stem, and pinyin index (for non-ASCII stems).
+pub fn precompute_name(name: &str) -> PrecomputedName {
+    let name_lower = name.trim().to_lowercase();
+    let stem_len = strip_app_ext(&name_lower).len();
+    let stem = &name_lower[..stem_len];
+    let pinyin = if stem.is_ascii() {
+        None
+    } else {
+        let mut initials = String::with_capacity(stem.len());
+        let mut full = String::with_capacity(stem.len() * 3);
+        for ch in stem.chars() {
+            if let Some(py) = ch.to_pinyin() {
+                let s = py.plain();
+                if let Some(first) = s.chars().next() {
+                    initials.push(first);
+                }
+                full.push_str(s);
+            } else if ch.is_alphanumeric() {
+                for lc in ch.to_lowercase() {
+                    initials.push(lc);
+                    full.push(lc);
+                }
             }
         }
+        Some(PinyinIndex { initials, full })
+    };
+    PrecomputedName {
+        name_lower,
+        stem_len,
+        pinyin,
     }
-    if initials == term || full == term {
+}
+
+fn name_index_cache() -> &'static RwLock<HashMap<String, Arc<PrecomputedName>>> {
+    static CACHE: OnceLock<RwLock<HashMap<String, Arc<PrecomputedName>>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn cached_precomputed_name(name: &str) -> Arc<PrecomputedName> {
+    let cache = name_index_cache();
+    {
+        let guard = cache.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.get(name) {
+            return Arc::clone(entry);
+        }
+    }
+    let computed = Arc::new(precompute_name(name));
+    let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = guard.get(name) {
+        return Arc::clone(existing);
+    }
+    if guard.len() >= MAX_NAME_INDEX_CACHE_ENTRIES {
+        guard.clear();
+    }
+    guard.insert(name.to_string(), Arc::clone(&computed));
+    computed
+}
+
+struct ParsedQuery {
+    terms: Vec<String>,
+    full: String,
+}
+
+impl ParsedQuery {
+    fn parse(query: &str) -> Self {
+        let terms: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
+        let full = if terms.len() <= 1 {
+            String::new()
+        } else {
+            terms.join(" ")
+        };
+        Self { terms, full }
+    }
+
+    #[inline]
+    fn full_str(&self) -> &str {
+        if self.terms.len() == 1 {
+            &self.terms[0]
+        } else {
+            &self.full
+        }
+    }
+}
+
+fn pinyin_term_score(term: &str, pinyin: Option<&PinyinIndex>) -> Option<i32> {
+    if term.is_empty() || !term.is_ascii() {
+        return None;
+    }
+    let py = pinyin?;
+    if py.initials == term || py.full == term {
         Some(950)
-    } else if initials.starts_with(term) || full.starts_with(term) {
+    } else if py.initials.starts_with(term) || py.full.starts_with(term) {
         Some(780)
-    } else if initials.contains(term) || full.contains(term) {
+    } else if py.initials.contains(term) || py.full.contains(term) {
         Some(580)
     } else {
         None
     }
 }
 
-fn single_term_score(term: &str, stem: &str, name_lower: &str, path_lower: &str) -> Option<i32> {
+#[inline]
+fn norm_path_byte(b: u8) -> u8 {
+    if b == b'/' {
+        b'\\'
+    } else {
+        b.to_ascii_lowercase()
+    }
+}
+
+/// Zero-allocation case-insensitive path match for an already-lowercased ASCII `needle`.
+fn ascii_path_match_score(path: &str, needle: &str) -> Option<i32> {
+    let hay = path.as_bytes();
+    let pat = needle.as_bytes();
+    if pat.is_empty() || pat.len() > hay.len() {
+        return None;
+    }
+    let first = pat[0];
+    let mut found_substring = false;
+    let last_start = hay.len() - pat.len();
+    for i in 0..=last_start {
+        if norm_path_byte(hay[i]) != first {
+            continue;
+        }
+        if hay[i + 1..i + pat.len()]
+            .iter()
+            .zip(&pat[1..])
+            .all(|(&h, &p)| norm_path_byte(h) == p)
+        {
+            // Every matched byte is ASCII, so `i` is guaranteed to lie on a UTF-8 char boundary.
+            if path[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric())
+            {
+                return Some(250);
+            }
+            found_substring = true;
+        }
+    }
+    if found_substring { Some(200) } else { None }
+}
+
+fn path_term_score(term: &str, path: &str, path_lower_cache: &mut Option<String>) -> Option<i32> {
+    if term.is_ascii() {
+        return ascii_path_match_score(path, term);
+    }
+    let path_lower =
+        path_lower_cache.get_or_insert_with(|| path.replace('/', "\\").to_lowercase());
+    if has_word_start(path_lower, term) {
+        Some(250)
+    } else if path_lower.contains(term) {
+        Some(200)
+    } else {
+        None
+    }
+}
+
+fn single_term_score(
+    term: &str,
+    pre: &PrecomputedName,
+    path: &str,
+    path_lower_cache: &mut Option<String>,
+) -> Option<i32> {
+    let stem = pre.stem();
+    let name_lower = pre.name_lower();
     let ascii = if stem == term || name_lower == term {
         Some(1000)
     } else if stem.starts_with(term) || name_lower.starts_with(term) {
@@ -179,18 +381,37 @@ fn single_term_score(term: &str, stem: &str, name_lower: &str, path_lower: &str)
         None
     };
 
-    let py = pinyin_term_score(term, stem);
+    let py = pinyin_term_score(term, pre.pinyin());
     if let Some(best) = ascii.into_iter().chain(py).max() {
         return Some(best);
     }
 
-    if has_word_start(path_lower, term) {
-        Some(250)
-    } else if path_lower.contains(term) {
-        Some(200)
-    } else {
-        None
+    path_term_score(term, path, path_lower_cache)
+}
+
+fn match_score_parsed(parsed: &ParsedQuery, pre: &PrecomputedName, path: &str) -> Option<i32> {
+    if parsed.terms.is_empty() {
+        return Some(0);
     }
+
+    let mut path_lower_cache: Option<String> = None;
+    let full_query = parsed.full_str();
+    if let Some(full_score) = single_term_score(full_query, pre, path, &mut path_lower_cache) {
+        if parsed.terms.len() == 1 || full_score >= 400 {
+            return Some(full_score);
+        }
+    }
+
+    if parsed.terms.len() == 1 {
+        return None;
+    }
+
+    let mut total = 0i32;
+    for term in &parsed.terms {
+        let s = single_term_score(term, pre, path, &mut path_lower_cache)?;
+        total += s;
+    }
+    Some(total / parsed.terms.len() as i32)
 }
 
 /// Computes a case-insensitive relevance score for `query` against `name` and `path`.
@@ -198,33 +419,18 @@ fn single_term_score(term: &str, stem: &str, name_lower: &str, path_lower: &str)
 /// Higher scores indicate better matches: exact > prefix > word-start > substring > path match.
 /// Returns `None` if any query term fails to match.
 pub fn match_score(query: &str, name: &str, path: &str) -> Option<i32> {
-    let terms: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
-    if terms.is_empty() {
+    let parsed = ParsedQuery::parse(query);
+    if parsed.terms.is_empty() {
         return Some(0);
     }
-
-    let name_lower = name.trim().to_lowercase();
-    let stem = strip_app_ext(&name_lower);
-    let path_lower = path.replace('/', "\\").to_lowercase();
-
-    let full_query = terms.join(" ");
-    if let Some(full_score) = single_term_score(&full_query, stem, &name_lower, &path_lower) {
-        if terms.len() == 1 || full_score >= 400 {
-            return Some(full_score);
-        }
-    }
-
-    let mut total = 0i32;
-    for term in &terms {
-        let s = single_term_score(term, stem, &name_lower, &path_lower)?;
-        total += s;
-    }
-    Some(total / terms.len() as i32)
+    let pre = precompute_name(name);
+    match_score_parsed(&parsed, &pre, path)
 }
 
 fn push_scored(
     out: &mut Vec<(SearchResult, i32)>,
-    query: &str,
+    parsed: &ParsedQuery,
+    pre: &PrecomputedName,
     item: SearchResult,
     filter_junk: bool,
     bonus: i32,
@@ -232,7 +438,7 @@ fn push_scored(
     if filter_junk && is_junk_path(&item.target) {
         return;
     }
-    let Some(score) = match_score(query, &item.name, &item.target) else {
+    let Some(score) = match_score_parsed(parsed, pre, &item.target) else {
         return;
     };
     let effective = score.saturating_add(bonus);
@@ -296,15 +502,18 @@ pub(crate) fn rank_results_with_extras_at(
     }
 
     let trimmed = query.trim();
+    let parsed = ParsedQuery::parse(trimmed);
     let mut ranked = Vec::with_capacity(
         shortcuts.len() + installed_apps.len() + prescored_apps.len() + everything_hits.len(),
     );
 
     for sc in shortcuts {
         let bonus = usage_bonus(sc.use_count).saturating_add(recency_bonus(sc.last_used, now));
+        let pre = cached_precomputed_name(&sc.name);
         push_scored(
             &mut ranked,
-            trimmed,
+            &parsed,
+            &pre,
             SearchResult {
                 id: Some(sc.id),
                 name: sc.name.clone(),
@@ -320,9 +529,11 @@ pub(crate) fn rank_results_with_extras_at(
     }
 
     for app in installed_apps {
+        let pre = cached_precomputed_name(&app.name);
         push_scored(
             &mut ranked,
-            trimmed,
+            &parsed,
+            &pre,
             SearchResult {
                 source: ResultSource::InstalledApp,
                 ..app.clone()
@@ -349,7 +560,8 @@ pub(crate) fn rank_results_with_extras_at(
         // Preserve Everything IPC hits even when ASCII `match_score` returns `None`, because
         // plugins such as IbEverythingExt match Chinese filenames via pinyin/romaji inside
         // Everything before replying over IPC.
-        let score = match_score(trimmed, &hit.name, &hit.target).unwrap_or_else(|| {
+        let pre = precompute_name(&hit.name);
+        let score = match_score_parsed(&parsed, &pre, &hit.target).unwrap_or_else(|| {
             if !trimmed.is_empty() && !hit.name.is_ascii() {
                 600
             } else {
@@ -606,5 +818,45 @@ mod tests {
         let ranked = rank_results("db", &[], &apps, &[], 10);
         assert_eq!(ranked[0].name, "豆包工作");
         assert_eq!(ranked[1].name, "HandBrake");
+    }
+
+    #[test]
+    fn precompute_name_and_cache_reuse_pinyin_index() {
+        let ascii = precompute_name("Visual Studio Code.lnk");
+        assert_eq!(ascii.stem(), "visual studio code");
+        assert!(ascii.pinyin().is_none());
+
+        let zh = precompute_name("豆包工作.lnk");
+        assert_eq!(zh.stem(), "豆包工作");
+        let py = zh.pinyin().expect("non-ASCII stem should have pinyin index");
+        assert_eq!(py.initials, "dbgz");
+        assert_eq!(py.full, "doubaogongzuo");
+
+        // Repeated lookups for stable shortcut/app names reuse the same cached Arc entry.
+        let a = cached_precomputed_name("微信.lnk");
+        let b = cached_precomputed_name("微信.lnk");
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(a.pinyin().map(|p| p.initials.as_str()), Some("wx"));
+    }
+
+    #[test]
+    fn is_junk_path_respects_separator_boundaries() {
+        // Without trailing separator, `\winsxs\` should not match a file/dir literally at the end.
+        assert!(!is_junk_path(r"C:\Windows\WinSxS"));
+        assert!(!is_junk_path(r"D:\proj\target\debug"));
+        // Leading and trailing separators DO match.
+        assert!(is_junk_path(r"C:\Windows\WinSxS\"));
+        assert!(is_junk_path(r"\winsxs\a.dll"));
+        assert!(is_junk_path("d:/proj/TARGET/Release/app.exe"));
+        // Non-adjacent `target` and `debug` should not match `\target\debug\`.
+        assert!(!is_junk_path(r"D:\target\other\debug\app.exe"));
+    }
+
+    #[test]
+    fn non_ascii_path_matching_still_works() {
+        let score = match_score("文档", "readme.txt", r"D:\我的文档\readme.txt");
+        assert_eq!(score, Some(200));
+        let word_score = match_score("文档", "readme.txt", r"D:\文档\readme.txt");
+        assert_eq!(word_score, Some(250));
     }
 }

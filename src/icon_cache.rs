@@ -1,4 +1,4 @@
-//! Lightweight disk-backed icon cache (`%APPDATA%\rs-launcher\icon_cache`).
+//! Lightweight disk-backed icon cache (`%LOCALAPPDATA%\rs-launcher\icon_cache`).
 //!
 //! Stores extracted 32-bit BGRA `HICON` bitmaps so subsequent launches render real icons on
 //! frame 0 without waiting for `SHGetFileInfoW` / COM shell link resolution.
@@ -157,7 +157,7 @@ pub fn save_hicon(dir: &Path, target: &str, large: bool, hicon: isize) -> bool {
                         // Skip legacy mask-only icons (e.g. some folder icons) whose 32-bit BGRA
                         // alpha channel is all zero; otherwise rebuilding with a blank mask draws
                         // them as a solid white rectangle.
-                        let has_alpha = bgra.chunks_exact(4).any(|px| px[3] != 0);
+                        let has_alpha = bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
                         if has_alpha {
                             if let Some(blob) = encode_ic32(w, h, &bgra) {
                                 saved = crate::win_shell::format::write_atomic(
