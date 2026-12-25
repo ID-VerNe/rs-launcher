@@ -14,6 +14,7 @@ pub use presentation::*;
 pub use text_edit::TextEdit;
 pub use types::*;
 
+use crate::everything_mgr::EverythingStatus;
 use crate::model::{AppSettings, FileMeta, SearchResult, Shortcut};
 use grid::clamp_scroll_window;
 
@@ -46,7 +47,7 @@ pub struct UiState {
     pub url_focus: UrlField,
     pub url_error: Option<String>,
     pub settings: AppSettings,
-    pub everything_running: bool,
+    pub everything_status: EverythingStatus,
     /// `true` while phase 2 (Everything IPC) for the current query is still in flight, i.e. the
     /// rendered `results` are the fast local phase-1 batch and a merged refresh will follow.
     pub search_pending: bool,
@@ -93,7 +94,7 @@ impl UiState {
             url_focus: UrlField::Title,
             url_error: None,
             settings,
-            everything_running: false,
+            everything_status: EverythingStatus::NotInstalled,
             search_pending: false,
             is_admin: false,
             update_status: crate::updater::UpdateStatus::Idle,
@@ -108,6 +109,24 @@ impl UiState {
     /// Total items in the Grid view including the trailing `+ 添加` tile.
     pub fn grid_total_items(&self) -> usize {
         self.shortcuts.len() + 1
+    }
+
+    /// Returns `true` when Everything IPC is confirmed active.
+    pub fn everything_running(&self) -> bool {
+        matches!(self.everything_status, EverythingStatus::Running)
+    }
+
+    /// Synchronizes `everything_status` with a live IPC probe without clobbering detailed
+    /// offline states (`NotInstalled`, `StartFailed`, or `Starting`).
+    pub fn sync_everything_running(&mut self, running: bool) {
+        if running {
+            self.everything_status = EverythingStatus::Running;
+        } else if matches!(self.everything_status, EverythingStatus::Running) {
+            self.everything_status = EverythingStatus::StartFailed {
+                path: std::path::PathBuf::new(),
+                error: String::new(),
+            };
+        }
     }
 
     pub fn grid_cols(&self) -> usize {

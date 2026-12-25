@@ -390,7 +390,11 @@ fn main() {
         settings.autostart = win_shell::is_autostart_enabled(APP_NAME);
 
         let mut ui = UiState::new(settings);
-        ui.everything_running = search::is_everything_running();
+        ui.everything_status = if search::is_everything_running() {
+            launcher::everything_mgr::EverythingStatus::Running
+        } else {
+            launcher::everything_mgr::EverythingStatus::Starting(std::path::PathBuf::new())
+        };
         ui.is_admin = launcher::everything_mgr::is_process_elevated();
         if let Ok(list) = db.list_shortcuts() {
             ui.set_shortcuts(list);
@@ -518,7 +522,7 @@ pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
     let (w, h, r) = App::with(|app| {
         app.apply_dpi_scale(mon_scale);
         app.ui.reset_for_show();
-        app.ui.everything_running = search::is_everything_running();
+        app.ui.sync_everything_running(search::is_everything_running());
         app.reload_shortcuts();
         app.ui.set_recent_searches(
             app.db
@@ -956,7 +960,7 @@ fn apply_search_done(
     if seq != current_seq {
         return None;
     }
-    ui.everything_running = ev_running;
+    ui.sync_everything_running(ev_running);
     ui.refresh_results(hits);
     Some(if ev_timed_out {
         Some("Everything 响应超时，仅显示本地结果")
@@ -1131,8 +1135,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_EV_STATUS => {
+            if lparam == 0 {
+                return 0;
+            }
+            let status =
+                *Box::from_raw(lparam as *mut launcher::everything_mgr::EverythingStatus);
             App::with(|app| {
-                app.ui.everything_running = wparam != 0;
+                app.ui.everything_status = status;
                 app.invalidate();
             });
             0
@@ -1608,13 +1617,36 @@ mod tests {
             timed_out,
             Some(Some("Everything 响应超时，仅显示本地结果"))
         );
-        assert!(ui.everything_running);
+        assert!(ui.everything_running());
         assert_eq!(ui.results.len(), 1);
 
-        // Normal completion produces no toast.
-        let normal = apply_search_done(&mut ui, 3, 3, vec![hit], false, false);
+        // Normal completion produces no toast and transitions Running -> StartFailed when offline.
+        let normal = apply_search_done(&mut ui, 3, 3, vec![hit.clone()], false, false);
         assert_eq!(normal, Some(None));
-        assert!(!ui.everything_running);
+        assert!(!ui.everything_running());
+
+        // Offline search does not clobber NotInstalled or StartFailed details.
+        ui.everything_status = launcher::everything_mgr::EverythingStatus::NotInstalled;
+        apply_search_done(&mut ui, 4, 4, vec![hit.clone()], false, false);
+        assert_eq!(
+            ui.everything_status,
+            launcher::everything_mgr::EverythingStatus::NotInstalled
+        );
+
+        let failed = launcher::everything_mgr::EverythingStatus::StartFailed {
+            path: std::path::PathBuf::from(r"C:\Everything.exe"),
+            error: "timeout".into(),
+        };
+        ui.everything_status = failed.clone();
+        apply_search_done(&mut ui, 5, 5, vec![hit.clone()], false, false);
+        assert_eq!(ui.everything_status, failed);
+
+        // Live search confirming Everything is running upgrades NotInstalled/StartFailed to Running.
+        apply_search_done(&mut ui, 6, 6, vec![hit], true, false);
+        assert_eq!(
+            ui.everything_status,
+            launcher::everything_mgr::EverythingStatus::Running
+        );
     }
 
     #[test]

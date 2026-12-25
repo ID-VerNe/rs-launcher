@@ -1,5 +1,6 @@
 //! Hit-testing, URL form validation, mouse click handling, and keyboard navigation for `UiState`.
 
+use crate::everything_mgr::EverythingStatus;
 use crate::model::{HotkeyMode, ResultSource, SearchResult, ShortcutKind, ThemeMode};
 
 use super::layout::{
@@ -7,8 +8,8 @@ use super::layout::{
     add_portable_btn_h, add_sw_cell_rect, add_tab_rect, gear_btn_rect_for_size,
     list_quick_btn_rects_w, list_row_rect_w, recent_chip_rect, search_bar_rect_w,
     settings_admin_btn_rect_w, settings_autostart_toggle_rect_w,
-    settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_theme_btn_rect_w,
-    settings_update_btn_rect_w, url_title_input_w, url_value_input_w,
+    settings_everything_btn_rect_w, settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w,
+    settings_theme_btn_rect_w, settings_update_btn_rect_w, url_title_input_w, url_value_input_w,
 };
 use super::presentation::{
     result_can_pin, result_can_reveal, result_supports_action_panel,
@@ -120,6 +121,13 @@ impl UiState {
         }
         if rp.contains(x, y) && rows < crate::model::MAX_GRID_ROWS {
             return Some(SettingsHit::GridRows(1));
+        }
+        if matches!(
+            self.everything_status,
+            EverythingStatus::StartFailed { .. } | EverythingStatus::NotInstalled
+        ) && settings_everything_btn_rect_w(win_w).contains(x, y)
+        {
+            return Some(SettingsHit::EverythingAction);
         }
         if !self.is_admin && settings_admin_btn_rect_w(win_w).contains(x, y) {
             return Some(SettingsHit::RestartAsAdmin);
@@ -438,6 +446,9 @@ impl UiState {
                     ) as usize;
                 self.ensure_grid_visible();
                 true
+            }
+            Some(SettingsHit::EverythingAction) => {
+                return UiCommand::EverythingAction;
             }
             Some(SettingsHit::RestartAsAdmin) => {
                 return UiCommand::RestartAsAdmin;
@@ -1053,5 +1064,101 @@ mod tests {
         assert!(s.handle_hover(gear.left + 4, gear.top + 4));
         assert!(!s.handle_hover(gear.left + 8, gear.top + 8));
         assert!(s.handle_hover(2, 2));
+    }
+
+    #[test]
+    fn settings_everything_action_hit_test_and_command_for_all_four_states() {
+        use std::path::PathBuf;
+
+        let mut s = UiState::default();
+        s.open_settings();
+        let win_w = s.window_size().0;
+        let btn = settings_everything_btn_rect_w(win_w);
+        let cx = btn.left + btn.width() / 2;
+        let cy = btn.top + btn.height() / 2;
+
+        // Running: inert (green connected badge, no hover or click command).
+        s.everything_status = EverythingStatus::Running;
+        assert_eq!(s.hit_test_settings(cx, cy), None);
+        assert_eq!(s.handle_click(cx, cy), UiCommand::None);
+        assert!(!s.handle_hover(cx, cy));
+
+        // Starting: disabled button ignores clicks and hover to prevent duplicate bootstrap.
+        s.hover_pos = None;
+        s.everything_status = EverythingStatus::Starting(PathBuf::from(r"C:\Everything.exe"));
+        assert_eq!(s.hit_test_settings(cx, cy), None);
+        assert_eq!(s.handle_click(cx, cy), UiCommand::None);
+        assert!(!s.handle_hover(cx, cy));
+
+        // StartFailed: interactive retry button emits EverythingAction.
+        s.hover_pos = None;
+        s.everything_status = EverythingStatus::StartFailed {
+            path: PathBuf::from(r"C:\Everything.exe"),
+            error: "timeout".into(),
+        };
+        assert_eq!(s.hit_test_settings(cx, cy), Some(SettingsHit::EverythingAction));
+        assert!(s.handle_hover(cx, cy));
+        assert_eq!(s.handle_click(cx, cy), UiCommand::EverythingAction);
+
+        // NotInstalled: interactive install button emits EverythingAction.
+        s.hover_pos = None;
+        s.everything_status = EverythingStatus::NotInstalled;
+        assert_eq!(s.hit_test_settings(cx, cy), Some(SettingsHit::EverythingAction));
+        assert!(s.handle_hover(cx, cy));
+        assert_eq!(s.handle_click(cx, cy), UiCommand::EverythingAction);
+    }
+
+    #[test]
+    fn settings_update_action_hit_test_and_command_for_busy_vs_idle_states() {
+        use crate::updater::{UpdateInfo, UpdateStatus};
+        use std::path::PathBuf;
+
+        let info = UpdateInfo {
+            version: "2026.1224.000000".into(),
+            html_url: "https://example.com/release".into(),
+            installer_name: "rs-launcher-setup.exe".into(),
+            installer_url: "https://example.com/setup.exe".into(),
+            installer_sha256: Some("a".repeat(64)),
+            notes: String::new(),
+        };
+
+        let mut s = UiState::default();
+        s.open_settings();
+        let win_w = s.window_size().0;
+        let btn = settings_update_btn_rect_w(win_w);
+        let cx = btn.left + btn.width() / 2;
+        let cy = btn.top + btn.height() / 2;
+
+        // Busy states block hover and click.
+        for busy in [
+            UpdateStatus::Checking,
+            UpdateStatus::Downloading(info.clone()),
+        ] {
+            assert!(busy.is_busy());
+            s.hover_pos = None;
+            s.update_status = busy;
+            assert_eq!(s.hit_test_settings(cx, cy), None);
+            assert!(!s.handle_hover(cx, cy));
+            assert_eq!(s.handle_click(cx, cy), UiCommand::None);
+        }
+
+        // Idle / actionable states accept hover and emit UpdateAction.
+        for idle in [
+            UpdateStatus::Idle,
+            UpdateStatus::UpToDate,
+            UpdateStatus::Available(info.clone()),
+            UpdateStatus::Ready {
+                info: info.clone(),
+                installer_path: PathBuf::from(r"C:\Temp\setup.exe"),
+            },
+            UpdateStatus::Failed("network error".into()),
+        ] {
+            assert!(!idle.is_busy());
+            s.hover_pos = None;
+            s.update_status = idle;
+            assert_eq!(s.hit_test_settings(cx, cy), Some(SettingsHit::UpdateAction));
+            assert!(s.handle_hover(cx, cy));
+            assert_eq!(s.handle_click(cx, cy), UiCommand::UpdateAction);
+        }
     }
 }
