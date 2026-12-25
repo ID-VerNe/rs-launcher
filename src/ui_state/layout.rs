@@ -3,7 +3,7 @@
 //! All dimensions are in logical pixels (at 100% DPI).
 
 use crate::model::{HotkeyMode, ThemeMode};
-use crate::ui_state::types::AddTab;
+use crate::ui_state::types::{AddTab, WebEngineAction, WebEngineField};
 
 pub const WIN_W: i32 = 720;
 pub const WIN_H: i32 = 440;
@@ -98,11 +98,17 @@ pub const EDIT_CANCEL_BTN: Rect = Rect::new(260, 268, 360, 308);
 pub const PICK_FILE_BTN: Rect = Rect::new(112, 130, 312, 180);
 pub const PICK_FOLDER_BTN: Rect = Rect::new(340, 130, 540, 180);
 
-// Settings rows (8 rows: hotkey, theme, autostart, grid size, sys confirm, everything status, admin, updater)
-pub const SETTINGS_ROW_COUNT: usize = 8;
-pub const SETTINGS_ROW_Y0: i32 = 56;
-pub const SETTINGS_ROW_H: i32 = 38;
-pub const SETTINGS_ROW_GAP: i32 = 5;
+// Settings rows (9 rows: hotkey, theme, autostart, grid size, sys confirm, everything status, admin, updater, web engines)
+pub const SETTINGS_ROW_COUNT: usize = 9;
+pub const SETTINGS_ROW_Y0: i32 = 52;
+pub const SETTINGS_ROW_H: i32 = 36;
+pub const SETTINGS_ROW_GAP: i32 = 3;
+
+// WebEngines subview
+pub const WEB_ENGINE_LIST_Y0: i32 = 64;
+pub const WEB_ENGINE_ROW_H: i32 = 48;
+pub const WEB_ENGINE_ROW_GAP: i32 = 6;
+pub const WEB_ENGINE_ACTION_BAR_H: i32 = 34;
 
 // 「新版本」 chip in the grid footer, left of the gear button. Shown only while an update
 // awaits user action (see `UiState::update_pending`), so a pending update is persistently
@@ -439,4 +445,96 @@ pub const fn settings_update_btn_rect_w(win_w: i32) -> Rect {
     let row = settings_row_rect_w(7, win_w);
     let cy = row.top + (row.height() - 28) / 2;
     Rect::new(row.right - 120, cy, row.right - 16, cy + 28)
+}
+
+pub const fn settings_web_engines_btn_rect_w(win_w: i32) -> Rect {
+    let row = settings_row_rect_w(8, win_w);
+    let cy = row.top + (row.height() - 28) / 2;
+    Rect::new(row.right - 96, cy, row.right - 16, cy + 28)
+}
+
+/// Shifts a rect vertically by `dy` logical pixels (used for scrolled Settings rows).
+pub const fn offset_rect_y(r: Rect, dy: i32) -> Rect {
+    Rect::new(r.left, r.top + dy, r.right, r.bottom + dy)
+}
+
+// ── WebEngines subview geometry ──────────────────────────────────────────────────────────────────
+
+pub const fn web_engine_add_btn_rect_w(win_w: i32) -> Rect {
+    Rect::new(
+        win_w - OUTER_PAD - 84,
+        SUB_HEADER_Y + 2,
+        win_w - OUTER_PAD,
+        SUB_HEADER_Y + SUB_HEADER_H - 2,
+    )
+}
+
+pub const fn web_engine_reset_btn_rect_w(win_w: i32) -> Rect {
+    let add = web_engine_add_btn_rect_w(win_w);
+    Rect::new(add.left - 8 - 88, add.top, add.left - 8, add.bottom)
+}
+
+pub const fn web_engine_row_rect_w(visible_row: usize, win_w: i32) -> Rect {
+    let y = WEB_ENGINE_LIST_Y0 + visible_row as i32 * (WEB_ENGINE_ROW_H + WEB_ENGINE_ROW_GAP);
+    Rect::new(OUTER_PAD, y, win_w - OUTER_PAD, y + WEB_ENGINE_ROW_H)
+}
+
+pub const fn web_engine_row_toggle_rect_w(visible_row: usize, win_w: i32) -> Rect {
+    let row = web_engine_row_rect_w(visible_row, win_w);
+    let cy = row.top + (row.height() - 24) / 2;
+    Rect::new(row.right - 64, cy, row.right - 12, cy + 24)
+}
+
+pub const fn web_engine_action_btn_rect_w(action: WebEngineAction, win_w: i32, win_h: i32) -> Rect {
+    let top = win_h - FOOTER_H - WEB_ENGINE_ACTION_BAR_H - 6;
+    let bottom = top + WEB_ENGINE_ACTION_BAR_H;
+    let gap = 8;
+    let x0 = OUTER_PAD;
+    let w_default = 84;
+    let w_toggle = 68;
+    let w_edit = 64;
+    let w_up = 64;
+    let w_down = 64;
+    let w_delete = 64;
+    match action {
+        WebEngineAction::SetDefault => Rect::new(x0, top, x0 + w_default, bottom),
+        WebEngineAction::ToggleEnabled => {
+            let l = x0 + w_default + gap;
+            Rect::new(l, top, l + w_toggle, bottom)
+        }
+        WebEngineAction::Edit => {
+            let l = x0 + w_default + gap + w_toggle + gap;
+            Rect::new(l, top, l + w_edit, bottom)
+        }
+        WebEngineAction::MoveUp => {
+            let l = x0 + w_default + gap + w_toggle + gap + w_edit + gap;
+            Rect::new(l, top, l + w_up, bottom)
+        }
+        WebEngineAction::MoveDown => {
+            let l = x0 + w_default + gap + w_toggle + gap + w_edit + gap + w_up + gap;
+            Rect::new(l, top, l + w_down, bottom)
+        }
+        WebEngineAction::Delete => {
+            Rect::new(win_w - OUTER_PAD - w_delete, top, win_w - OUTER_PAD, bottom)
+        }
+    }
+}
+
+pub const fn web_engine_field_rect_w(field: WebEngineField, win_w: i32) -> Rect {
+    let idx = match field {
+        WebEngineField::Label => 0,
+        WebEngineField::Keyword => 1,
+        WebEngineField::UrlTemplate => 2,
+        WebEngineField::HomeUrl => 3,
+    };
+    let top = 76 + idx * 54;
+    Rect::new(112, top, win_w - URL_FORM_PAD_R, top + 38)
+}
+
+pub const fn web_engine_save_btn_rect() -> Rect {
+    Rect::new(112, 316, 232, 354)
+}
+
+pub const fn web_engine_cancel_btn_rect() -> Rect {
+    Rect::new(244, 316, 344, 354)
 }

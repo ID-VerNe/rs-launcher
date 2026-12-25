@@ -401,6 +401,9 @@ fn main() {
         if let Ok(list) = db.list_shortcuts() {
             ui.set_shortcuts(list);
         }
+        if let Ok(engines) = db.list_web_engines() {
+            ui.set_web_engines(engines);
+        }
         ui.set_recent_searches(db.recent_searches(ui_state::RECENT_MAX).unwrap_or_default());
 
         let hi = GetModuleHandleW(null());
@@ -533,6 +536,9 @@ pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
         app.ui
             .sync_everything_running(search::is_everything_running());
         app.reload_shortcuts();
+        if let Ok(engines) = app.db.list_web_engines() {
+            app.ui.set_web_engines(engines);
+        }
         app.ui.set_recent_searches(
             app.db
                 .recent_searches(ui_state::RECENT_MAX)
@@ -614,6 +620,27 @@ fn active_input_edit_mut(
                 }
                 ui_state::EditField::Target => {
                     Some((&mut ui.edit_target, &mut ui.edit_target_edit, false, 300))
+                }
+            }
+        }
+        ViewMode::WebEngines => {
+            let form = ui.web_engine_form.as_mut()?;
+            form.error = None;
+            match form.focus {
+                ui_state::WebEngineField::Label => {
+                    Some((&mut form.label, &mut form.label_edit, false, 60))
+                }
+                ui_state::WebEngineField::Keyword => {
+                    Some((&mut form.keyword, &mut form.keyword_edit, false, 32))
+                }
+                ui_state::WebEngineField::UrlTemplate => Some((
+                    &mut form.url_template,
+                    &mut form.url_template_edit,
+                    false,
+                    400,
+                )),
+                ui_state::WebEngineField::HomeUrl => {
+                    Some((&mut form.home_url, &mut form.home_url_edit, false, 300))
                 }
             }
         }
@@ -835,6 +862,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
     if matches!(vk, VK_LEFT | VK_RIGHT | VK_HOME | VK_END)
         && App::with(|app| match app.ui.view {
             ViewMode::AddView(AddTab::Url) | ViewMode::EditShortcut => true,
+            ViewMode::WebEngines => app.ui.web_engine_form.is_some(),
             ViewMode::SearchList => match vk {
                 VK_LEFT => true,
                 VK_RIGHT => shift || app.ui.query_edit.cursor < app.ui.query.chars().count(),
@@ -1377,13 +1405,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 TIMER_CARET => {
                     App::with(|app| {
                         let has_focused_input = app.visible
-                            && matches!(
-                                app.ui.view,
+                            && match app.ui.view {
                                 ViewMode::Grid
-                                    | ViewMode::SearchList
-                                    | ViewMode::AddView(AddTab::Software | AddTab::Url)
-                                    | ViewMode::EditShortcut
-                            );
+                                | ViewMode::SearchList
+                                | ViewMode::AddView(AddTab::Software | AddTab::Url)
+                                | ViewMode::EditShortcut => true,
+                                ViewMode::WebEngines => app.ui.web_engine_form.is_some(),
+                                _ => false,
+                            };
                         if has_focused_input {
                             app.ui.caret_visible = !app.ui.caret_visible;
                             app.invalidate();

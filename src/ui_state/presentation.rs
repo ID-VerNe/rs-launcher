@@ -169,10 +169,10 @@ pub fn search_list_footer_hint(state: &UiState) -> String {
             return "点击在资源管理器中显示".to_string();
         }
     }
-    // While typing a `?` web query, teach the other engine prefixes in place.
+    // While typing a `?` web query, teach the active default engine and enabled keyword prefixes.
     let trimmed = state.query.trim_start();
     if trimmed.starts_with('?') || trimmed.starts_with('？') {
-        return "? 谷歌AI   ?gg 谷歌   ?bd 百度   ?gh GitHub   ?fy 翻译   Esc 返回".to_string();
+        return format_web_search_footer_hint(&state.web_engines, win_w);
     }
     let Some(r) = state.results.get(state.list_sel) else {
         return "Esc 返回".to_string();
@@ -230,6 +230,60 @@ pub fn settings_footer_hint() -> &'static str {
 /// Footer keyboard hint for `ViewMode::EditShortcut`.
 pub fn edit_shortcut_footer_hint() -> &'static str {
     "Tab 切换输入框   ↵ 保存   Esc 取消"
+}
+
+/// Estimates logical pixel width of a short footer text segment at `F_SMALL` (11px).
+fn estimate_footer_text_width(s: &str) -> i32 {
+    s.chars().map(|c| if c.is_ascii() { 7 } else { 12 }).sum()
+}
+
+/// Formats the `?` web search footer hint dynamically from the cached engine list:
+/// shows the active default engine first (`? <label>`), followed by enabled keyword prefixes
+/// (`?<kw> <label>`) in priority order that fit within `win_w`, ending with `Esc 返回`.
+pub fn format_web_search_footer_hint(engines: &[crate::model::WebEngine], win_w: i32) -> String {
+    const SEP: &str = "   ";
+    const SEP_W: i32 = 16;
+    const TAIL: &str = "Esc 返回";
+    let tail_w = estimate_footer_text_width(TAIL);
+    // Available horizontal budget inside the footer (left padding + gear button margin on right).
+    let max_w = (win_w - super::layout::OUTER_PAD * 2 - 48).max(tail_w + 40);
+
+    let default_eng = engines
+        .iter()
+        .find(|e| e.enabled && e.is_default)
+        .or_else(|| engines.iter().find(|e| e.enabled && e.keyword.is_empty()))
+        .or_else(|| engines.iter().find(|e| e.enabled));
+
+    let mut parts: Vec<String> = Vec::new();
+    let mut used_w = tail_w;
+
+    if let Some(def) = default_eng {
+        let seg = format!("? {}", def.label);
+        let w = estimate_footer_text_width(&seg) + SEP_W;
+        if used_w + w <= max_w || parts.is_empty() {
+            parts.push(seg);
+            used_w += w;
+        }
+    }
+
+    for eng in engines {
+        if !eng.enabled || eng.keyword.is_empty() {
+            continue;
+        }
+        if default_eng.is_some_and(|d| d.id == eng.id) {
+            continue;
+        }
+        let seg = format!("?{} {}", eng.keyword, eng.label);
+        let w = estimate_footer_text_width(&seg) + SEP_W;
+        if used_w + w > max_w {
+            break;
+        }
+        parts.push(seg);
+        used_w += w;
+    }
+
+    parts.push(TAIL.to_string());
+    parts.join(SEP)
 }
 
 impl UiState {
@@ -551,10 +605,11 @@ mod tests {
         s.query = "?gg rust".into();
         s.results = vec![web_row()];
         let web_hint = search_list_footer_hint(&s);
-        assert!(web_hint.starts_with("? 谷歌AI"));
-        for engine in ["?gg 谷歌", "?bd 百度", "?gh GitHub", "?fy 翻译"] {
-            assert!(web_hint.contains(engine), "missing {engine}");
+        assert!(web_hint.starts_with("? Google AI"));
+        for engine in ["?gg Google", "?bd 百度", "?gh GitHub", "?fy 翻译"] {
+            assert!(web_hint.contains(engine), "missing {engine} in {web_hint}");
         }
+        assert!(web_hint.ends_with("Esc 返回"));
         assert!(!web_hint.contains("Tab"));
 
         s.query = "github.com".into();
@@ -569,6 +624,47 @@ mod tests {
         // Empty list always falls back to the exit hint.
         s.results.clear();
         assert_eq!(search_list_footer_hint(&s), "Esc 返回");
+    }
+
+    #[test]
+    fn dynamic_web_footer_hint_reflects_default_disabled_custom_and_width() {
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            query: "? rust".into(),
+            results: vec![web_row()],
+            ..Default::default()
+        };
+
+        // Switch default to Google (`gg`) and disable Baidu (`bd`).
+        s.web_engines[0].is_default = false;
+        s.web_engines[1].is_default = true;
+        s.web_engines[2].enabled = false;
+        s.web_engines.push(crate::model::WebEngine {
+            id: 99,
+            keyword: "so".into(),
+            label: "StackOverflow".into(),
+            url_template: "https://stackoverflow.com/search?q={q}".into(),
+            home_url: "https://stackoverflow.com/".into(),
+            is_default: false,
+            enabled: true,
+            sort_order: 5,
+        });
+
+        let hint = search_list_footer_hint(&s);
+        assert!(hint.starts_with("? Google"));
+        assert!(
+            !hint.contains("?bd"),
+            "disabled engine must be omitted: {hint}"
+        );
+        assert!(hint.contains("?gh GitHub"));
+        assert!(hint.contains("?so StackOverflow"));
+        assert!(hint.ends_with("Esc 返回"));
+
+        // Narrow width truncates extra engines while keeping default and `Esc 返回`.
+        let narrow = format_web_search_footer_hint(&s.web_engines, 360);
+        assert!(narrow.starts_with("? Google"));
+        assert!(narrow.ends_with("Esc 返回"));
+        assert!(narrow.len() < hint.len());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use launcher::db::{Database, DbError, DbResult};
 use launcher::everything_mgr::{self, EverythingStatus};
-use launcher::model::{AppSettings, SearchResult, Shortcut, ShortcutKind};
+use launcher::model::{AppSettings, SearchResult, Shortcut, ShortcutKind, WebEngine};
 use launcher::search;
 use launcher::ui_state::{ActionItem, UiCommand, UiState, ViewMode};
 use launcher::updater::{self, UpdateInfo, UpdateStatus};
@@ -41,6 +41,7 @@ struct SearchJob {
     query: String,
     shortcuts: Vec<Shortcut>,
     installed: Vec<SearchResult>,
+    web_engines: Vec<WebEngine>,
     max_results: usize,
 }
 
@@ -426,6 +427,7 @@ fn search_worker() -> &'static Arc<(Mutex<SearchSlot>, Condvar)> {
                     &job.query,
                     &job.shortcuts,
                     &job.installed,
+                    &job.web_engines,
                     job.max_results,
                 );
                 unsafe {
@@ -515,6 +517,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                         &q,
                         &app.ui.shortcuts,
                         &app.ui.installed_apps,
+                        &app.ui.web_engines,
                         app.ui.settings.max_results,
                     );
                     app.ui.set_results(instant);
@@ -698,6 +701,132 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
             }
         }
         UiCommand::ScanInstalledApps => spawn_apps_scan(hwnd),
+        UiCommand::SaveWebEngine {
+            id,
+            keyword,
+            label,
+            url_template,
+            home_url,
+        } => {
+            App::with(|app| {
+                let res = match id {
+                    Some(engine_id) => app.db.update_web_engine(
+                        engine_id,
+                        &keyword,
+                        &label,
+                        &url_template,
+                        &home_url,
+                    ),
+                    None => app.db.add_web_engine(
+                        &keyword,
+                        &label,
+                        &url_template,
+                        &home_url,
+                        false,
+                        true,
+                    ),
+                };
+                match res {
+                    Ok(saved) => {
+                        if let Ok(list) = app.db.list_web_engines() {
+                            let saved_idx = list.iter().position(|e| e.id == saved.id);
+                            app.ui.set_web_engines(list);
+                            if let Some(idx) = saved_idx {
+                                app.ui.web_engine_sel = idx;
+                                app.ui.ensure_web_engine_visible();
+                            }
+                        }
+                        app.ui.web_engine_error = None;
+                        app.show_toast("已保存搜索引擎");
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        app.ui.web_engine_error = Some(msg.clone());
+                        app.show_toast(msg);
+                    }
+                }
+            });
+        }
+        UiCommand::SetDefaultWebEngine(id) => {
+            App::with(|app| match app.db.set_default_web_engine(id) {
+                Ok(()) => {
+                    if let Ok(list) = app.db.list_web_engines() {
+                        app.ui.set_web_engines(list);
+                    }
+                    app.ui.web_engine_error = None;
+                    app.show_toast("已设为默认搜索引擎");
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    app.ui.web_engine_error = Some(msg.clone());
+                    app.show_toast(msg);
+                }
+            });
+        }
+        UiCommand::ToggleWebEngineEnabled { id, enabled } => {
+            App::with(|app| match app.db.toggle_web_engine_enabled(id, enabled) {
+                Ok(()) => {
+                    if let Ok(list) = app.db.list_web_engines() {
+                        app.ui.set_web_engines(list);
+                    }
+                    app.ui.web_engine_error = None;
+                    app.show_toast(if enabled { "已启用" } else { "已停用" });
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    app.ui.web_engine_error = Some(msg.clone());
+                    app.show_toast(msg);
+                }
+            });
+        }
+        UiCommand::DeleteWebEngine(id) => {
+            App::with(|app| match app.db.delete_web_engine(id) {
+                Ok(()) => {
+                    if let Ok(list) = app.db.list_web_engines() {
+                        app.ui.set_web_engines(list);
+                    }
+                    app.ui.web_engine_error = None;
+                    app.show_toast("已删除");
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    app.ui.web_engine_error = Some(msg.clone());
+                    app.show_toast(msg);
+                }
+            });
+        }
+        UiCommand::ReorderWebEngines(ids) => {
+            App::with(|app| match app.db.reorder_web_engines(&ids) {
+                Ok(()) => {
+                    if let Ok(list) = app.db.list_web_engines() {
+                        app.ui.set_web_engines(list);
+                    }
+                    app.ui.web_engine_error = None;
+                    app.invalidate();
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    app.ui.web_engine_error = Some(msg.clone());
+                    app.show_toast(msg);
+                }
+            });
+        }
+        UiCommand::ResetWebEngines => {
+            App::with(|app| match app.db.reset_web_engines_to_defaults() {
+                Ok(list) => {
+                    app.ui.set_web_engines(list);
+                    app.ui.web_engine_sel = 0;
+                    app.ui.web_engine_scroll = 0;
+                    app.ui.web_engine_error = None;
+                    app.show_toast("已恢复默认搜索引擎");
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    app.ui.web_engine_error = Some(msg.clone());
+                    app.show_toast(msg);
+                }
+            });
+        }
     }
 }
 
@@ -842,12 +971,13 @@ pub unsafe fn spawn_search(hwnd: HWND) {
             q,
             app.ui.shortcuts.clone(),
             app.ui.installed_apps.clone(),
+            app.ui.web_engines.clone(),
             app.ui.settings.max_results,
         ))
     })
     .flatten();
 
-    let Some((query, shortcuts, installed, max_results)) = params else {
+    let Some((query, shortcuts, installed, web_engines, max_results)) = params else {
         return;
     };
     let seq = SEARCH_SEQ.load(Ordering::Relaxed);
@@ -860,6 +990,7 @@ pub unsafe fn spawn_search(hwnd: HWND) {
         query,
         shortcuts,
         installed,
+        web_engines,
         max_results,
     });
     cv.notify_one();
@@ -1382,6 +1513,7 @@ mod tests {
             query: query.to_string(),
             shortcuts: Vec::new(),
             installed: Vec::new(),
+            web_engines: Vec::new(),
             max_results: 20,
         };
 

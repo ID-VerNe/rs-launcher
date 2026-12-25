@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use launcher::ui_paint::{F_INPUT, F_NAME};
-use launcher::ui_state::{self, AddTab, EditField, UrlField, ViewMode};
+use launcher::ui_state::{self, AddTab, EditField, UrlField, ViewMode, WebEngineField};
 
 use crate::App;
 
@@ -249,6 +249,34 @@ pub unsafe fn update_ime_position(hwnd: HWND) {
                 let comp_y = app.px(r.top + (r.height() - 18) / 2);
                 let cand_y = app.px(r.bottom + 2);
                 ((x, comp_y), (x, cand_y))
+            }
+            ViewMode::WebEngines => {
+                if let Some(form) = &app.ui.web_engine_form {
+                    let (win_w, _) = app.ui.window_size();
+                    let r = ui_state::web_engine_field_rect_w(form.focus, win_w);
+                    let (text, edit) = match form.focus {
+                        WebEngineField::Label => (form.label.as_str(), &form.label_edit),
+                        WebEngineField::Keyword => (form.keyword.as_str(), &form.keyword_edit),
+                        WebEngineField::UrlTemplate => {
+                            (form.url_template.as_str(), &form.url_template_edit)
+                        }
+                        WebEngineField::HomeUrl => (form.home_url.as_str(), &form.home_url_edit),
+                    };
+                    let left_px = app.px(r.left + 12);
+                    let right_px = app.px(r.right - 16);
+                    let prefix = edit.prefix_to_cursor(text);
+                    let text_w = measure_text_px(hwnd, app.fonts[F_NAME], prefix);
+                    let x = (left_px + text_w).min(right_px.max(left_px));
+                    let comp_y = app.px(r.top + (r.height() - 18) / 2);
+                    let cand_y = app.px(r.bottom + 2);
+                    ((x, comp_y), (x, cand_y))
+                } else {
+                    let x = app.px(ui_state::OUTER_PAD + 42);
+                    (
+                        (x, app.px(ui_state::SEARCH_Y + 14)),
+                        (x, app.px(ui_state::SEARCH_Y + ui_state::SEARCH_H + 2)),
+                    )
+                }
             }
             _ => {
                 let x = app.px(ui_state::OUTER_PAD + 42);

@@ -6,17 +6,21 @@ use crate::model::{HotkeyMode, ResultSource, SearchResult, ShortcutKind, ThemeMo
 use super::UiState;
 use super::layout::{
     BACK_BTN_RECT, EDIT_CANCEL_BTN, PICK_FILE_BTN, PICK_FOLDER_BTN, SETTINGS_ROW_COUNT,
-    URL_SUBMIT_BTN, action_row_rect, add_portable_btn_h, add_sw_cell_rect, add_tab_rect,
-    gear_btn_rect_for_size, list_quick_btn_rects_w, list_row_rect_w, recent_chip_rect,
-    search_bar_rect_w, settings_admin_btn_rect_w, settings_autostart_toggle_rect_w,
-    settings_confirm_sys_toggle_rect_w, settings_everything_btn_rect_w,
-    settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_hotkey_custom_btn_rect_w,
-    settings_theme_btn_rect_w, settings_update_btn_rect_w, url_title_input_w, url_value_input_w,
+    SETTINGS_ROW_GAP, SETTINGS_ROW_H, URL_SUBMIT_BTN, action_row_rect, add_portable_btn_h,
+    add_sw_cell_rect, add_tab_rect, gear_btn_rect_for_size, list_quick_btn_rects_w,
+    list_row_rect_w, offset_rect_y, recent_chip_rect, search_bar_rect_w, settings_admin_btn_rect_w,
+    settings_autostart_toggle_rect_w, settings_confirm_sys_toggle_rect_w,
+    settings_everything_btn_rect_w, settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w,
+    settings_hotkey_custom_btn_rect_w, settings_theme_btn_rect_w, settings_update_btn_rect_w,
+    settings_web_engines_btn_rect_w, url_title_input_w, url_value_input_w,
+    web_engine_action_btn_rect_w, web_engine_add_btn_rect_w, web_engine_cancel_btn_rect,
+    web_engine_field_rect_w, web_engine_reset_btn_rect_w, web_engine_row_rect_w,
+    web_engine_row_toggle_rect_w, web_engine_save_btn_rect,
 };
 use super::presentation::{result_can_pin, result_can_reveal, result_supports_action_panel};
 use super::types::{
     ActionItem, AddTab, EditField, FilesBtn, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand,
-    UrlField, ViewMode,
+    UrlField, ViewMode, WebEngineAction, WebEngineField, WebEngineForm, WebEngineHit,
 };
 
 impl UiState {
@@ -92,57 +96,187 @@ impl UiState {
 
     pub fn hit_test_settings(&self, x: i32, y: i32) -> Option<SettingsHit> {
         let (win_w, _) = self.window_size();
-        for mode in [HotkeyMode::AltSpace, HotkeyMode::DoubleCtrl] {
-            if settings_hotkey_btn_rect_w(mode, win_w).contains(x, y) {
-                return Some(SettingsHit::Hotkey(mode));
+        let scroll = self.settings_scroll;
+        let vis = self.settings_visible_rows();
+        let dy = -(scroll as i32) * (SETTINGS_ROW_H + SETTINGS_ROW_GAP);
+        let row_vis = |r: usize| r >= scroll && r < scroll + vis;
+
+        if row_vis(0) {
+            for mode in [HotkeyMode::AltSpace, HotkeyMode::DoubleCtrl] {
+                if offset_rect_y(settings_hotkey_btn_rect_w(mode, win_w), dy).contains(x, y) {
+                    return Some(SettingsHit::Hotkey(mode));
+                }
+            }
+            if offset_rect_y(settings_hotkey_custom_btn_rect_w(win_w), dy).contains(x, y) {
+                return Some(SettingsHit::HotkeyCustom);
             }
         }
-        if settings_hotkey_custom_btn_rect_w(win_w).contains(x, y) {
-            return Some(SettingsHit::HotkeyCustom);
-        }
-        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
-            if settings_theme_btn_rect_w(mode, win_w).contains(x, y) {
-                return Some(SettingsHit::Theme(mode));
+        if row_vis(1) {
+            for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
+                if offset_rect_y(settings_theme_btn_rect_w(mode, win_w), dy).contains(x, y) {
+                    return Some(SettingsHit::Theme(mode));
+                }
             }
         }
-        if settings_autostart_toggle_rect_w(win_w).contains(x, y) {
+        if row_vis(2) && offset_rect_y(settings_autostart_toggle_rect_w(win_w), dy).contains(x, y) {
             return Some(SettingsHit::AutostartToggle);
         }
-        if settings_confirm_sys_toggle_rect_w(win_w).contains(x, y) {
+        if row_vis(4) && offset_rect_y(settings_confirm_sys_toggle_rect_w(win_w), dy).contains(x, y)
+        {
             return Some(SettingsHit::ConfirmSysCommandsToggle);
         }
         // Disabled steppers (already at min/max) are not hit-testable so clicking them is a
         // no-op and never emits a redundant `UpdateSettings` command.
-        let cols = self.grid_cols();
-        let (cm, _, cp) = settings_grid_stepper_rects_w(false, win_w);
-        if cm.contains(x, y) && cols > crate::model::MIN_GRID_COLS {
-            return Some(SettingsHit::GridCols(-1));
+        if row_vis(3) {
+            let cols = self.grid_cols();
+            let (cm, _, cp) = settings_grid_stepper_rects_w(false, win_w);
+            if offset_rect_y(cm, dy).contains(x, y) && cols > crate::model::MIN_GRID_COLS {
+                return Some(SettingsHit::GridCols(-1));
+            }
+            if offset_rect_y(cp, dy).contains(x, y) && cols < crate::model::MAX_GRID_COLS {
+                return Some(SettingsHit::GridCols(1));
+            }
+            let rows = self.grid_rows();
+            let (rm, _, rp) = settings_grid_stepper_rects_w(true, win_w);
+            if offset_rect_y(rm, dy).contains(x, y) && rows > crate::model::MIN_GRID_ROWS {
+                return Some(SettingsHit::GridRows(-1));
+            }
+            if offset_rect_y(rp, dy).contains(x, y) && rows < crate::model::MAX_GRID_ROWS {
+                return Some(SettingsHit::GridRows(1));
+            }
         }
-        if cp.contains(x, y) && cols < crate::model::MAX_GRID_COLS {
-            return Some(SettingsHit::GridCols(1));
-        }
-        let rows = self.grid_rows();
-        let (rm, _, rp) = settings_grid_stepper_rects_w(true, win_w);
-        if rm.contains(x, y) && rows > crate::model::MIN_GRID_ROWS {
-            return Some(SettingsHit::GridRows(-1));
-        }
-        if rp.contains(x, y) && rows < crate::model::MAX_GRID_ROWS {
-            return Some(SettingsHit::GridRows(1));
-        }
-        if matches!(
-            self.everything_status,
-            EverythingStatus::StartFailed { .. } | EverythingStatus::NotInstalled
-        ) && settings_everything_btn_rect_w(win_w).contains(x, y)
+        if row_vis(5)
+            && matches!(
+                self.everything_status,
+                EverythingStatus::StartFailed { .. } | EverythingStatus::NotInstalled
+            )
+            && offset_rect_y(settings_everything_btn_rect_w(win_w), dy).contains(x, y)
         {
             return Some(SettingsHit::EverythingAction);
         }
-        if !self.is_admin && settings_admin_btn_rect_w(win_w).contains(x, y) {
+        if row_vis(6)
+            && !self.is_admin
+            && offset_rect_y(settings_admin_btn_rect_w(win_w), dy).contains(x, y)
+        {
             return Some(SettingsHit::RestartAsAdmin);
         }
-        if !self.update_status.is_busy() && settings_update_btn_rect_w(win_w).contains(x, y) {
+        if row_vis(7)
+            && !self.update_status.is_busy()
+            && offset_rect_y(settings_update_btn_rect_w(win_w), dy).contains(x, y)
+        {
             return Some(SettingsHit::UpdateAction);
         }
+        if row_vis(8) && offset_rect_y(settings_web_engines_btn_rect_w(win_w), dy).contains(x, y) {
+            return Some(SettingsHit::OpenWebEngines);
+        }
         None
+    }
+
+    pub fn web_engine_action_enabled(&self, action: WebEngineAction) -> bool {
+        let Some(eng) = self.web_engines.get(self.web_engine_sel) else {
+            return false;
+        };
+        match action {
+            WebEngineAction::SetDefault => !eng.is_default,
+            WebEngineAction::ToggleEnabled => !eng.is_default,
+            WebEngineAction::Edit => true,
+            WebEngineAction::MoveUp => self.web_engine_sel > 0,
+            WebEngineAction::MoveDown => self.web_engine_sel + 1 < self.web_engines.len(),
+            WebEngineAction::Delete => !eng.is_default,
+        }
+    }
+
+    pub fn hit_test_web_engines(&self, x: i32, y: i32) -> Option<WebEngineHit> {
+        let (win_w, win_h) = self.window_size();
+        if self.web_engine_form.is_some() {
+            for field in WebEngineField::ALL {
+                if web_engine_field_rect_w(field, win_w).contains(x, y) {
+                    return Some(WebEngineHit::FormField(field));
+                }
+            }
+            if web_engine_save_btn_rect().contains(x, y) {
+                return Some(WebEngineHit::FormSave);
+            }
+            if web_engine_cancel_btn_rect().contains(x, y) {
+                return Some(WebEngineHit::FormCancel);
+            }
+            return None;
+        }
+        if web_engine_add_btn_rect_w(win_w).contains(x, y) {
+            return Some(WebEngineHit::AddBtn);
+        }
+        if web_engine_reset_btn_rect_w(win_w).contains(x, y) {
+            return Some(WebEngineHit::ResetBtn);
+        }
+        let vis = self.web_engine_visible_rows();
+        for vr in 0..vis {
+            let idx = self.web_engine_scroll + vr;
+            if idx >= self.web_engines.len() {
+                break;
+            }
+            if !self.web_engines[idx].is_default
+                && web_engine_row_toggle_rect_w(vr, win_w).contains(x, y)
+            {
+                return Some(WebEngineHit::RowToggle(idx));
+            }
+            if web_engine_row_rect_w(vr, win_w).contains(x, y) {
+                return Some(WebEngineHit::Row(idx));
+            }
+        }
+        for action in WebEngineAction::ALL {
+            if self.web_engine_action_enabled(action)
+                && web_engine_action_btn_rect_w(action, win_w, win_h).contains(x, y)
+            {
+                return Some(WebEngineHit::Action(action));
+            }
+        }
+        None
+    }
+
+    /// Validates the active WebEngine add/edit form fields.
+    /// Returns `Ok((editing_id, keyword, label, url_template, home_url))` or `Err(message)`.
+    pub fn validate_web_engine_form(
+        &self,
+    ) -> Result<(Option<i64>, String, String, String, String), String> {
+        let Some(form) = &self.web_engine_form else {
+            return Err("未打开编辑表单".to_string());
+        };
+        let label = form.label.trim();
+        if label.is_empty() {
+            return Err("请输入搜索引擎名称".to_string());
+        }
+        let kw = form.keyword.trim().to_ascii_lowercase();
+        if kw.chars().any(char::is_whitespace) {
+            return Err("关键词不能包含空格".to_string());
+        }
+        if !kw.is_empty()
+            && self
+                .web_engines
+                .iter()
+                .any(|e| Some(e.id) != form.editing_id && e.keyword.eq_ignore_ascii_case(&kw))
+        {
+            return Err(format!("关键词 \"{kw}\" 已存在"));
+        }
+        let tpl = form.url_template.trim();
+        if !crate::search::web::is_valid_http_url(tpl) {
+            return Err("搜索 URL 必须以 http:// 或 https:// 开头".to_string());
+        }
+        let home_raw = form.home_url.trim();
+        let home = if home_raw.is_empty() {
+            crate::search::web::derive_home_url(tpl)
+                .ok_or_else(|| "无法从搜索 URL 提取主页地址".to_string())?
+        } else if !crate::search::web::is_valid_http_url(home_raw) {
+            return Err("主页 URL 必须以 http:// 或 https:// 开头".to_string());
+        } else {
+            home_raw.to_string()
+        };
+        Ok((
+            form.editing_id,
+            kw,
+            label.to_string(),
+            tpl.to_string(),
+            home,
+        ))
     }
 
     // ── URL validation ───────────────────────────────────────────────────────────────────────────
@@ -305,6 +439,13 @@ impl UiState {
                     None
                 }
             }
+            ViewMode::WebEngines => {
+                if BACK_BTN_RECT.contains(x, y) {
+                    Some(HoverTarget::Back)
+                } else {
+                    self.hit_test_web_engines(x, y).map(HoverTarget::WebEngine)
+                }
+            }
         }
     }
 
@@ -340,6 +481,7 @@ impl UiState {
             ViewMode::AddView(tab) => self.handle_click_add(tab, x, y),
             ViewMode::Settings => self.handle_click_settings(x, y),
             ViewMode::EditShortcut => self.handle_click_edit_shortcut(x, y),
+            ViewMode::WebEngines => self.handle_click_web_engines(x, y),
         }
     }
 
@@ -572,6 +714,10 @@ impl UiState {
                 self.settings_focus = 6;
                 return UiCommand::UpdateAction;
             }
+            Some(SettingsHit::OpenWebEngines) => {
+                self.open_web_engines();
+                return UiCommand::None;
+            }
             None => false,
         };
         if changed {
@@ -583,6 +729,143 @@ impl UiState {
             UiCommand::SetHotkeyRecording(false)
         } else {
             UiCommand::None
+        }
+    }
+
+    fn handle_click_web_engines(&mut self, x: i32, y: i32) -> UiCommand {
+        if BACK_BTN_RECT.contains(x, y) {
+            if self.web_engine_form.is_some() {
+                self.web_engine_form = None;
+            } else {
+                self.web_engine_error = None;
+                self.view = ViewMode::Settings;
+            }
+            return UiCommand::None;
+        }
+        let Some(hit) = self.hit_test_web_engines(x, y) else {
+            return UiCommand::None;
+        };
+        match hit {
+            WebEngineHit::AddBtn => {
+                self.web_engine_error = None;
+                self.web_engine_form = Some(WebEngineForm::new_empty());
+                UiCommand::None
+            }
+            WebEngineHit::ResetBtn => {
+                self.web_engine_error = None;
+                UiCommand::ResetWebEngines
+            }
+            WebEngineHit::Row(idx) => {
+                self.web_engine_sel = idx;
+                self.web_engine_error = None;
+                UiCommand::None
+            }
+            WebEngineHit::RowToggle(idx) => {
+                self.web_engine_sel = idx;
+                self.web_engine_error = None;
+                if let Some(eng) = self.web_engines.get(idx)
+                    && !eng.is_default
+                {
+                    return UiCommand::ToggleWebEngineEnabled {
+                        id: eng.id,
+                        enabled: !eng.enabled,
+                    };
+                }
+                UiCommand::None
+            }
+            WebEngineHit::Action(action) => self.trigger_web_engine_action(action),
+            WebEngineHit::FormField(field) => {
+                if let Some(form) = &mut self.web_engine_form {
+                    form.focus = field;
+                }
+                UiCommand::None
+            }
+            WebEngineHit::FormSave => self.submit_web_engine_form(),
+            WebEngineHit::FormCancel => {
+                self.web_engine_form = None;
+                UiCommand::None
+            }
+        }
+    }
+
+    fn trigger_web_engine_action(&mut self, action: WebEngineAction) -> UiCommand {
+        self.web_engine_error = None;
+        let Some(eng) = self.web_engines.get(self.web_engine_sel).cloned() else {
+            return UiCommand::None;
+        };
+        match action {
+            WebEngineAction::SetDefault => {
+                if eng.is_default {
+                    UiCommand::None
+                } else {
+                    UiCommand::SetDefaultWebEngine(eng.id)
+                }
+            }
+            WebEngineAction::ToggleEnabled => {
+                if eng.is_default {
+                    self.web_engine_error = Some("不能停用当前默认搜索引擎".to_string());
+                    UiCommand::None
+                } else {
+                    UiCommand::ToggleWebEngineEnabled {
+                        id: eng.id,
+                        enabled: !eng.enabled,
+                    }
+                }
+            }
+            WebEngineAction::Edit => {
+                self.web_engine_form = Some(WebEngineForm::from_engine(&eng));
+                UiCommand::None
+            }
+            WebEngineAction::MoveUp => {
+                if self.web_engine_sel == 0 {
+                    return UiCommand::None;
+                }
+                let mut ids: Vec<i64> = self.web_engines.iter().map(|e| e.id).collect();
+                ids.swap(self.web_engine_sel - 1, self.web_engine_sel);
+                self.web_engine_sel -= 1;
+                self.ensure_web_engine_visible();
+                UiCommand::ReorderWebEngines(ids)
+            }
+            WebEngineAction::MoveDown => {
+                if self.web_engine_sel + 1 >= self.web_engines.len() {
+                    return UiCommand::None;
+                }
+                let mut ids: Vec<i64> = self.web_engines.iter().map(|e| e.id).collect();
+                ids.swap(self.web_engine_sel, self.web_engine_sel + 1);
+                self.web_engine_sel += 1;
+                self.ensure_web_engine_visible();
+                UiCommand::ReorderWebEngines(ids)
+            }
+            WebEngineAction::Delete => {
+                if eng.is_default {
+                    self.web_engine_error = Some("不能删除当前默认搜索引擎".to_string());
+                    UiCommand::None
+                } else {
+                    UiCommand::DeleteWebEngine(eng.id)
+                }
+            }
+        }
+    }
+
+    fn submit_web_engine_form(&mut self) -> UiCommand {
+        match self.validate_web_engine_form() {
+            Ok((id, keyword, label, url_template, home_url)) => {
+                self.web_engine_form = None;
+                self.web_engine_error = None;
+                UiCommand::SaveWebEngine {
+                    id,
+                    keyword,
+                    label,
+                    url_template,
+                    home_url,
+                }
+            }
+            Err(msg) => {
+                if let Some(form) = &mut self.web_engine_form {
+                    form.error = Some(msg);
+                }
+                UiCommand::None
+            }
         }
     }
 
@@ -653,6 +936,7 @@ impl UiState {
             ViewMode::AddView(tab) => self.handle_key_add(tab, key),
             ViewMode::Settings => self.handle_key_settings(key),
             ViewMode::EditShortcut => self.handle_key_edit_shortcut(key),
+            ViewMode::WebEngines => self.handle_key_web_engines(key),
         }
     }
 
@@ -1200,6 +1484,13 @@ impl UiState {
                 }
                 false
             }
+            8 => {
+                if key == Key::Enter {
+                    self.open_web_engines();
+                    return UiCommand::None;
+                }
+                false
+            }
             _ => false,
         };
 
@@ -1290,6 +1581,111 @@ impl UiState {
             prev_autostart,
         }
     }
+
+    fn handle_key_web_engines(&mut self, key: Key) -> UiCommand {
+        if self.web_engine_form.is_some() {
+            return self.handle_key_web_engine_form(key);
+        }
+        match key {
+            Key::Escape => {
+                self.web_engine_error = None;
+                self.view = ViewMode::Settings;
+                UiCommand::None
+            }
+            Key::Up => {
+                if self.web_engine_sel > 0 {
+                    self.web_engine_sel -= 1;
+                    self.ensure_web_engine_visible();
+                }
+                UiCommand::None
+            }
+            Key::Down => {
+                if self.web_engine_sel + 1 < self.web_engines.len() {
+                    self.web_engine_sel += 1;
+                    self.ensure_web_engine_visible();
+                }
+                UiCommand::None
+            }
+            Key::Home => {
+                self.web_engine_sel = 0;
+                self.ensure_web_engine_visible();
+                UiCommand::None
+            }
+            Key::End => {
+                self.web_engine_sel = self.web_engines.len().saturating_sub(1);
+                self.ensure_web_engine_visible();
+                UiCommand::None
+            }
+            Key::Enter => self.trigger_web_engine_action(WebEngineAction::Edit),
+            _ => UiCommand::None,
+        }
+    }
+
+    fn handle_key_web_engine_form(&mut self, key: Key) -> UiCommand {
+        match key {
+            Key::Escape => {
+                self.web_engine_form = None;
+                UiCommand::None
+            }
+            Key::Tab | Key::Down => {
+                if let Some(form) = &mut self.web_engine_form {
+                    form.focus = form.focus.next();
+                }
+                UiCommand::None
+            }
+            Key::Up => {
+                if let Some(form) = &mut self.web_engine_form {
+                    form.focus = form.focus.prev();
+                }
+                UiCommand::None
+            }
+            Key::Enter => self.submit_web_engine_form(),
+            Key::Backspace => {
+                if let Some(form) = &mut self.web_engine_form {
+                    form.error = None;
+                    match form.focus {
+                        WebEngineField::Label => {
+                            form.label_edit.backspace(&mut form.label);
+                        }
+                        WebEngineField::Keyword => {
+                            form.keyword_edit.backspace(&mut form.keyword);
+                        }
+                        WebEngineField::UrlTemplate => {
+                            form.url_template_edit.backspace(&mut form.url_template);
+                        }
+                        WebEngineField::HomeUrl => {
+                            form.home_url_edit.backspace(&mut form.home_url);
+                        }
+                    }
+                }
+                UiCommand::None
+            }
+            Key::Char(c) if !c.is_control() => {
+                let mut buf = [0u8; 4];
+                let ch_s = c.encode_utf8(&mut buf);
+                if let Some(form) = &mut self.web_engine_form {
+                    form.error = None;
+                    match form.focus {
+                        WebEngineField::Label => {
+                            form.label_edit.insert_str(&mut form.label, ch_s, 60);
+                        }
+                        WebEngineField::Keyword => {
+                            form.keyword_edit.insert_str(&mut form.keyword, ch_s, 32);
+                        }
+                        WebEngineField::UrlTemplate => {
+                            form.url_template_edit
+                                .insert_str(&mut form.url_template, ch_s, 400);
+                        }
+                        WebEngineField::HomeUrl => {
+                            form.home_url_edit.insert_str(&mut form.home_url, ch_s, 300);
+                        }
+                    }
+                }
+                UiCommand::None
+            }
+            _ => UiCommand::None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1312,6 +1708,7 @@ enum HoverTarget {
     Settings(SettingsHit),
     EditSave,
     EditCancel,
+    WebEngine(WebEngineHit),
 }
 
 #[cfg(test)]
@@ -2156,9 +2553,9 @@ mod tests {
         assert!(!s.settings.confirm_sys_commands);
         assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
 
-        // All 8 settings rows stay cleanly above the footer at default WIN_H.
+        // All 9 settings rows stay cleanly above the footer at default WIN_H.
         let last_row =
-            crate::ui_state::layout::settings_row_rect_w(7, crate::ui_state::layout::WIN_W);
+            crate::ui_state::layout::settings_row_rect_w(8, crate::ui_state::layout::WIN_W);
         assert!(
             last_row.bottom <= crate::ui_state::layout::WIN_H - crate::ui_state::layout::FOOTER_H
         );
@@ -2181,5 +2578,191 @@ mod tests {
                 shortcut_id: None,
             }
         );
+    }
+
+    #[test]
+    fn settings_opens_web_engines_row_and_preserves_min_window_size() {
+        let mut s = UiState::default();
+        s.settings.grid_cols = 4;
+        s.settings.grid_rows = 2;
+        s.open_settings();
+        assert_eq!(s.settings_scroll, 0);
+        assert_eq!(
+            s.window_size(),
+            (crate::ui_state::WIN_W, crate::ui_state::WIN_H)
+        );
+        // All 9 settings rows fit at the minimum window height.
+        assert_eq!(s.settings_visible_rows(), SETTINGS_ROW_COUNT);
+
+        let (win_w, _) = s.window_size();
+        let btn = settings_web_engines_btn_rect_w(win_w);
+        assert_eq!(
+            s.hit_test_settings(btn.left + 5, btn.top + 5),
+            Some(SettingsHit::OpenWebEngines)
+        );
+
+        let cmd = s.handle_click(btn.left + 5, btn.top + 5);
+        assert_eq!(cmd, UiCommand::None);
+        assert_eq!(s.view, ViewMode::WebEngines);
+        // Preserves minimum subview window size on small 4x2 grid.
+        assert_eq!(
+            s.window_size(),
+            (crate::ui_state::WIN_W, crate::ui_state::WIN_H)
+        );
+
+        // Escape returns to Settings.
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Settings);
+    }
+
+    #[test]
+    fn web_engines_list_navigation_actions_and_default_guards() {
+        let mut s = UiState::default();
+        s.open_web_engines();
+        assert_eq!(s.web_engine_sel, 0);
+        assert!(s.web_engines[0].is_default);
+
+        // Default engine cannot be set as default again, disabled, deleted, or moved up.
+        assert!(!s.web_engine_action_enabled(WebEngineAction::SetDefault));
+        assert!(!s.web_engine_action_enabled(WebEngineAction::ToggleEnabled));
+        assert!(!s.web_engine_action_enabled(WebEngineAction::Delete));
+        assert!(!s.web_engine_action_enabled(WebEngineAction::MoveUp));
+        assert!(s.web_engine_action_enabled(WebEngineAction::MoveDown));
+        assert!(s.web_engine_action_enabled(WebEngineAction::Edit));
+
+        // Move down to Google (`gg`, index 1).
+        s.handle_key(Key::Down);
+        assert_eq!(s.web_engine_sel, 1);
+        assert!(s.web_engine_action_enabled(WebEngineAction::SetDefault));
+        assert!(s.web_engine_action_enabled(WebEngineAction::ToggleEnabled));
+        assert!(s.web_engine_action_enabled(WebEngineAction::Delete));
+        assert!(s.web_engine_action_enabled(WebEngineAction::MoveUp));
+
+        let (win_w, win_h) = s.window_size();
+
+        // Click "Set Default".
+        let def_btn = web_engine_action_btn_rect_w(WebEngineAction::SetDefault, win_w, win_h);
+        assert_eq!(
+            s.handle_click(def_btn.left + 4, def_btn.top + 4),
+            UiCommand::SetDefaultWebEngine(s.web_engines[1].id)
+        );
+
+        // Click per-row toggle on index 1.
+        let toggle_r = web_engine_row_toggle_rect_w(1, win_w);
+        assert_eq!(
+            s.handle_click(toggle_r.left + 4, toggle_r.top + 4),
+            UiCommand::ToggleWebEngineEnabled {
+                id: s.web_engines[1].id,
+                enabled: false,
+            }
+        );
+
+        // Click "Move Up" emits ReorderWebEngines with indices 0 and 1 swapped.
+        let expected_ids = vec![
+            s.web_engines[1].id,
+            s.web_engines[0].id,
+            s.web_engines[2].id,
+            s.web_engines[3].id,
+            s.web_engines[4].id,
+        ];
+        let up_btn = web_engine_action_btn_rect_w(WebEngineAction::MoveUp, win_w, win_h);
+        assert_eq!(
+            s.handle_click(up_btn.left + 4, up_btn.top + 4),
+            UiCommand::ReorderWebEngines(expected_ids)
+        );
+        assert_eq!(s.web_engine_sel, 0);
+
+        // Select index 2 and click Delete.
+        s.web_engine_sel = 2;
+        let del_btn = web_engine_action_btn_rect_w(WebEngineAction::Delete, win_w, win_h);
+        assert_eq!(
+            s.handle_click(del_btn.left + 4, del_btn.top + 4),
+            UiCommand::DeleteWebEngine(s.web_engines[2].id)
+        );
+
+        // Click Reset to Defaults.
+        let reset_btn = web_engine_reset_btn_rect_w(win_w);
+        assert_eq!(
+            s.handle_click(reset_btn.left + 4, reset_btn.top + 4),
+            UiCommand::ResetWebEngines
+        );
+    }
+
+    #[test]
+    fn web_engines_form_validates_inline_and_submits_custom_engine() {
+        let mut s = UiState::default();
+        s.open_web_engines();
+        let (win_w, _) = s.window_size();
+
+        // Click "+ Add" opens empty form.
+        let add_btn = web_engine_add_btn_rect_w(win_w);
+        assert_eq!(
+            s.handle_click(add_btn.left + 4, add_btn.top + 4),
+            UiCommand::None
+        );
+        assert!(s.web_engine_form.is_some());
+
+        // Submitting empty form sets inline validation error without closing form.
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.web_engine_form.as_ref().unwrap().error.is_some());
+
+        // Type label "Stack Overflow".
+        for c in "Stack Overflow".chars() {
+            s.handle_key(Key::Char(c));
+        }
+        assert!(s.web_engine_form.as_ref().unwrap().error.is_none());
+
+        // Tab to keyword and enter duplicate "gh" -> inline error.
+        s.handle_key(Key::Tab);
+        for c in "gh".chars() {
+            s.handle_key(Key::Char(c));
+        }
+        s.handle_key(Key::Tab);
+        for c in "https://stackoverflow.com/search?q={q}".chars() {
+            s.handle_key(Key::Char(c));
+        }
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(
+            s.web_engine_form
+                .as_ref()
+                .unwrap()
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("已存在")
+        );
+
+        // Fix keyword to "so", test invalid URL scheme first.
+        if let Some(form) = &mut s.web_engine_form {
+            form.keyword = "so".into();
+            form.url_template = "cmd:calc".into();
+        }
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(
+            s.web_engine_form
+                .as_ref()
+                .unwrap()
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("http://")
+        );
+
+        // Fix URL template -> valid submission with auto-derived home_url.
+        if let Some(form) = &mut s.web_engine_form {
+            form.url_template = "https://stackoverflow.com/search?q={q}".into();
+        }
+        let cmd = s.handle_key(Key::Enter);
+        assert_eq!(
+            cmd,
+            UiCommand::SaveWebEngine {
+                id: None,
+                keyword: "so".into(),
+                label: "Stack Overflow".into(),
+                url_template: "https://stackoverflow.com/search?q={q}".into(),
+                home_url: "https://stackoverflow.com/".into(),
+            }
+        );
+        assert!(s.web_engine_form.is_none());
     }
 }

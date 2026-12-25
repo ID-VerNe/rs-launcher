@@ -15,7 +15,7 @@ pub use text_edit::TextEdit;
 pub use types::*;
 
 use crate::everything_mgr::EverythingStatus;
-use crate::model::{AppSettings, FileMeta, SearchResult, Shortcut};
+use crate::model::{AppSettings, FileMeta, SearchResult, Shortcut, WebEngine};
 use grid::clamp_scroll_window;
 
 #[derive(Debug, Clone)]
@@ -57,6 +57,7 @@ pub struct UiState {
     pub hotkey_recording: bool,
     pub settings_focus: usize,
     pub settings_grid_axis_rows: bool,
+    pub settings_scroll: usize,
     pub edit_shortcut_id: Option<i64>,
     pub edit_shortcut_kind: crate::model::ShortcutKind,
     pub edit_shortcut_icon: Option<String>,
@@ -66,6 +67,11 @@ pub struct UiState {
     pub edit_target_edit: TextEdit,
     pub edit_focus: EditField,
     pub edit_error: Option<String>,
+    pub web_engines: Vec<WebEngine>,
+    pub web_engine_sel: usize,
+    pub web_engine_scroll: usize,
+    pub web_engine_form: Option<WebEngineForm>,
+    pub web_engine_error: Option<String>,
     /// `true` while phase 2 (Everything IPC) for the current query is still in flight, i.e. the
     /// rendered `results` are the fast local phase-1 batch and a merged refresh will follow.
     pub search_pending: bool,
@@ -123,6 +129,7 @@ impl UiState {
             hotkey_recording: false,
             settings_focus: 0,
             settings_grid_axis_rows: false,
+            settings_scroll: 0,
             edit_shortcut_id: None,
             edit_shortcut_kind: crate::model::ShortcutKind::App,
             edit_shortcut_icon: None,
@@ -132,6 +139,11 @@ impl UiState {
             edit_target_edit: TextEdit::new(),
             edit_focus: EditField::Name,
             edit_error: None,
+            web_engines: crate::search::web::default_web_engines(),
+            web_engine_sel: 0,
+            web_engine_scroll: 0,
+            web_engine_form: None,
+            web_engine_error: None,
             search_pending: false,
             is_admin: false,
             storage_temporary: false,
@@ -188,7 +200,8 @@ impl UiState {
             ViewMode::Settings
             | ViewMode::ActionPanel
             | ViewMode::AddView(_)
-            | ViewMode::EditShortcut => (w.max(WIN_W), h.max(WIN_H)),
+            | ViewMode::EditShortcut
+            | ViewMode::WebEngines => (w.max(WIN_W), h.max(WIN_H)),
             ViewMode::Grid | ViewMode::SearchList => (w, h),
         }
     }
@@ -224,6 +237,55 @@ impl UiState {
         self.add_sw_scroll_row = 0;
     }
 
+    /// Dynamic visible row capacity for `Settings` based on current window height.
+    pub fn settings_visible_rows(&self) -> usize {
+        let (_, win_h) = self.window_size();
+        ((win_h - FOOTER_H - SETTINGS_ROW_Y0 + SETTINGS_ROW_GAP)
+            / (SETTINGS_ROW_H + SETTINGS_ROW_GAP))
+            .max(1) as usize
+    }
+
+    /// Dynamic visible row capacity for `ViewMode::WebEngines` list based on current window height.
+    pub fn web_engine_visible_rows(&self) -> usize {
+        let (_, win_h) = self.window_size();
+        let avail = win_h - FOOTER_H - WEB_ENGINE_ACTION_BAR_H - 12 - WEB_ENGINE_LIST_Y0;
+        ((avail + WEB_ENGINE_ROW_GAP) / (WEB_ENGINE_ROW_H + WEB_ENGINE_ROW_GAP)).max(1) as usize
+    }
+
+    pub fn set_web_engines(&mut self, engines: Vec<WebEngine>) {
+        self.web_engines = engines;
+        if self.web_engines.is_empty() {
+            self.web_engine_sel = 0;
+            self.web_engine_scroll = 0;
+        } else {
+            self.web_engine_sel = self.web_engine_sel.min(self.web_engines.len() - 1);
+            self.ensure_web_engine_visible();
+        }
+    }
+
+    pub fn ensure_web_engine_visible(&mut self) {
+        let vis = self.web_engine_visible_rows();
+        clamp_scroll_window(
+            self.web_engine_sel,
+            &mut self.web_engine_scroll,
+            vis,
+            self.web_engines.len(),
+        );
+    }
+
+    pub fn open_web_engines(&mut self) {
+        self.hover_pos = None;
+        self.web_engine_form = None;
+        self.web_engine_error = None;
+        if !self.web_engines.is_empty() {
+            self.web_engine_sel = self.web_engine_sel.min(self.web_engines.len() - 1);
+        } else {
+            self.web_engine_sel = 0;
+        }
+        self.ensure_web_engine_visible();
+        self.view = ViewMode::WebEngines;
+    }
+
     pub fn is_target_pinned(&self, target: &str) -> bool {
         let needle = crate::model::normalize_target_key(target);
         self.shortcuts
@@ -253,7 +315,10 @@ impl UiState {
         self.files_focus = FilesBtn::File;
         self.settings_focus = 0;
         self.settings_grid_axis_rows = false;
+        self.settings_scroll = 0;
         self.clear_edit_shortcut();
+        self.web_engine_form = None;
+        self.web_engine_error = None;
         self.hover_pos = None;
         self.drag_src = None;
         self.drag_drop_cell = None;
@@ -448,6 +513,7 @@ impl UiState {
         self.hotkey_recording = false;
         self.settings_focus = 0;
         self.settings_grid_axis_rows = false;
+        self.settings_scroll = 0;
         self.pending_confirm_target = None;
         self.view = ViewMode::Settings;
     }
@@ -540,6 +606,21 @@ impl UiState {
                 let max_scroll = total_rows.saturating_sub(self.add_sw_visible_rows()) as isize;
                 self.add_sw_scroll_row =
                     (self.add_sw_scroll_row as isize + row_delta).clamp(0, max_scroll) as usize;
+            }
+            ViewMode::Settings => {
+                let max_scroll =
+                    SETTINGS_ROW_COUNT.saturating_sub(self.settings_visible_rows()) as isize;
+                self.settings_scroll =
+                    (self.settings_scroll as isize + row_delta).clamp(0, max_scroll) as usize;
+            }
+            ViewMode::WebEngines if self.web_engine_form.is_none() => {
+                let max_scroll = self
+                    .web_engines
+                    .len()
+                    .saturating_sub(self.web_engine_visible_rows())
+                    as isize;
+                self.web_engine_scroll =
+                    (self.web_engine_scroll as isize + row_delta).clamp(0, max_scroll) as usize;
             }
             _ => {}
         }
