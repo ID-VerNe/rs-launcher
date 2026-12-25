@@ -8,10 +8,14 @@ use crate::model::{SearchResult, ShortcutKind};
 use super::UiState;
 use super::layout::RECENT_MAX;
 
-/// Targets synthesized by the launcher itself (calculator, command mode, Windows Settings).
-/// They have no filesystem location and must never leak their internal scheme into the UI.
+/// Targets synthesized by the launcher itself (calculator, command mode, Windows Settings,
+/// system commands). They have no filesystem location and must never leak their internal scheme
+/// into the UI.
 pub fn is_virtual_target(target: &str) -> bool {
-    target.starts_with("calc:") || target.starts_with("cmd:") || target.starts_with("ms-settings:")
+    target.starts_with("calc:")
+        || target.starts_with("cmd:")
+        || target.starts_with("ms-settings:")
+        || target.starts_with("sys:")
 }
 
 /// True for web links (pinned URL shortcuts, omnibox URLs and `?` search rows).
@@ -61,10 +65,28 @@ pub fn result_subtitle(r: &SearchResult) -> String {
     if r.target.starts_with("ms-settings:") {
         return "Windows 设置".to_string();
     }
+    if r.target.starts_with("sys:") {
+        return crate::search::find_sys_command(&r.target)
+            .map(|cmd| cmd.subtitle)
+            .unwrap_or("系统命令")
+            .to_string();
+    }
     if is_web_query_row(r) {
         return "回车在浏览器中打开".to_string();
     }
     r.target.clone()
+}
+
+/// Subtitle for a rendered SearchList row, switching to an inline confirmation prompt while the
+/// selected destructive system command is awaiting a second Enter press.
+pub fn result_row_subtitle(state: &UiState, r: &SearchResult, is_selected: bool) -> String {
+    if is_selected && state.is_confirming_target(&r.target) {
+        if let Some(cmd) = crate::search::find_sys_command(&r.target) {
+            return format!("再次按 Enter 确认{} · Esc 取消", cmd.name);
+        }
+        return "再次按 Enter 确认执行 · Esc 取消".to_string();
+    }
+    result_subtitle(r)
 }
 
 /// Title + optional guidance line for the SearchList empty state.
@@ -155,6 +177,9 @@ pub fn search_list_footer_hint(state: &UiState) -> String {
     let Some(r) = state.results.get(state.list_sel) else {
         return "Esc 返回".to_string();
     };
+    if state.is_confirming_target(&r.target) {
+        return "↵ 确认执行   Esc 取消确认".to_string();
+    }
     if r.target.starts_with("calc:") {
         return "↵ 复制计算结果   Esc 返回".to_string();
     }
@@ -166,6 +191,15 @@ pub fn search_list_footer_hint(state: &UiState) -> String {
     }
     if r.target.starts_with("ms-settings:") {
         return "↑↓ 选择   ↵ 打开设置   Esc 返回".to_string();
+    }
+    if r.target.starts_with("sys:") {
+        return if state.settings.confirm_sys_commands
+            && crate::search::is_destructive_sys_target(&r.target)
+        {
+            "↑↓ 选择   ↵ 二次确认执行   Esc 返回".to_string()
+        } else {
+            "↑↓ 选择   ↵ 执行系统命令   Esc 返回".to_string()
+        };
     }
     if result_supports_action_panel(r) {
         "↑↓ 选择   ↵ 打开   Tab 更多操作   Esc 返回".to_string()
@@ -570,5 +604,73 @@ mod tests {
         // Off-screen selection has no visible row.
         s.list_scroll = 1;
         assert_eq!(s.selected_visible_row(), None);
+    }
+
+    #[test]
+    fn sys_rows_are_virtual_never_leak_scheme_and_show_confirmation_copy() {
+        let lock = row(
+            "锁屏",
+            "sys:lock",
+            ShortcutKind::App,
+            ResultSource::InstalledApp,
+        );
+        assert!(is_virtual_target(&lock.target));
+        assert!(!result_can_pin(&lock));
+        assert!(!result_can_reveal(&lock));
+        assert!(!result_supports_action_panel(&lock));
+        let lock_sub = result_subtitle(&lock);
+        assert_eq!(lock_sub, "锁定当前会话");
+        assert!(!lock_sub.contains("sys:"));
+
+        let shutdown = row(
+            "关机",
+            "sys:shutdown",
+            ShortcutKind::App,
+            ResultSource::InstalledApp,
+        );
+        assert!(is_virtual_target(&shutdown.target));
+        assert!(!result_can_pin(&shutdown));
+        assert!(!result_can_reveal(&shutdown));
+        assert!(!result_supports_action_panel(&shutdown));
+        assert_eq!(result_subtitle(&shutdown), "关闭电脑");
+        assert!(!result_subtitle(&shutdown).contains("sys:"));
+
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            query: "shutdown".into(),
+            results: vec![shutdown.clone(), lock.clone()],
+            ..Default::default()
+        };
+
+        // Confirmation enabled by default: destructive row hints two-step confirmation.
+        assert_eq!(result_row_subtitle(&s, &shutdown, true), "关闭电脑");
+        assert_eq!(
+            search_list_footer_hint(&s),
+            "↑↓ 选择   ↵ 二次确认执行   Esc 返回"
+        );
+
+        // Armed for confirmation: subtitle and footer switch to inline confirmation prompt.
+        s.pending_confirm_target = Some("sys:shutdown".into());
+        let armed_sub = result_row_subtitle(&s, &shutdown, true);
+        assert!(armed_sub.contains("再次按 Enter 确认关机"));
+        assert!(!armed_sub.contains("sys:"));
+        assert_eq!(result_row_subtitle(&s, &shutdown, false), "关闭电脑");
+        assert_eq!(search_list_footer_hint(&s), "↵ 确认执行   Esc 取消确认");
+
+        // Non-destructive row hints immediate execution.
+        s.pending_confirm_target = None;
+        s.list_sel = 1;
+        assert_eq!(
+            search_list_footer_hint(&s),
+            "↑↓ 选择   ↵ 执行系统命令   Esc 返回"
+        );
+
+        // Confirmation disabled in settings: destructive row also hints immediate execution.
+        s.list_sel = 0;
+        s.settings.confirm_sys_commands = false;
+        assert_eq!(
+            search_list_footer_hint(&s),
+            "↑↓ 选择   ↵ 执行系统命令   Esc 返回"
+        );
     }
 }

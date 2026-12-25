@@ -288,12 +288,13 @@ impl<J: Send + 'static> Drop for IconWorkerPool<J> {
 
 /// Resolves the canonical `(IconKey, is_http)` for a launcher target.
 ///
-/// Returns `None` for virtual targets (`ms-settings:`, `calc:`, `cmd:`) and invalid HTTP URLs
-/// that should be skipped without enqueueing an icon job.
+/// Returns `None` for virtual targets (`ms-settings:`, `calc:`, `cmd:`, `sys:`) and invalid HTTP
+/// URLs that should be skipped without enqueueing an icon job.
 pub fn icon_request_key(target: &str, large: bool) -> Option<(IconKey, bool)> {
     if target.starts_with("ms-settings:")
         || target.starts_with("calc:")
         || target.starts_with("cmd:")
+        || target.starts_with("sys:")
     {
         return None;
     }

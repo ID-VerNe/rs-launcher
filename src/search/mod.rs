@@ -3,6 +3,7 @@ pub mod everything_ipc;
 pub mod ranking;
 pub mod run_cmd;
 pub mod scanner;
+pub mod sys_cmd;
 pub mod web;
 pub mod win_settings;
 
@@ -20,6 +21,10 @@ pub use ranking::{
 };
 pub use run_cmd::try_run_cmd_result;
 pub use scanner::{default_app_scan_dirs, scan_dirs_for_apps, scan_installed_apps};
+pub use sys_cmd::{
+    SYS_COMMANDS, SysCommand, find_sys_command, is_destructive_sys_target, is_sys_target,
+    matching_sys_commands,
+};
 pub use web::{
     WebSearchHit, encode_query_component, is_omnibox_url, parse_direct_url, parse_web_search,
 };
@@ -73,14 +78,15 @@ pub fn search_instant(
         return (vec![cmd_row], true);
     }
 
-    let settings_hits = matching_settings(trimmed);
+    let mut builtin_hits = matching_sys_commands(trimmed);
+    builtin_hits.extend(matching_settings(trimmed));
     let now = current_unix_secs();
 
     let mut results = rank_results_with_extras_at(
         trimmed,
         shortcuts,
         installed_apps,
-        &settings_hits,
+        &builtin_hits,
         &[],
         max_results,
         now,
@@ -136,7 +142,8 @@ pub fn search_all_with_status(
         };
     }
 
-    let settings_hits = matching_settings(trimmed);
+    let mut builtin_hits = matching_sys_commands(trimmed);
+    builtin_hits.extend(matching_settings(trimmed));
     let now = current_unix_secs();
 
     if let Some(calc_row) = try_calc_result(trimmed) {
@@ -144,7 +151,7 @@ pub fn search_all_with_status(
             trimmed,
             shortcuts,
             installed_apps,
-            &settings_hits,
+            &builtin_hits,
             &[],
             max_results,
             now,
@@ -196,7 +203,7 @@ pub fn search_all_with_status(
         trimmed,
         shortcuts,
         installed_apps,
-        &settings_hits,
+        &builtin_hits,
         &everything_hits,
         max_results,
         now,
@@ -256,5 +263,58 @@ mod tests {
         let (url_rows, skip_url) = search_instant("github.com/rust-lang/rust", &[], &[], 10);
         assert!(!skip_url);
         assert_eq!(url_rows[0].target, "https://github.com/rust-lang/rust");
+    }
+
+    #[test]
+    fn search_instant_and_all_rank_sleep_sys_command_above_power_settings() {
+        for query in ["sleep", "睡眠"] {
+            let (instant, _) = search_instant(query, &[], &[], 10);
+            let sleep_pos = instant
+                .iter()
+                .position(|r| r.target == "sys:sleep")
+                .expect("sys:sleep in search_instant");
+            let settings_pos = instant
+                .iter()
+                .position(|r| r.target == "ms-settings:powersleep")
+                .expect("ms-settings:powersleep still present");
+            assert!(
+                sleep_pos < settings_pos,
+                "query `{query}`: sys:sleep ({sleep_pos}) should rank above ms-settings:powersleep ({settings_pos})"
+            );
+
+            let outcome = search_all_with_status(query, &[], &[], 10);
+            let all_sleep_pos = outcome
+                .results
+                .iter()
+                .position(|r| r.target == "sys:sleep")
+                .expect("sys:sleep in search_all_with_status");
+            let all_settings_pos = outcome
+                .results
+                .iter()
+                .position(|r| r.target == "ms-settings:powersleep")
+                .expect("ms-settings:powersleep in search_all_with_status");
+            assert!(all_sleep_pos < all_settings_pos);
+        }
+    }
+
+    #[test]
+    fn search_instant_returns_all_system_commands_bilingually() {
+        for (query, expected) in [
+            ("lock", "sys:lock"),
+            ("锁屏", "sys:lock"),
+            ("hibernate", "sys:hibernate"),
+            ("xiumian", "sys:hibernate"),
+            ("restart", "sys:restart"),
+            ("shutdown", "sys:shutdown"),
+            ("sign out", "sys:signout"),
+            ("recycle", "sys:recycle-open"),
+            ("empty recycle", "sys:recycle-empty"),
+        ] {
+            let (rows, _) = search_instant(query, &[], &[], 10);
+            assert!(
+                rows.iter().any(|r| r.target == expected),
+                "search_instant(`{query}`) missing `{expected}`"
+            );
+        }
     }
 }

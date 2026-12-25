@@ -33,6 +33,8 @@ pub struct UiState {
     pub recent_searches: Vec<String>,
     pub list_sel: usize,
     pub list_scroll: usize,
+    /// Target of a destructive `sys:` command awaiting a second Enter/click confirmation.
+    pub pending_confirm_target: Option<String>,
     pub action_sel: usize,
     pub action_target: Option<SearchResult>,
     pub action_meta: Option<FileMeta>,
@@ -99,6 +101,7 @@ impl UiState {
             recent_searches: Vec::new(),
             list_sel: 0,
             list_scroll: 0,
+            pending_confirm_target: None,
             action_sel: 0,
             action_target: None,
             action_meta: None,
@@ -236,6 +239,7 @@ impl UiState {
         self.results.clear();
         self.list_sel = 0;
         self.list_scroll = 0;
+        self.pending_confirm_target = None;
         self.search_pending = false;
         self.action_sel = 0;
         self.action_target = None;
@@ -295,6 +299,21 @@ impl UiState {
         self.results = results;
         self.list_sel = 0;
         self.list_scroll = 0;
+        self.pending_confirm_target = None;
+    }
+
+    pub fn clear_pending_confirm(&mut self) {
+        self.pending_confirm_target = None;
+    }
+
+    pub fn is_confirming_target(&self, target: &str) -> bool {
+        self.pending_confirm_target.as_deref() == Some(target)
+    }
+
+    pub fn is_selected_confirming(&self) -> bool {
+        self.results
+            .get(self.list_sel)
+            .is_some_and(|r| self.is_confirming_target(&r.target))
     }
 
     /// Stores recent search history (newest first); blanks are ignored and the list is capped
@@ -329,6 +348,7 @@ impl UiState {
         self.results.clear();
         self.list_sel = 0;
         self.list_scroll = 0;
+        self.pending_confirm_target = None;
         UiCommand::QueryChanged(self.query.clone())
     }
 
@@ -339,6 +359,7 @@ impl UiState {
         self.results.clear();
         self.list_sel = 0;
         self.list_scroll = 0;
+        self.pending_confirm_target = None;
         self.view = ViewMode::Grid;
         UiCommand::QueryChanged(String::new())
     }
@@ -353,6 +374,7 @@ impl UiState {
         if self.results.is_empty() {
             self.list_sel = 0;
             self.list_scroll = 0;
+            self.pending_confirm_target = None;
             return;
         }
         if let Some(target) = selected_target
@@ -363,6 +385,7 @@ impl UiState {
             return;
         }
         self.list_sel = self.list_sel.min(self.results.len() - 1);
+        self.pending_confirm_target = None;
         self.ensure_list_visible();
     }
 
@@ -402,6 +425,7 @@ impl UiState {
         self.view = ViewMode::AddView(tab);
         self.hover_pos = None;
         self.url_error = None;
+        self.pending_confirm_target = None;
         match tab {
             AddTab::Software => {
                 self.add_sw_filter.clear();
@@ -424,6 +448,7 @@ impl UiState {
         self.hotkey_recording = false;
         self.settings_focus = 0;
         self.settings_grid_axis_rows = false;
+        self.pending_confirm_target = None;
         self.view = ViewMode::Settings;
     }
 
@@ -482,6 +507,7 @@ impl UiState {
             self.view
         };
         self.hover_pos = None;
+        self.pending_confirm_target = None;
         let req_target = target.target.clone();
         let req_kind = target.kind;
         self.action_target = Some(target);

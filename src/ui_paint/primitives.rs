@@ -494,6 +494,18 @@ pub(crate) unsafe fn draw_item_icon(
         Some(("\u{E8EF}", (16, 185, 129)))
     } else if target.starts_with("cmd:") {
         Some(("\u{E756}", (51, 65, 85)))
+    } else if target.starts_with("sys:") {
+        Some(match target {
+            "sys:lock" => ("\u{E72E}", (59, 130, 246)),
+            "sys:sleep" => ("\u{E708}", (99, 102, 241)),
+            "sys:hibernate" => ("\u{E823}", (139, 92, 246)),
+            "sys:restart" => ("\u{E777}", (217, 119, 6)),
+            "sys:shutdown" => ("\u{E7E8}", (220, 38, 38)),
+            "sys:signout" => ("\u{F3B1}", (234, 88, 12)),
+            "sys:recycle-open" => ("\u{E74D}", (16, 185, 129)),
+            "sys:recycle-empty" => ("\u{E74D}", (220, 38, 38)),
+            _ => ("\u{E7E8}", (51, 65, 85)),
+        })
     } else {
         None
     };

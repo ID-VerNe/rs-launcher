@@ -12,6 +12,7 @@ const SHORTCUT_COLS: &str = "id, name, target, kind, icon_path, sort_order, use_
 const SETTING_HOTKEY: &str = "hotkey";
 const SETTING_THEME: &str = "theme";
 const SETTING_AUTOSTART: &str = "autostart";
+const SETTING_CONFIRM_SYS_COMMANDS: &str = "confirm_sys_commands";
 const SETTING_MAX_RESULTS: &str = "max_results";
 const SETTING_GRID_COLS: &str = "grid_cols";
 const SETTING_GRID_ROWS: &str = "grid_rows";
@@ -396,6 +397,10 @@ impl Database {
                 SETTING_AUTOSTART => {
                     settings.autostart = matches!(v.as_str(), "1" | "true" | "TRUE" | "yes");
                 }
+                SETTING_CONFIRM_SYS_COMMANDS => {
+                    settings.confirm_sys_commands =
+                        matches!(v.as_str(), "1" | "true" | "TRUE" | "yes");
+                }
                 SETTING_MAX_RESULTS => {
                     if let Ok(n) = v.parse::<usize>()
                         && n > 0
@@ -429,6 +434,15 @@ impl Database {
             (
                 SETTING_AUTOSTART,
                 if settings.autostart { "1" } else { "0" }.to_string(),
+            ),
+            (
+                SETTING_CONFIRM_SYS_COMMANDS,
+                if settings.confirm_sys_commands {
+                    "1"
+                } else {
+                    "0"
+                }
+                .to_string(),
             ),
             (SETTING_MAX_RESULTS, settings.max_results.max(1).to_string()),
             (
@@ -744,6 +758,7 @@ mod tests {
             hotkey: HotkeyMode::DoubleCtrl,
             theme: ThemeMode::Dark,
             autostart: true,
+            confirm_sys_commands: false,
             max_results: 25,
             grid_cols: 9,
             grid_rows: 5,

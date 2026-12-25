@@ -161,11 +161,22 @@ unsafe fn draw_row(
     let r = &ctx.state.results[idx];
     let row = ui_state::list_row_rect_w(vr, win_w);
     let is_sel = idx == ctx.state.list_sel;
+    let is_confirming = is_sel && ctx.state.is_confirming_target(&r.target);
 
     if is_sel {
         fill_round(g, ctx, row, RADIUS_ITEM, ctx.pal.list_sel);
         let bar_r = Rect::new(row.left + 3, row.top + 14, row.left + 6, row.bottom - 14);
-        fill_round(g, ctx, bar_r, 2, ctx.pal.accent);
+        fill_round(
+            g,
+            ctx,
+            bar_r,
+            2,
+            if is_confirming {
+                ctx.pal.danger
+            } else {
+                ctx.pal.accent
+            },
+        );
     } else if ctx.hovered(row) {
         fill_round(g, ctx, row, RADIUS_ITEM, ctx.pal.hover);
     }
@@ -200,11 +211,15 @@ unsafe fn draw_row(
         &r.name,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
-    let subtitle = ui_state::result_subtitle(r);
+    let subtitle = ui_state::result_row_subtitle(ctx.state, r, is_sel);
     draw_text(
         dc,
         ctx.fonts[F_SMALL],
-        ctx.pal.dim,
+        if is_confirming {
+            ctx.pal.danger
+        } else {
+            ctx.pal.dim
+        },
         ctx.rect(path_r),
         &subtitle,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,

@@ -98,11 +98,11 @@ pub const EDIT_CANCEL_BTN: Rect = Rect::new(260, 268, 360, 308);
 pub const PICK_FILE_BTN: Rect = Rect::new(112, 130, 312, 180);
 pub const PICK_FOLDER_BTN: Rect = Rect::new(340, 130, 540, 180);
 
-// Settings rows (7 rows: hotkey, theme, autostart, grid size, everything status, admin, updater)
-pub const SETTINGS_ROW_COUNT: usize = 7;
-pub const SETTINGS_ROW_Y0: i32 = 58;
-pub const SETTINGS_ROW_H: i32 = 42;
-pub const SETTINGS_ROW_GAP: i32 = 6;
+// Settings rows (8 rows: hotkey, theme, autostart, grid size, sys confirm, everything status, admin, updater)
+pub const SETTINGS_ROW_COUNT: usize = 8;
+pub const SETTINGS_ROW_Y0: i32 = 56;
+pub const SETTINGS_ROW_H: i32 = 38;
+pub const SETTINGS_ROW_GAP: i32 = 5;
 
 // 「新版本」 chip in the grid footer, left of the gear button. Shown only while an update
 // awaits user action (see `UiState::update_pending`), so a pending update is persistently
@@ -361,7 +361,7 @@ pub const fn settings_hotkey_btn_rect_w(mode: HotkeyMode, win_w: i32) -> Rect {
 
 pub const fn settings_theme_btn_rect_w(mode: ThemeMode, win_w: i32) -> Rect {
     let row = settings_row_rect_w(1, win_w);
-    let cy = row.top + (row.height() - 32) / 2;
+    let cy = row.top + (row.height() - 28) / 2;
     let w = 84;
     let right = row.right - 16;
     let gap = 8;
@@ -379,9 +379,20 @@ pub const fn settings_theme_btn_rect_w(mode: ThemeMode, win_w: i32) -> Rect {
 
 pub const fn settings_autostart_toggle_rect_w(win_w: i32) -> Rect {
     let row = settings_row_rect_w(2, win_w);
-    let cy = row.top + (row.height() - 28) / 2;
+    let cy = row.top + (row.height() - 26) / 2;
     let right = row.right - 18;
-    Rect::new(right - 52, cy, right, cy + 28)
+    Rect::new(right - 50, cy, right, cy + 26)
+}
+
+pub const fn settings_confirm_sys_toggle_rect() -> Rect {
+    settings_confirm_sys_toggle_rect_w(WIN_W)
+}
+
+pub const fn settings_confirm_sys_toggle_rect_w(win_w: i32) -> Rect {
+    let row = settings_row_rect_w(4, win_w);
+    let cy = row.top + (row.height() - 26) / 2;
+    let right = row.right - 18;
+    Rect::new(right - 50, cy, right, cy + 26)
 }
 
 /// Horizontal gap between the cols stepper group and the rows group (including its 「行」 label).
@@ -392,40 +403,40 @@ pub const SETTINGS_STEPPER_GROUP_GAP: i32 = 32;
 /// Returns `(minus_rect, value_rect, plus_rect)` for grid cols (left group) or rows (right group).
 pub const fn settings_grid_stepper_rects_w(is_rows: bool, win_w: i32) -> (Rect, Rect, Rect) {
     let row = settings_row_rect_w(3, win_w);
-    let cy = row.top + (row.height() - 30) / 2;
+    let cy = row.top + (row.height() - 28) / 2;
     let right = row.right - 16;
-    let btn_w = 30;
+    let btn_w = 28;
     let val_w = 38;
     let group_end = if is_rows {
         right
     } else {
         right - (btn_w * 2 + val_w) - SETTINGS_STEPPER_GROUP_GAP
     };
-    let plus = Rect::new(group_end - btn_w, cy, group_end, cy + 30);
-    let val = Rect::new(plus.left - val_w, cy, plus.left, cy + 30);
-    let minus = Rect::new(val.left - btn_w, cy, val.left, cy + 30);
+    let plus = Rect::new(group_end - btn_w, cy, group_end, cy + 28);
+    let val = Rect::new(plus.left - val_w, cy, plus.left, cy + 28);
+    let minus = Rect::new(val.left - btn_w, cy, val.left, cy + 28);
     (minus, val, plus)
 }
 
 pub const fn settings_status_badge_rect_w(row: usize, win_w: i32) -> Rect {
     let r = settings_row_rect_w(row, win_w);
-    Rect::new(r.right - 98, r.top + 8, r.right - 16, r.bottom - 8)
+    Rect::new(r.right - 98, r.top + 6, r.right - 16, r.bottom - 6)
 }
 
 pub const fn settings_everything_btn_rect_w(win_w: i32) -> Rect {
-    let row = settings_row_rect_w(4, win_w);
+    let row = settings_row_rect_w(5, win_w);
     let cy = row.top + (row.height() - 28) / 2;
     Rect::new(row.right - 120, cy, row.right - 16, cy + 28)
 }
 
 pub const fn settings_admin_btn_rect_w(win_w: i32) -> Rect {
-    let row = settings_row_rect_w(5, win_w);
-    let cy = row.top + (row.height() - 30) / 2;
-    Rect::new(row.right - 148, cy, row.right - 16, cy + 30)
+    let row = settings_row_rect_w(6, win_w);
+    let cy = row.top + (row.height() - 28) / 2;
+    Rect::new(row.right - 148, cy, row.right - 16, cy + 28)
 }
 
 pub const fn settings_update_btn_rect_w(win_w: i32) -> Rect {
-    let row = settings_row_rect_w(6, win_w);
+    let row = settings_row_rect_w(7, win_w);
     let cy = row.top + (row.height() - 28) / 2;
     Rect::new(row.right - 120, cy, row.right - 16, cy + 28)
 }

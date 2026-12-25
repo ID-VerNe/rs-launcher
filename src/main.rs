@@ -55,6 +55,7 @@ pub(crate) const WM_UPDATE_STATUS: u32 = WM_APP + 9;
 pub(crate) const WM_LAUNCH_DONE: u32 = WM_APP + 10;
 pub(crate) const WM_DROP_DONE: u32 = WM_APP + 11;
 pub(crate) const WM_SHELL_ACTION_DONE: u32 = WM_APP + 12;
+pub(crate) const WM_SYS_CMD_DONE: u32 = WM_APP + 13;
 
 const VK_PROCESSKEY: u16 = 0xE5;
 
@@ -565,6 +566,7 @@ pub(crate) unsafe fn hide_window(hwnd: HWND) {
         app.ui.hotkey_recording = false;
         app.visible = false;
         app.shown_at = None;
+        app.ui.clear_pending_confirm();
         rec
     })
     .unwrap_or(false);
@@ -627,6 +629,7 @@ fn sync_search_after_edit(ui: &mut UiState, is_search: bool) -> UiCommand {
     if !is_search {
         return UiCommand::None;
     }
+    ui.clear_pending_confirm();
     let q = ui.query.clone();
     if q.is_empty() {
         ui.view = ViewMode::Grid;
@@ -1620,6 +1623,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LaunchDoneOutcome::HideWindow => hide_window(hwnd),
                 LaunchDoneOutcome::ShowToast(msg) => {
                     App::with(|app| app.show_toast(msg));
+                }
+            }
+            0
+        }
+        WM_SYS_CMD_DONE => {
+            if lparam == 0 {
+                return 0;
+            }
+            let result = *Box::from_raw(lparam as *mut Result<(), String>);
+            match result {
+                Ok(()) => hide_window(hwnd),
+                Err(msg) => {
+                    App::with(|app| app.show_toast_for(msg, 3000));
                 }
             }
             0
