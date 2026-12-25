@@ -9,9 +9,9 @@ use super::layout::{
     URL_SUBMIT_BTN, action_row_rect, add_portable_btn_h, add_sw_cell_rect, add_tab_rect,
     gear_btn_rect_for_size, list_quick_btn_rects_w, list_row_rect_w, recent_chip_rect,
     search_bar_rect_w, settings_admin_btn_rect_w, settings_autostart_toggle_rect_w,
-    settings_everything_btn_rect_w, settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w,
-    settings_hotkey_custom_btn_rect_w, settings_theme_btn_rect_w, settings_update_btn_rect_w,
-    url_title_input_w, url_value_input_w,
+    settings_confirm_sys_toggle_rect_w, settings_everything_btn_rect_w,
+    settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_hotkey_custom_btn_rect_w,
+    settings_theme_btn_rect_w, settings_update_btn_rect_w, url_title_input_w, url_value_input_w,
 };
 use super::presentation::{result_can_pin, result_can_reveal, result_supports_action_panel};
 use super::types::{
@@ -107,6 +107,9 @@ impl UiState {
         }
         if settings_autostart_toggle_rect_w(win_w).contains(x, y) {
             return Some(SettingsHit::AutostartToggle);
+        }
+        if settings_confirm_sys_toggle_rect_w(win_w).contains(x, y) {
+            return Some(SettingsHit::ConfirmSysCommandsToggle);
         }
         // Disabled steppers (already at min/max) are not hit-testable so clicking them is a
         // no-op and never emits a redundant `UpdateSettings` command.
@@ -318,6 +321,9 @@ impl UiState {
         if self.view == ViewMode::SearchList
             && let Some(idx) = self.hit_test_list(x, y)
         {
+            if idx != self.list_sel {
+                self.pending_confirm_target = None;
+            }
             self.list_sel = idx;
         }
         let next_target = self.hover_target_at(x, y);
@@ -401,13 +407,11 @@ impl UiState {
             };
         }
         if let Some(idx) = self.hit_test_list(x, y) {
-            self.list_sel = idx;
-            let r = &self.results[idx];
-            UiCommand::Launch {
-                target: r.target.clone(),
-                kind: r.kind,
-                shortcut_id: r.id,
+            if idx != self.list_sel {
+                self.pending_confirm_target = None;
             }
+            self.list_sel = idx;
+            self.activate_list_item(idx)
         } else {
             UiCommand::None
         }
@@ -531,6 +535,10 @@ impl UiState {
             Some(SettingsHit::AutostartToggle) => {
                 self.settings_focus = 2;
                 self.settings.autostart = !self.settings.autostart;
+                true
+            }
+            Some(SettingsHit::ConfirmSysCommandsToggle) => {
+                self.settings.confirm_sys_commands = !self.settings.confirm_sys_commands;
                 true
             }
             Some(SettingsHit::GridCols(delta)) => {
@@ -766,10 +774,44 @@ impl UiState {
         }
     }
 
+    fn activate_list_item(&mut self, idx: usize) -> UiCommand {
+        let Some(r) = self.results.get(idx) else {
+            self.pending_confirm_target = None;
+            return UiCommand::None;
+        };
+        if self.settings.confirm_sys_commands && crate::search::is_destructive_sys_target(&r.target)
+        {
+            if self.pending_confirm_target.as_deref() == Some(r.target.as_str()) {
+                self.pending_confirm_target = None;
+                return UiCommand::Launch {
+                    target: r.target.clone(),
+                    kind: r.kind,
+                    shortcut_id: r.id,
+                };
+            }
+            self.pending_confirm_target = Some(r.target.clone());
+            return UiCommand::None;
+        }
+        self.pending_confirm_target = None;
+        UiCommand::Launch {
+            target: r.target.clone(),
+            kind: r.kind,
+            shortcut_id: r.id,
+        }
+    }
+
     fn handle_key_list(&mut self, key: Key) -> UiCommand {
         match key {
-            Key::Escape => self.clear_search_to_grid(),
+            Key::Escape => {
+                if self.pending_confirm_target.is_some() {
+                    self.pending_confirm_target = None;
+                    UiCommand::None
+                } else {
+                    self.clear_search_to_grid()
+                }
+            }
             Key::Up => {
+                self.pending_confirm_target = None;
                 if self.list_sel > 0 {
                     self.list_sel -= 1;
                     self.ensure_list_visible();
@@ -777,6 +819,7 @@ impl UiState {
                 UiCommand::None
             }
             Key::Down => {
+                self.pending_confirm_target = None;
                 if self.list_sel + 1 < self.results.len() {
                     self.list_sel += 1;
                     self.ensure_list_visible();
@@ -784,23 +827,18 @@ impl UiState {
                 UiCommand::None
             }
             Key::Home => {
+                self.pending_confirm_target = None;
                 self.list_sel = 0;
                 self.ensure_list_visible();
                 UiCommand::None
             }
             Key::End => {
+                self.pending_confirm_target = None;
                 self.list_sel = self.results.len().saturating_sub(1);
                 self.ensure_list_visible();
                 UiCommand::None
             }
-            Key::Enter => self
-                .results
-                .get(self.list_sel)
-                .map_or(UiCommand::None, |r| UiCommand::Launch {
-                    target: r.target.clone(),
-                    kind: r.kind,
-                    shortcut_id: r.id,
-                }),
+            Key::Enter => self.activate_list_item(self.list_sel),
             // Tab is the only ActionPanel trigger; → stays a plain caret key (see `on_key_down`).
             // Virtual rows (calc/cmd/settings/URL) have no meaningful file actions, so Tab is inert.
             Key::Tab => {
@@ -815,6 +853,7 @@ impl UiState {
                 }
             }
             Key::Backspace => {
+                self.pending_confirm_target = None;
                 self.query_edit.backspace(&mut self.query);
                 if self.query.is_empty() {
                     self.results.clear();
@@ -830,6 +869,7 @@ impl UiState {
                 self.query_edit
                     .insert_str(&mut self.query, c.encode_utf8(&mut buf), 120);
                 if self.query != before {
+                    self.pending_confirm_target = None;
                     UiCommand::QueryChanged(self.query.clone())
                 } else {
                     UiCommand::None
@@ -1141,13 +1181,20 @@ impl UiState {
                 }
                 _ => false,
             },
-            5 => {
+            4 => match key {
+                Key::Left | Key::Right | Key::Enter => {
+                    self.settings.confirm_sys_commands = !self.settings.confirm_sys_commands;
+                    true
+                }
+                _ => false,
+            },
+            6 => {
                 if key == Key::Enter && !self.is_admin {
                     return UiCommand::RestartAsAdmin;
                 }
                 false
             }
-            6 => {
+            7 => {
                 if key == Key::Enter && !self.update_status.is_busy() {
                     return UiCommand::UpdateAction;
                 }
@@ -1896,22 +1943,32 @@ mod tests {
         ));
         assert_eq!(s.grid_rows(), orig_rows + 1);
 
-        // Row 4: Everything status (informational, no-op)
+        // Row 4: Confirm system commands toggle
         s.handle_key(Key::Down);
         assert_eq!(s.settings_focus, 4);
-        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        let before_confirm = s.settings.confirm_sys_commands;
+        let cmd = s.handle_key(Key::Enter);
+        assert_ne!(s.settings.confirm_sys_commands, before_confirm);
+        assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+        s.handle_key(Key::Enter);
+        assert_eq!(s.settings.confirm_sys_commands, before_confirm);
 
-        // Row 5: Admin restart when not elevated, no-op when elevated
+        // Row 5: Everything status (informational, no-op)
         s.handle_key(Key::Down);
         assert_eq!(s.settings_focus, 5);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+
+        // Row 6: Admin restart when not elevated, no-op when elevated
+        s.handle_key(Key::Down);
+        assert_eq!(s.settings_focus, 6);
         s.is_admin = false;
         assert_eq!(s.handle_key(Key::Enter), UiCommand::RestartAsAdmin);
         s.is_admin = true;
         assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
 
-        // Row 6: Update action when idle, no-op when busy
+        // Row 7: Update action when idle, no-op when busy
         s.handle_key(Key::Down);
-        assert_eq!(s.settings_focus, 6);
+        assert_eq!(s.settings_focus, 7);
         assert_eq!(s.handle_key(Key::Enter), UiCommand::UpdateAction);
         s.update_status = crate::updater::UpdateStatus::Checking;
         assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
@@ -2006,5 +2063,123 @@ mod tests {
         // Escape cancels and returns to Grid.
         assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
         assert_eq!(s.view, ViewMode::Grid);
+    }
+
+    #[test]
+    fn destructive_sys_command_requires_two_enters_and_cancels_on_escape_edit_and_selection() {
+        let mut s = UiState::default();
+        assert!(s.settings.confirm_sys_commands);
+        s.view = ViewMode::SearchList;
+        s.query = "shutdown".into();
+        s.query_edit.cursor = s.query.chars().count();
+        s.set_results(vec![
+            SearchResult {
+                id: None,
+                name: "关机".into(),
+                target: "sys:shutdown".into(),
+                kind: ShortcutKind::App,
+                source: ResultSource::InstalledApp,
+                score: 1100,
+                use_count: 0,
+            },
+            SearchResult {
+                id: None,
+                name: "锁屏".into(),
+                target: "sys:lock".into(),
+                kind: ShortcutKind::App,
+                source: ResultSource::InstalledApp,
+                score: 900,
+                use_count: 0,
+            },
+        ]);
+
+        // First Enter arms confirmation instead of launching.
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert_eq!(s.pending_confirm_target.as_deref(), Some("sys:shutdown"));
+
+        // Escape cancels confirmation while staying in SearchList.
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.pending_confirm_target, None);
+        assert_eq!(s.view, ViewMode::SearchList);
+
+        // Re-arm and cancel via selection movement (Down).
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.is_selected_confirming());
+        assert_eq!(s.handle_key(Key::Down), UiCommand::None);
+        assert_eq!(s.list_sel, 1);
+        assert_eq!(s.pending_confirm_target, None);
+
+        // Non-destructive command (`sys:lock`) launches immediately on first Enter.
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::Launch {
+                target: "sys:lock".into(),
+                kind: ShortcutKind::App,
+                shortcut_id: None,
+            }
+        );
+
+        // Move back to `sys:shutdown`, arm, and cancel via query edit.
+        s.handle_key(Key::Up);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.is_selected_confirming());
+        assert!(matches!(
+            s.handle_key(Key::Char('!')),
+            UiCommand::QueryChanged(_)
+        ));
+        assert_eq!(s.pending_confirm_target, None);
+
+        // Arm and confirm with second Enter -> launches `sys:shutdown`.
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.is_selected_confirming());
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::Launch {
+                target: "sys:shutdown".into(),
+                kind: ShortcutKind::App,
+                shortcut_id: None,
+            }
+        );
+        assert_eq!(s.pending_confirm_target, None);
+    }
+
+    #[test]
+    fn disabling_confirm_toggle_in_settings_launches_destructive_command_on_first_enter() {
+        let mut s = UiState::default();
+        s.open_settings();
+        let tg = settings_confirm_sys_toggle_rect_w(s.window_size().0);
+        assert_eq!(
+            s.hit_test_settings(tg.left + 4, tg.top + 4),
+            Some(SettingsHit::ConfirmSysCommandsToggle)
+        );
+        let cmd = s.handle_click(tg.left + 4, tg.top + 4);
+        assert!(!s.settings.confirm_sys_commands);
+        assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+
+        // All 8 settings rows stay cleanly above the footer at default WIN_H.
+        let last_row =
+            crate::ui_state::layout::settings_row_rect_w(7, crate::ui_state::layout::WIN_W);
+        assert!(
+            last_row.bottom <= crate::ui_state::layout::WIN_H - crate::ui_state::layout::FOOTER_H
+        );
+
+        s.view = ViewMode::SearchList;
+        s.set_results(vec![SearchResult {
+            id: None,
+            name: "重启".into(),
+            target: "sys:restart".into(),
+            kind: ShortcutKind::App,
+            source: ResultSource::InstalledApp,
+            score: 1100,
+            use_count: 0,
+        }]);
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::Launch {
+                target: "sys:restart".into(),
+                kind: ShortcutKind::App,
+                shortcut_id: None,
+            }
+        );
     }
 }

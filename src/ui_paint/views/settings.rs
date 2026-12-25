@@ -56,8 +56,8 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             false,
         );
         let right = text_right.max(r.left + 16);
-        let tr = Rect::new(r.left + 16, r.top + 4, right, r.top + 23);
-        let sr = Rect::new(r.left + 16, r.top + 22, right, r.bottom - 4);
+        let tr = Rect::new(r.left + 16, r.top + 3, right, r.top + 20);
+        let sr = Rect::new(r.left + 16, r.top + 20, right, r.bottom - 3);
         draw_text(
             dc,
             ctx.fonts[F_NAME],
@@ -73,6 +73,32 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             ctx.rect(sr),
             subtitle,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+    };
+    let draw_toggle = |tg: Rect, on: bool| {
+        fill_round(
+            g,
+            ctx,
+            tg,
+            tg.height() / 2,
+            if on {
+                ctx.pal.accent
+            } else {
+                ctx.pal.field_border
+            },
+        );
+        let knob_d = tg.height() - 6;
+        let knob_x = if on {
+            ctx.pf(tg.right - knob_d - 3)
+        } else {
+            ctx.pf(tg.left + 3)
+        };
+        fill_circle(
+            g,
+            knob_x,
+            ctx.pf(tg.top + 3),
+            ctx.pf(knob_d),
+            ctx.pal.accent_text,
         );
     };
 
@@ -223,6 +249,16 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         crate::model::MAX_GRID_ROWS,
     );
 
+    let confirm_tg = ui_state::settings_confirm_sys_toggle_rect_w(win_w);
+    row_card(
+        4,
+        "系统命令二次确认",
+        "关机、重启、注销和清空回收站前按两次 Enter 确认",
+        confirm_tg.left - 12,
+        ctx.pal.dim,
+    );
+    draw_toggle(confirm_tg, ctx.state.settings.confirm_sys_commands);
+
     let ev_sub = ui_state::everything_settings_subtitle(&ctx.state.everything_status);
     let ev_sub_color = if matches!(
         ctx.state.everything_status,
@@ -237,7 +273,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     {
         let btn_r = ui_state::settings_everything_btn_rect_w(win_w);
         row_card(
-            4,
+            5,
             "Everything 搜索加速",
             ev_sub,
             btn_r.left - 12,
@@ -246,9 +282,9 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         let enabled = !matches!(ctx.state.everything_status, EverythingStatus::Starting(_));
         draw_button_ex(dc, g, ctx, btn_r, btn_label, enabled, false, enabled);
     } else {
-        let badge_r = ui_state::settings_status_badge_rect_w(4, win_w);
+        let badge_r = ui_state::settings_status_badge_rect_w(5, win_w);
         row_card(
-            4,
+            5,
             "Everything 搜索加速",
             ev_sub,
             badge_r.left - 12,
@@ -271,12 +307,12 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         "未提权，部分管理员窗口内热键可能失效"
     };
     let admin_ctrl_r = if ctx.state.is_admin {
-        ui_state::settings_status_badge_rect_w(5, win_w)
+        ui_state::settings_status_badge_rect_w(6, win_w)
     } else {
         ui_state::settings_admin_btn_rect_w(win_w)
     };
     row_card(
-        5,
+        6,
         "管理员权限",
         admin_sub,
         admin_ctrl_r.left - 12,
@@ -309,7 +345,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     } else {
         ctx.pal.dim
     };
-    row_card(6, "软件更新", &upd_sub, upd_btn_r.left - 12, upd_color);
+    row_card(7, "软件更新", &upd_sub, upd_btn_r.left - 12, upd_color);
     let is_primary = matches!(
         ctx.state.update_status,
         crate::updater::UpdateStatus::Available(_) | crate::updater::UpdateStatus::Ready { .. }

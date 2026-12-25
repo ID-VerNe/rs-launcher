@@ -24,7 +24,8 @@ use super::hotkey::{apply_hotkey_setting, is_hotkey_suspended, suspend_hotkey};
 use super::win_util::post_boxed;
 use crate::{
     APP_NAME, App, SEARCH_SEQ, TIMER_SEARCH, WM_APPS_DONE, WM_EV_STATUS, WM_LAUNCH_DONE,
-    WM_META_DONE, WM_SEARCH_DONE, WM_SHELL_ACTION_DONE, WM_UPDATE_STATUS, hide_window,
+    WM_META_DONE, WM_SEARCH_DONE, WM_SHELL_ACTION_DONE, WM_SYS_CMD_DONE, WM_UPDATE_STATUS,
+    hide_window,
 };
 
 pub(crate) static UPDATE_CHECK_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -67,6 +68,9 @@ const EVERYTHING_DOWNLOAD_URL: &str = "https://www.voidtools.com/downloads/";
 enum LaunchOutcome {
     Toast(&'static str),
     HideWindow,
+    SpawnSysCmd {
+        target: String,
+    },
     SpawnOpen {
         target: String,
         shortcut_id: Option<i64>,
@@ -104,6 +108,13 @@ fn route_launch(
         } else {
             LaunchOutcome::Toast("命令启动失败")
         };
+    }
+    if target.starts_with("sys:") {
+        // Guard: only allow live built-in system commands, never persisted shortcuts.
+        if shortcut_id.is_some() {
+            return LaunchOutcome::Toast("已阻止从快捷方式直接执行系统命令");
+        }
+        return LaunchOutcome::SpawnSysCmd { target };
     }
     LaunchOutcome::SpawnOpen {
         target,
@@ -456,6 +467,19 @@ pub unsafe fn spawn_open_target(
     });
 }
 
+/// Runs `win_shell::execute_sys_command` on a worker thread so power/session/Recycle Bin calls
+/// never stall the UI thread or `WH_KEYBOARD_LL` hook, reporting `Result<(), String>` via
+/// `WM_SYS_CMD_DONE`.
+pub unsafe fn spawn_sys_command(hwnd: HWND, target: String) {
+    let hw = hwnd as isize;
+    std::thread::spawn(move || {
+        let result = win_shell::execute_sys_command(&target);
+        unsafe {
+            post_boxed(hw as HWND, WM_SYS_CMD_DONE, result);
+        }
+    });
+}
+
 /// Runs `win_shell::reveal_in_explorer` on a worker thread and reports result via `WM_LAUNCH_DONE`.
 pub unsafe fn spawn_reveal_target(hwnd: HWND, target: String) {
     let hw = hwnd as isize;
@@ -532,6 +556,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                     App::with(|app| app.show_toast(msg));
                 }
                 LaunchOutcome::HideWindow => hide_window(hwnd),
+                LaunchOutcome::SpawnSysCmd { target } => spawn_sys_command(hwnd, target),
                 LaunchOutcome::SpawnOpen {
                     target,
                     shortcut_id,
@@ -1134,6 +1159,31 @@ mod tests {
         // ShellExecute return <= 32 emits failure toast.
         let fail = route_launch("cmd:badcmd".to_string(), None, |_| unreachable!(), |_| 32);
         assert_eq!(fail, LaunchOutcome::Toast("命令启动失败"));
+
+        // Persisted shortcuts cannot launch `sys:` targets, while live results spawn a worker.
+        let blocked_sys = route_launch(
+            "sys:shutdown".to_string(),
+            Some(9),
+            |_| unreachable!(),
+            |_| unreachable!(),
+        );
+        assert_eq!(
+            blocked_sys,
+            LaunchOutcome::Toast("已阻止从快捷方式直接执行系统命令")
+        );
+
+        let live_sys = route_launch(
+            "sys:lock".to_string(),
+            None,
+            |_| unreachable!(),
+            |_| unreachable!(),
+        );
+        assert_eq!(
+            live_sys,
+            LaunchOutcome::SpawnSysCmd {
+                target: "sys:lock".to_string(),
+            }
+        );
 
         // Normal targets route to SpawnOpen.
         let normal = route_launch(

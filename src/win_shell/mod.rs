@@ -4,6 +4,7 @@ pub mod autostart;
 pub mod clipboard;
 pub mod format;
 pub mod shell;
+pub mod sys_cmd;
 
 pub use autostart::{is_autostart_enabled, set_autostart};
 pub use clipboard::{copy_files_to_clipboard, copy_text_to_clipboard, read_text_from_clipboard};
@@ -16,3 +17,4 @@ pub use shell::{
     open_target, open_with, pick_file_dialog, pick_folder_dialog, reveal_in_explorer, run_as_admin,
     shell_execute, show_properties,
 };
+pub use sys_cmd::execute_sys_command;

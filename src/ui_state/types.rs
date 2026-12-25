@@ -109,6 +109,7 @@ pub enum SettingsHit {
     GridCols(i32),
     GridRows(i32),
     EverythingAction,
+    ConfirmSysCommandsToggle,
     RestartAsAdmin,
     UpdateAction,
 }
