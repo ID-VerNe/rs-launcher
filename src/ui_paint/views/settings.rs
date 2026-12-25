@@ -275,7 +275,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         row_card(
             5,
             "Everything 搜索加速",
-            ev_sub,
+            &ev_sub,
             btn_r.left - 12,
             ev_sub_color,
         );
@@ -286,7 +286,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         row_card(
             5,
             "Everything 搜索加速",
-            ev_sub,
+            &ev_sub,
             badge_r.left - 12,
             ev_sub_color,
         );

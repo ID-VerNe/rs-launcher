@@ -120,15 +120,53 @@ pub fn candidate_paths(exe_dir: Option<&Path>, appdata_dir: &Path) -> Vec<PathBu
     out
 }
 
-/// Finds the highest-priority existing `Everything.exe` on disk.
-pub fn find_everything_exe() -> Option<PathBuf> {
+/// Validates a user-selected `Everything.exe` path before persisting or launching it.
+/// Requires an existing file with an `.exe` extension (case-insensitive).
+pub fn validate_everything_exe_path(path: &Path) -> Result<PathBuf, &'static str> {
+    if path.as_os_str().is_empty() {
+        return Err("请选择有效的 Everything.exe 可执行文件");
+    }
+    let is_exe = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    if !is_exe {
+        return Err("请选择 .exe 可执行文件（例如 Everything.exe）");
+    }
+    if !path.is_file() {
+        return Err("所选 Everything.exe 文件不存在");
+    }
+    Ok(path.to_path_buf())
+}
+
+/// Resolves the highest-priority existing `Everything.exe`, checking `custom_path` before
+/// `candidate_paths`.
+pub fn resolve_everything_exe(
+    custom_path: Option<&Path>,
+    exe_dir: Option<&Path>,
+    appdata_dir: &Path,
+) -> Option<PathBuf> {
+    if let Some(custom) = custom_path
+        && let Ok(valid) = validate_everything_exe_path(custom)
+    {
+        return Some(valid);
+    }
+    candidate_paths(exe_dir, appdata_dir)
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+/// Finds the highest-priority existing `Everything.exe` on disk, checking `custom_path` first.
+pub fn find_everything_exe_with_custom(custom_path: Option<&Path>) -> Option<PathBuf> {
     let exe_dir = env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));
     let appdata_dir = embedded_everything_dir();
-    candidate_paths(exe_dir.as_deref(), &appdata_dir)
-        .into_iter()
-        .find(|p| p.is_file())
+    resolve_everything_exe(custom_path, exe_dir.as_deref(), &appdata_dir)
+}
+
+/// Finds the highest-priority existing `Everything.exe` on disk.
+pub fn find_everything_exe() -> Option<PathBuf> {
+    find_everything_exe_with_custom(None)
 }
 
 /// Writes a default silent `Everything.ini` (and `Plugins.ini` when `IbEverythingExt.dll` is
@@ -272,7 +310,7 @@ pub fn start_everything_silent(exe_path: &Path) -> io::Result<()> {
         }
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Failed to launch Everything.exe with elevation (UAC declined or blocked)",
+            "未获得管理员权限或启动被拦截",
         ));
     }
     let mut cmd = Command::new(exe_path);
@@ -289,6 +327,12 @@ pub fn start_everything_silent(exe_path: &Path) -> io::Result<()> {
 /// Ensures Everything is running if available (or extracts the embedded binary when built with
 /// `--features embed-everything`). Safe to call from a background startup thread.
 pub fn ensure_running() -> EverythingStatus {
+    ensure_running_with_custom_path(None)
+}
+
+/// Ensures Everything is running, prioritizing a user-configured `custom_path` before default
+/// discovery locations. Safe to call from a background thread.
+pub fn ensure_running_with_custom_path(custom_path: Option<&Path>) -> EverythingStatus {
     if search::is_everything_running() {
         return EverythingStatus::Running;
     }
@@ -304,7 +348,7 @@ pub fn ensure_running() -> EverythingStatus {
         }
     }
 
-    let Some(exe) = find_everything_exe() else {
+    let Some(exe) = find_everything_exe_with_custom(custom_path) else {
         return EverythingStatus::NotInstalled;
     };
 
@@ -373,5 +417,83 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_everything_exe_path_checks_existence_and_exe_extension() {
+        let dir = env::temp_dir().join(format!(
+            "rs_launcher_ev_validate_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let valid_exe = dir.join("Everything.exe");
+        let upper_exe = dir.join("EVERYTHING.EXE");
+        let not_exe = dir.join("Everything.txt");
+        let missing_exe = dir.join("Missing.exe");
+        fs::write(&valid_exe, b"stub").unwrap();
+        fs::write(&upper_exe, b"stub").unwrap();
+        fs::write(&not_exe, b"stub").unwrap();
+
+        assert_eq!(
+            validate_everything_exe_path(&valid_exe),
+            Ok(valid_exe.clone())
+        );
+        assert_eq!(
+            validate_everything_exe_path(&upper_exe),
+            Ok(upper_exe.clone())
+        );
+        assert!(validate_everything_exe_path(Path::new("")).is_err());
+        assert!(validate_everything_exe_path(&not_exe).is_err());
+        assert!(validate_everything_exe_path(&missing_exe).is_err());
+        assert!(validate_everything_exe_path(&dir).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_everything_exe_prioritizes_valid_custom_path_and_falls_back() {
+        let root = env::temp_dir().join(format!(
+            "rs_launcher_ev_precedence_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let exe_dir = root.join("bin");
+        let appdata_dir = root.join("appdata");
+        let custom_dir = root.join("portable");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(&appdata_dir).unwrap();
+        fs::create_dir_all(&custom_dir).unwrap();
+
+        let bundled = exe_dir.join("Everything.exe");
+        let custom = custom_dir.join("Everything.exe");
+        let bad_ext = custom_dir.join("Everything.bat");
+        fs::write(&bundled, b"bundled").unwrap();
+        fs::write(&custom, b"custom").unwrap();
+        fs::write(&bad_ext, b"bad").unwrap();
+
+        // Valid custom path takes precedence over bundled exe_dir candidate.
+        assert_eq!(
+            resolve_everything_exe(Some(&custom), Some(&exe_dir), &appdata_dir),
+            Some(custom.clone())
+        );
+
+        // Missing or non-.exe custom path falls back to default candidate_paths.
+        let missing = custom_dir.join("DoesNotExist.exe");
+        assert_eq!(
+            resolve_everything_exe(Some(&missing), Some(&exe_dir), &appdata_dir),
+            Some(bundled.clone())
+        );
+        assert_eq!(
+            resolve_everything_exe(Some(&bad_ext), Some(&exe_dir), &appdata_dir),
+            Some(bundled.clone())
+        );
+        assert_eq!(
+            resolve_everything_exe(None, Some(&exe_dir), &appdata_dir),
+            Some(bundled)
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

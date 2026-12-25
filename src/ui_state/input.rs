@@ -704,14 +704,15 @@ impl UiState {
                 true
             }
             Some(SettingsHit::EverythingAction) => {
+                self.settings_focus = 5;
                 return UiCommand::EverythingAction;
             }
             Some(SettingsHit::RestartAsAdmin) => {
-                self.settings_focus = 5;
+                self.settings_focus = 6;
                 return UiCommand::RestartAsAdmin;
             }
             Some(SettingsHit::UpdateAction) => {
-                self.settings_focus = 6;
+                self.settings_focus = 7;
                 return UiCommand::UpdateAction;
             }
             Some(SettingsHit::OpenWebEngines) => {
@@ -1472,6 +1473,17 @@ impl UiState {
                 }
                 _ => false,
             },
+            5 => {
+                if key == Key::Enter
+                    && matches!(
+                        self.everything_status,
+                        EverythingStatus::StartFailed { .. } | EverythingStatus::NotInstalled
+                    )
+                {
+                    return UiCommand::EverythingAction;
+                }
+                false
+            }
             6 => {
                 if key == Key::Enter && !self.is_admin {
                     return UiCommand::RestartAsAdmin;
@@ -1978,7 +1990,7 @@ mod tests {
         assert!(s.handle_hover(cx, cy));
         assert_eq!(s.handle_click(cx, cy), UiCommand::EverythingAction);
 
-        // NotInstalled: interactive install button emits EverythingAction.
+        // NotInstalled: interactive setup button emits EverythingAction (click & keyboard Enter).
         s.hover_pos = None;
         s.everything_status = EverythingStatus::NotInstalled;
         assert_eq!(
@@ -1987,6 +1999,12 @@ mod tests {
         );
         assert!(s.handle_hover(cx, cy));
         assert_eq!(s.handle_click(cx, cy), UiCommand::EverythingAction);
+        assert_eq!(s.settings_focus, 5);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::EverythingAction);
+
+        // Starting ignores keyboard Enter as well.
+        s.everything_status = EverythingStatus::Starting(PathBuf::from(r"C:\Everything.exe"));
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
     }
 
     #[test]

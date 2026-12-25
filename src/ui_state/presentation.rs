@@ -3,6 +3,8 @@
 //! Keeps user-facing copy (row subtitles, empty-state text, footer hints, quick-button
 //! availability) out of the GDI renderer so every wording rule is unit-testable.
 
+use std::borrow::Cow;
+
 use crate::model::{SearchResult, ShortcutKind};
 
 use super::UiState;
@@ -122,20 +124,54 @@ pub fn search_empty_copy(state: &UiState) -> SearchEmptyCopy {
     }
 }
 
-/// Plain Chinese subtitle for Settings row 4 describing each `EverythingStatus` state.
-pub fn everything_settings_subtitle(
-    status: &crate::everything_mgr::EverythingStatus,
-) -> &'static str {
-    use crate::everything_mgr::EverythingStatus;
-    match status {
-        EverythingStatus::Running => "已就绪，支持全盘文件搜索",
-        EverythingStatus::Starting(_) => "正在启动 Everything，请稍候…",
-        EverythingStatus::StartFailed { .. } => "启动失败，仅搜索快捷方式与已安装应用",
-        EverythingStatus::NotInstalled => "未安装 Everything，仅搜索快捷方式与已安装应用",
+/// Maps raw OS/launch errors from `EverythingStatus::StartFailed` to concise Simplified Chinese.
+fn localize_everything_error(error: &str) -> Cow<'_, str> {
+    let trimmed = error.trim();
+    if trimmed.is_empty() {
+        return Cow::Borrowed("未知原因");
+    }
+    if !trimmed.is_ascii() {
+        return Cow::Borrowed(trimmed);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("uac")
+        || lower.contains("elevation")
+        || lower.contains("permission")
+        || lower.contains("access is denied")
+        || lower.contains("access denied")
+    {
+        Cow::Borrowed("权限不足或管理员提权被取消")
+    } else if lower.contains("not found") || lower.contains("cannot find") {
+        Cow::Borrowed("未找到可执行文件")
+    } else if lower.contains("timeout") || lower.contains("timed out") {
+        Cow::Borrowed("启动超时，未检测到响应")
+    } else {
+        Cow::Borrowed("无法启动程序，请检查路径或权限")
     }
 }
 
-/// Button label for Settings row 4, or `None` when Everything is `Running` (badge shown instead).
+/// Plain Chinese subtitle for the Settings Everything row describing each `EverythingStatus` state.
+pub fn everything_settings_subtitle(
+    status: &crate::everything_mgr::EverythingStatus,
+) -> Cow<'static, str> {
+    use crate::everything_mgr::EverythingStatus;
+    match status {
+        EverythingStatus::Running => Cow::Borrowed("已就绪，支持全盘文件搜索"),
+        EverythingStatus::Starting(_) => Cow::Borrowed("正在启动 Everything，请稍候…"),
+        EverythingStatus::StartFailed { error, .. } => {
+            if error.trim().is_empty() {
+                Cow::Borrowed("启动失败，仅搜索快捷方式与已安装应用")
+            } else {
+                Cow::Owned(format!("启动失败：{}", localize_everything_error(error)))
+            }
+        }
+        EverythingStatus::NotInstalled => {
+            Cow::Borrowed("未找到 Everything，可选择本地 Everything.exe")
+        }
+    }
+}
+
+/// Button label for the Settings Everything row, or `None` when `Running` (badge shown instead).
 pub fn everything_settings_button_label(
     status: &crate::everything_mgr::EverythingStatus,
 ) -> Option<&'static str> {
@@ -144,7 +180,7 @@ pub fn everything_settings_button_label(
         EverythingStatus::Running => None,
         EverythingStatus::Starting(_) => Some("正在启动…"),
         EverythingStatus::StartFailed { .. } => Some("重新启动"),
-        EverythingStatus::NotInstalled => Some("下载安装"),
+        EverythingStatus::NotInstalled => Some("选择程序"),
     }
 }
 
@@ -477,8 +513,29 @@ mod tests {
         }
         assert!(subs[0].contains("已就绪"));
         assert!(subs[1].contains("正在启动"));
-        assert!(subs[2].contains("启动失败"));
-        assert!(subs[3].contains("未安装"));
+        assert!(subs[2].contains("启动失败："));
+        assert!(subs[2].contains("权限"));
+        assert!(subs[3].contains("未找到 Everything"));
+
+        // Preserves already-localized Chinese StartFailed reasons verbatim.
+        let zh_failed = EverythingStatus::StartFailed {
+            path: PathBuf::from(r"C:\Everything.exe"),
+            error: "启动超时，未检测到 Everything 响应".into(),
+        };
+        assert_eq!(
+            everything_settings_subtitle(&zh_failed),
+            "启动失败：启动超时，未检测到 Everything 响应"
+        );
+
+        // Empty error falls back to concise offline explanation.
+        let empty_failed = EverythingStatus::StartFailed {
+            path: PathBuf::new(),
+            error: String::new(),
+        };
+        assert_eq!(
+            everything_settings_subtitle(&empty_failed),
+            "启动失败，仅搜索快捷方式与已安装应用"
+        );
 
         assert_eq!(everything_settings_button_label(&running), None);
         assert_eq!(
@@ -488,7 +545,7 @@ mod tests {
         assert_eq!(everything_settings_button_label(&failed), Some("重新启动"));
         assert_eq!(
             everything_settings_button_label(&not_installed),
-            Some("下载安装")
+            Some("选择程序")
         );
     }
 
