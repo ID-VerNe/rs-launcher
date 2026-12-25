@@ -7,6 +7,7 @@ pub mod types;
 pub mod verify;
 
 pub use download::{download_and_verify, sha256_file};
+pub(crate) use feed::{CurlDownloadError, curl_download_to_file};
 pub use feed::{
     MANIFEST_URL, check_for_updates, is_allowed_release_url, parse_manifest,
     parse_manifest_with_key, sanitize_asset_name, system_curl_path,

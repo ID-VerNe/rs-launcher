@@ -7,12 +7,8 @@
 use std::ffi::c_void;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 #[cfg(windows)]
 use std::ptr::null_mut;
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 use windows_sys::Win32::Graphics::GdiPlus::{
@@ -25,9 +21,6 @@ const FAVICON_GOOGLE: &[u8] = include_bytes!("../assets/favicons/google.png");
 const FAVICON_BAIDU: &[u8] = include_bytes!("../assets/favicons/baidu.png");
 const FAVICON_FANYI: &[u8] = include_bytes!("../assets/favicons/fanyi.png");
 const FAVICON_GITHUB: &[u8] = include_bytes!("../assets/favicons/github.png");
-
-#[cfg(windows)]
-use crate::win_shell::format::CREATE_NO_WINDOW;
 
 #[cfg(windows)]
 #[link(name = "shlwapi")]
@@ -151,26 +144,11 @@ fn fetch_url_bytes(url: &str) -> Option<Vec<u8>> {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    let mut cmd = Command::new(crate::updater::system_curl_path());
-    cmd.args([
-        "-fsSL",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        "6",
-        "-A",
-        "Mozilla/5.0",
-        "-o",
-        &tmp.to_string_lossy(),
-        "--",
-        url,
-    ]);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let ok = cmd.status().is_ok_and(|s| s.success());
-    let data = if ok { fs::read(&tmp).ok() } else { None };
+    let data = if crate::updater::curl_download_to_file(url, &tmp, 6, "Mozilla/5.0").is_ok() {
+        fs::read(&tmp).ok()
+    } else {
+        None
+    };
     let _ = fs::remove_file(&tmp);
     data.filter(|b| b.len() >= 16)
 }
