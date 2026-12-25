@@ -6,16 +6,19 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-master
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     runs-on: windows-latest
     timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -109,15 +112,36 @@ jobs:
           Get-Content 'dist\SHA256SUMS'
           Get-Content 'dist\update.json' -TotalCount 16
 
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rs-launcher-release-dist
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: rs-launcher-release-dist
+          path: dist
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: rs-launcher ${{ steps.version.outputs.tag }}
+          tag_name: ${{ needs.build.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: rs-launcher ${{ needs.build.outputs.tag }}
           body_path: dist/release-notes.md
           fail_on_unmatched_files: true
           files: |
-            dist/rs-launcher-setup-${{ steps.version.outputs.version }}.exe
-            dist/rs-launcher-${{ steps.version.outputs.version }}-portable-x64.zip
+            dist/rs-launcher-setup-${{ needs.build.outputs.version }}.exe
+            dist/rs-launcher-${{ needs.build.outputs.version }}-portable-x64.zip
             dist/SHA256SUMS*
             dist/update.json
