@@ -11,7 +11,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use launcher::db::{self, Database};
+use launcher::db::{self, Database, DbError, DbResult};
 use launcher::icon_cache;
 use launcher::icon_pool::{
     HTTP_ICON_WORKERS, IconKey, IconPoolKind, IconWorkerPool, LOCAL_ICON_WORKERS,
@@ -51,6 +51,7 @@ pub(crate) const WM_SHOW_EXISTING: u32 = WM_APP + 8;
 pub(crate) const WM_UPDATE_STATUS: u32 = WM_APP + 9;
 pub(crate) const WM_LAUNCH_DONE: u32 = WM_APP + 10;
 pub(crate) const WM_DROP_DONE: u32 = WM_APP + 11;
+pub(crate) const WM_SHELL_ACTION_DONE: u32 = WM_APP + 12;
 
 const VK_PROCESSKEY: u16 = 0xE5;
 
@@ -167,12 +168,6 @@ impl App {
     pub fn reload_shortcuts(&mut self) {
         if let Ok(list) = self.db.list_shortcuts() {
             self.ui.set_shortcuts(list);
-        }
-    }
-
-    pub fn reload_shortcuts_preserving_id(&mut self, selected_id: Option<i64>) {
-        if let Ok(list) = self.db.list_shortcuts() {
-            self.ui.reload_shortcuts_preserving_id(list, selected_id);
         }
     }
 
@@ -379,16 +374,13 @@ fn main() {
         GdiplusStartup(&mut gdiplus_token, &gdiplus_input, null_mut());
 
         db::migrate_legacy_data_dir_if_needed();
-        let db = match Database::open(db::default_db_path()) {
-            Ok(d) => d,
-            Err(_) => match Database::open_in_memory() {
-                Ok(d) => d,
-                Err(_) => {
-                    GdiplusShutdown(gdiplus_token);
-                    CloseHandle(mutex);
-                    return;
-                }
-            },
+        let Some((db, storage_temporary)) = open_database_with(
+            || Database::open(db::default_db_path()),
+            Database::open_in_memory,
+        ) else {
+            GdiplusShutdown(gdiplus_token);
+            CloseHandle(mutex);
+            return;
         };
         let mut settings = db.load_settings().unwrap_or_default();
         settings.autostart = win_shell::is_autostart_enabled(APP_NAME);
@@ -399,6 +391,7 @@ fn main() {
         } else {
             launcher::everything_mgr::EverythingStatus::Starting(std::path::PathBuf::new())
         };
+        ui.storage_temporary = storage_temporary;
         ui.is_admin = launcher::everything_mgr::is_process_elevated();
         if let Ok(list) = db.list_shortcuts() {
             ui.set_shortcuts(list);
@@ -484,6 +477,11 @@ fn main() {
         // Apply hotkey after show_window_at_grid so any RegisterHotKey conflict toast is not
         // cleared by ui.reset_for_show().
         app::hotkey::apply_hotkey_setting(hwnd);
+        if storage_temporary {
+            App::with(|app| {
+                app.show_toast_for("无法打开本地数据库，已进入临时模式，更改不会保存", 3000);
+            });
+        }
         app::commands::spawn_everything_bootstrap(hwnd);
         // Pre-scan installed apps once at startup so keystroke searches never block on disk walks.
         app::commands::spawn_apps_scan(hwnd);
@@ -998,6 +996,110 @@ fn apply_launch_done(
     }
 }
 
+fn open_database_with(
+    open_disk: impl FnOnce() -> DbResult<Database>,
+    open_memory: impl FnOnce() -> DbResult<Database>,
+) -> Option<(Database, bool)> {
+    match open_disk() {
+        Ok(db) => Some((db, false)),
+        Err(_) => open_memory().ok().map(|db| (db, true)),
+    }
+}
+
+fn apply_grid_drop_plan_with(
+    ui: &mut UiState,
+    plan: &GridDropPlan,
+    selected_id: Option<i64>,
+    save_positions: impl FnOnce(&[(i64, i64, i64)]) -> DbResult<()>,
+    reload_shortcuts: impl FnOnce(&mut UiState, Option<i64>),
+) -> &'static str {
+    let res = save_positions(&plan.updates);
+    reload_shortcuts(ui, selected_id);
+    match res {
+        Ok(()) => {
+            if plan.swapped {
+                "已交换位置"
+            } else {
+                "已移动"
+            }
+        }
+        Err(e) => e.user_message(),
+    }
+}
+
+fn apply_grid_drop_plan(
+    db: &mut Database,
+    ui: &mut UiState,
+    plan: &GridDropPlan,
+    selected_id: Option<i64>,
+) -> &'static str {
+    let res = db.set_shortcut_positions(&plan.updates);
+    apply_grid_drop_plan_with(
+        ui,
+        plan,
+        selected_id,
+        |_| res,
+        |ui, sel_id| {
+            if let Ok(list) = db.list_shortcuts() {
+                ui.reload_shortcuts_preserving_id(list, sel_id);
+            }
+        },
+    )
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DropBatchSummary {
+    added: usize,
+    duplicates: usize,
+    failed: usize,
+}
+
+impl DropBatchSummary {
+    fn toast_message(&self) -> String {
+        match (self.added, self.duplicates, self.failed) {
+            (0, 0, 0) => "未添加任何快捷方式".to_string(),
+            (1, 0, 0) => "已添加到主面板".to_string(),
+            (a, 0, 0) => format!("已添加 {a} 项到主面板"),
+            (0, 1, 0) => "该快捷方式已存在，未重复添加".to_string(),
+            (0, d, 0) => format!("{d} 项已存在，未重复添加"),
+            (0, 0, 1) => "添加失败，未添加到主面板".to_string(),
+            (0, 0, f) => format!("{f} 项添加失败"),
+            (0, d, f) => format!("未新增快捷方式（{d} 项已存在，{f} 项失败）"),
+            (a, d, 0) => format!("已添加 {a} 项，跳过 {d} 项重复"),
+            (a, 0, f) => format!("已添加 {a} 项，{f} 项失败"),
+            (a, d, f) => format!("已添加 {a} 项，跳过 {d} 项重复，{f} 项失败"),
+        }
+    }
+}
+
+fn apply_drop_done(
+    db: &Database,
+    ui: &mut UiState,
+    items: Vec<(String, String, ShortcutKind)>,
+) -> (DropBatchSummary, String) {
+    let mut summary = DropBatchSummary::default();
+    for (name, path, kind) in items {
+        match db.add_shortcut(&name, &path, kind, None) {
+            Ok(_) => summary.added += 1,
+            Err(DbError::DuplicateTarget(_)) => summary.duplicates += 1,
+            Err(_) => summary.failed += 1,
+        }
+    }
+    if let Ok(list) = db.list_shortcuts() {
+        ui.set_shortcuts(list);
+    }
+    let msg = summary.toast_message();
+    (summary, msg)
+}
+
+fn apply_shell_action_done(ok: bool, fail_msg: &'static str) -> LaunchDoneOutcome {
+    if ok {
+        LaunchDoneOutcome::HideWindow
+    } else {
+        LaunchDoneOutcome::ShowToast(fail_msg)
+    }
+}
+
 fn apply_meta_done(ui: &mut UiState, target: &str, meta: FileMeta) -> bool {
     if ui
         .action_target
@@ -1047,13 +1149,8 @@ unsafe fn on_lbutton_up(hwnd: HWND) {
                 else {
                     return;
                 };
-                let _ = app.db.set_shortcut_positions(&plan.updates);
-                app.reload_shortcuts_preserving_id(selected_id);
-                app.show_toast(if plan.swapped {
-                    "已交换位置"
-                } else {
-                    "已移动"
-                });
+                let msg = apply_grid_drop_plan(&mut app.db, &mut app.ui, &plan, selected_id);
+                app.show_toast(msg);
             });
         }
         App::with(|app| app.invalidate());
@@ -1411,18 +1508,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             0
         }
+        WM_SHELL_ACTION_DONE => {
+            if lparam == 0 {
+                return 0;
+            }
+            let (ok, fail_msg) = *Box::from_raw(lparam as *mut (bool, &'static str));
+            App::with(|app| app.busy_dialog = false);
+            match apply_shell_action_done(ok, fail_msg) {
+                LaunchDoneOutcome::HideWindow => hide_window(hwnd),
+                LaunchDoneOutcome::ShowToast(msg) => {
+                    App::with(|app| app.show_toast(msg));
+                }
+            }
+            0
+        }
         WM_DROP_DONE => {
             if lparam == 0 {
                 return 0;
             }
             let items = *Box::from_raw(lparam as *mut Vec<(String, String, ShortcutKind)>);
             App::with(|app| {
-                for (name, path, kind) in items {
-                    let _ = app.db.add_shortcut(&name, &path, kind, None);
-                }
-                app.reload_shortcuts();
+                let (_, msg) = apply_drop_done(&app.db, &mut app.ui, items);
                 app.ensure_visible_icons();
-                app.show_toast("已添加到主面板");
+                app.show_toast(msg);
             });
             0
         }
@@ -1828,6 +1936,260 @@ mod tests {
         assert_eq!(
             classify_dropped_path(r"C:\Docs\Makefile", false),
             ShortcutKind::File
+        );
+    }
+
+    #[test]
+    fn open_database_with_marks_temporary_only_on_memory_fallback() {
+        let (_, temp_ok) =
+            open_database_with(Database::open_in_memory, || unreachable!("no fallback")).unwrap();
+        assert!(!temp_ok);
+
+        let (_, temp_fallback) = open_database_with(
+            || Err(DbError::Io(std::io::Error::other("disk locked"))),
+            Database::open_in_memory,
+        )
+        .unwrap();
+        assert!(temp_fallback);
+
+        assert!(
+            open_database_with(
+                || Err(DbError::Io(std::io::Error::other("disk locked"))),
+                || Err(DbError::Sqlite(rusqlite::Error::InvalidQuery)),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn apply_grid_drop_plan_reports_chinese_toast_on_success_and_db_failure() {
+        let mut db = Database::open_in_memory().unwrap();
+        let mut ui = UiState::new(AppSettings::default());
+        let a = db
+            .add_shortcut("A", r"C:\a.exe", ShortcutKind::App, None)
+            .unwrap();
+        let b = db
+            .add_shortcut("B", r"C:\b.exe", ShortcutKind::App, None)
+            .unwrap();
+        ui.set_shortcuts(db.list_shortcuts().unwrap());
+
+        let move_plan = GridDropPlan {
+            updates: vec![(a.id, 2, 1), (b.id, 1, 0)],
+            swapped: false,
+        };
+        assert_eq!(
+            apply_grid_drop_plan(&mut db, &mut ui, &move_plan, Some(a.id)),
+            "已移动"
+        );
+        assert_eq!(ui.shortcuts[0].grid_col, Some(2));
+        assert_eq!(ui.shortcuts[0].grid_row, Some(1));
+
+        let swap_plan = GridDropPlan {
+            updates: vec![(a.id, 1, 0), (b.id, 2, 1)],
+            swapped: true,
+        };
+        assert_eq!(
+            apply_grid_drop_plan(&mut db, &mut ui, &swap_plan, Some(a.id)),
+            "已交换位置"
+        );
+
+        let mut reloaded = false;
+        let err_toast = apply_grid_drop_plan_with(
+            &mut ui,
+            &swap_plan,
+            Some(a.id),
+            |_| Err(DbError::Sqlite(rusqlite::Error::InvalidQuery)),
+            |_, _| reloaded = true,
+        );
+        assert_eq!(err_toast, "保存数据失败，请稍后重试");
+        assert!(reloaded);
+    }
+
+    #[test]
+    fn drop_batch_summary_and_apply_drop_done_cover_all_combinations() {
+        assert_eq!(
+            DropBatchSummary {
+                added: 0,
+                duplicates: 0,
+                failed: 0
+            }
+            .toast_message(),
+            "未添加任何快捷方式"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 1,
+                duplicates: 0,
+                failed: 0
+            }
+            .toast_message(),
+            "已添加到主面板"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 3,
+                duplicates: 0,
+                failed: 0
+            }
+            .toast_message(),
+            "已添加 3 项到主面板"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 0,
+                duplicates: 1,
+                failed: 0
+            }
+            .toast_message(),
+            "该快捷方式已存在，未重复添加"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 0,
+                duplicates: 2,
+                failed: 0
+            }
+            .toast_message(),
+            "2 项已存在，未重复添加"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 0,
+                duplicates: 0,
+                failed: 1
+            }
+            .toast_message(),
+            "添加失败，未添加到主面板"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 0,
+                duplicates: 0,
+                failed: 2
+            }
+            .toast_message(),
+            "2 项添加失败"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 0,
+                duplicates: 1,
+                failed: 2
+            }
+            .toast_message(),
+            "未新增快捷方式（1 项已存在，2 项失败）"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 2,
+                duplicates: 1,
+                failed: 0
+            }
+            .toast_message(),
+            "已添加 2 项，跳过 1 项重复"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 2,
+                duplicates: 0,
+                failed: 1
+            }
+            .toast_message(),
+            "已添加 2 项，1 项失败"
+        );
+        assert_eq!(
+            DropBatchSummary {
+                added: 2,
+                duplicates: 1,
+                failed: 1
+            }
+            .toast_message(),
+            "已添加 2 项，跳过 1 项重复，1 项失败"
+        );
+
+        let db = Database::open_in_memory().unwrap();
+        let mut ui = UiState::new(AppSettings::default());
+
+        // Single valid drop.
+        let (s1, m1) = apply_drop_done(
+            &db,
+            &mut ui,
+            vec![(
+                "Notepad".into(),
+                r"C:\notepad.exe".into(),
+                ShortcutKind::App,
+            )],
+        );
+        assert_eq!(
+            s1,
+            DropBatchSummary {
+                added: 1,
+                duplicates: 0,
+                failed: 0
+            }
+        );
+        assert_eq!(m1, "已添加到主面板");
+        assert_eq!(ui.shortcuts.len(), 1);
+
+        // Dropping only duplicate + invalid reports zero new items added.
+        let (s2, m2) = apply_drop_done(
+            &db,
+            &mut ui,
+            vec![
+                (
+                    "Notepad".into(),
+                    r"c:\NOTEPAD.EXE".into(),
+                    ShortcutKind::App,
+                ),
+                ("   ".into(), r"C:\bad.exe".into(), ShortcutKind::App),
+            ],
+        );
+        assert_eq!(
+            s2,
+            DropBatchSummary {
+                added: 0,
+                duplicates: 1,
+                failed: 1
+            }
+        );
+        assert_eq!(m2, "未新增快捷方式（1 项已存在，1 项失败）");
+        assert_eq!(ui.shortcuts.len(), 1);
+
+        // Mixed batch: 1 new, 1 duplicate, 1 invalid.
+        let (s3, m3) = apply_drop_done(
+            &db,
+            &mut ui,
+            vec![
+                ("Docs".into(), r"C:\Docs".into(), ShortcutKind::Folder),
+                (
+                    "Notepad".into(),
+                    r"C:\notepad.exe".into(),
+                    ShortcutKind::App,
+                ),
+                ("EmptyTarget".into(), "   ".into(), ShortcutKind::File),
+            ],
+        );
+        assert_eq!(
+            s3,
+            DropBatchSummary {
+                added: 1,
+                duplicates: 1,
+                failed: 1
+            }
+        );
+        assert_eq!(m3, "已添加 1 项，跳过 1 项重复，1 项失败");
+        assert_eq!(ui.shortcuts.len(), 2);
+    }
+
+    #[test]
+    fn apply_shell_action_done_hides_on_ok_and_toasts_on_failure() {
+        assert_eq!(
+            apply_shell_action_done(true, "无法以管理员身份运行"),
+            LaunchDoneOutcome::HideWindow
+        );
+        assert_eq!(
+            apply_shell_action_done(false, "无法以管理员身份运行"),
+            LaunchDoneOutcome::ShowToast("无法以管理员身份运行")
         );
     }
 }

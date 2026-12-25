@@ -812,10 +812,21 @@ pub(crate) unsafe fn draw_footer(
     } else {
         None
     };
-    let hint_right = match chip {
-        Some(c) => c.left - 8,
-        None if show_gear => ui_state::gear_btn_rect_for_size(win_w, win_h).left - 12,
-        None => win_w - ui_state::OUTER_PAD,
+    let temp_badge = if ctx.state.storage_temporary {
+        Some(ui_state::temp_storage_badge_rect_for_size(
+            win_w,
+            win_h,
+            show_gear,
+            chip.is_some(),
+        ))
+    } else {
+        None
+    };
+    let hint_right = match (temp_badge, chip) {
+        (Some(b), _) => b.left - 8,
+        (None, Some(c)) => c.left - 8,
+        (None, None) if show_gear => ui_state::gear_btn_rect_for_size(win_w, win_h).left - 12,
+        (None, None) => win_w - ui_state::OUTER_PAD,
     };
     let hint_r = Rect::new(
         ui_state::OUTER_PAD,
@@ -849,6 +860,18 @@ pub(crate) unsafe fn draw_footer(
 
     if let Some(c) = chip {
         draw_button(dc, g, ctx, c, "新版本", true, false);
+    }
+
+    if let Some(b) = temp_badge {
+        fill_round(g, ctx, b, RADIUS_BADGE, ctx.pal.warning);
+        draw_text(
+            dc,
+            ctx.fonts[F_SMALL],
+            ctx.pal.accent_text,
+            ctx.rect(b),
+            "临时模式",
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
     }
 }
 

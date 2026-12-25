@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use launcher::db::Database;
+use launcher::db::{Database, DbResult};
 use launcher::everything_mgr::{self, EverythingStatus};
 use launcher::model::{AppSettings, SearchResult, Shortcut, ShortcutKind};
 use launcher::search;
@@ -24,7 +24,7 @@ use super::hotkey::apply_hotkey_setting;
 use super::win_util::post_boxed;
 use crate::{
     APP_NAME, App, SEARCH_SEQ, TIMER_SEARCH, WM_APPS_DONE, WM_EV_STATUS, WM_LAUNCH_DONE,
-    WM_META_DONE, WM_SEARCH_DONE, WM_UPDATE_STATUS, hide_window,
+    WM_META_DONE, WM_SEARCH_DONE, WM_SHELL_ACTION_DONE, WM_UPDATE_STATUS, hide_window,
 };
 
 pub(crate) static UPDATE_CHECK_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -117,6 +117,31 @@ fn reload_shortcuts_into(db: &Database, ui: &mut UiState) {
     }
 }
 
+fn apply_toggle_pin_result_with(
+    ui: &mut UiState,
+    target: &str,
+    delete_by_target: impl FnOnce() -> DbResult<bool>,
+    add_shortcut: impl FnOnce() -> DbResult<()>,
+    reload_shortcuts: impl FnOnce(&mut UiState),
+) -> Option<&'static str> {
+    if ui.is_target_pinned(target) {
+        let msg = match delete_by_target() {
+            Ok(true) => "已从主面板移除",
+            Ok(false) => "快捷方式不存在或已被移除",
+            Err(e) => e.user_message(),
+        };
+        reload_shortcuts(ui);
+        Some(msg)
+    } else {
+        let msg = match add_shortcut() {
+            Ok(()) => "已固定到主面板",
+            Err(e) => e.user_message(),
+        };
+        reload_shortcuts(ui);
+        Some(msg)
+    }
+}
+
 fn apply_toggle_pin_result(
     db: &Database,
     ui: &mut UiState,
@@ -124,16 +149,13 @@ fn apply_toggle_pin_result(
     target: &str,
     kind: ShortcutKind,
 ) -> Option<&'static str> {
-    if ui.is_target_pinned(target) {
-        let _ = db.delete_shortcut_by_target(target);
-        reload_shortcuts_into(db, ui);
-        Some("已从主面板移除")
-    } else if db.add_shortcut(name, target, kind, None).is_ok() {
-        reload_shortcuts_into(db, ui);
-        Some("已固定到主面板")
-    } else {
-        None
-    }
+    apply_toggle_pin_result_with(
+        ui,
+        target,
+        || db.delete_shortcut_by_target(target),
+        || db.add_shortcut(name, target, kind, None).map(|_| ()),
+        |ui| reload_shortcuts_into(db, ui),
+    )
 }
 
 fn apply_add_shortcut(
@@ -142,20 +164,50 @@ fn apply_add_shortcut(
     name: &str,
     target: &str,
     kind: ShortcutKind,
-) -> Result<&'static str, String> {
+) -> Result<&'static str, &'static str> {
     match db.add_shortcut(name, target, kind, None) {
         Ok(_) => {
             reload_shortcuts_into(db, ui);
             Ok("已添加")
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(e.user_message()),
     }
 }
 
+fn apply_remove_shortcut_by_target_with(
+    ui: &mut UiState,
+    delete_by_target: impl FnOnce() -> DbResult<bool>,
+    reload_shortcuts: impl FnOnce(&mut UiState),
+) -> &'static str {
+    let msg = match delete_by_target() {
+        Ok(true) => "已移除",
+        Ok(false) => "快捷方式不存在或已被移除",
+        Err(e) => e.user_message(),
+    };
+    reload_shortcuts(ui);
+    msg
+}
+
 fn apply_remove_shortcut_by_target(db: &Database, ui: &mut UiState, target: &str) -> &'static str {
-    let _ = db.delete_shortcut_by_target(target);
-    reload_shortcuts_into(db, ui);
-    "已移除"
+    apply_remove_shortcut_by_target_with(
+        ui,
+        || db.delete_shortcut_by_target(target),
+        |ui| reload_shortcuts_into(db, ui),
+    )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ShellActionOutcome {
+    HideWindow,
+    ShowToast(&'static str),
+}
+
+fn plan_shell_action_outcome(ok: bool, fail_msg: &'static str) -> ShellActionOutcome {
+    if ok {
+        ShellActionOutcome::HideWindow
+    } else {
+        ShellActionOutcome::ShowToast(fail_msg)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -562,14 +614,32 @@ unsafe fn execute_action(hwnd: HWND, action: ActionItem, target: String) {
             spawn_open_target(hwnd, target, None, false);
         }
         ActionItem::OpenWith => {
-            hide_window(hwnd);
+            App::with(|app| app.busy_dialog = true);
+            let hw = hwnd as isize;
             std::thread::spawn(move || {
-                win_shell::open_with(&target);
+                let ok = win_shell::open_with(&target);
+                unsafe {
+                    post_boxed(
+                        hw as HWND,
+                        WM_SHELL_ACTION_DONE,
+                        (ok, "无法打开「打开方式」对话框"),
+                    );
+                }
             });
         }
         ActionItem::RunAsAdmin => {
-            win_shell::run_as_admin(&target);
-            hide_window(hwnd);
+            App::with(|app| app.busy_dialog = true);
+            let hw = hwnd as isize;
+            std::thread::spawn(move || {
+                let ok = win_shell::run_as_admin(&target);
+                unsafe {
+                    post_boxed(
+                        hw as HWND,
+                        WM_SHELL_ACTION_DONE,
+                        (ok, "无法以管理员身份运行"),
+                    );
+                }
+            });
         }
         ActionItem::Reveal => {
             spawn_reveal_target(hwnd, target);
@@ -605,7 +675,13 @@ unsafe fn execute_action(hwnd: HWND, action: ActionItem, target: String) {
             });
         }
         ActionItem::Properties => {
-            win_shell::show_properties(hwnd as isize, &target);
+            let ok = win_shell::show_properties(hwnd as isize, &target);
+            match plan_shell_action_outcome(ok, "无法打开文件属性") {
+                ShellActionOutcome::HideWindow => hide_window(hwnd),
+                ShellActionOutcome::ShowToast(msg) => {
+                    App::with(|app| app.show_toast(msg));
+                }
+            }
         }
     }
 }
@@ -1231,6 +1307,80 @@ mod tests {
         assert_eq!(
             plan_everything_action(&EverythingStatus::NotInstalled, |_| false),
             EverythingActionOutcome::ShowToast("无法打开 Everything 下载页面")
+        );
+    }
+
+    #[test]
+    fn apply_add_shortcut_returns_chinese_errors_for_duplicate_and_invalid() {
+        let db = Database::open_in_memory().unwrap();
+        let mut ui = UiState::new(AppSettings::default());
+
+        assert_eq!(
+            apply_add_shortcut(&db, &mut ui, "App", r"C:\app.exe", ShortcutKind::App),
+            Ok("已添加")
+        );
+
+        let dup = apply_add_shortcut(&db, &mut ui, "App2", r"c:\APP.exe", ShortcutKind::App);
+        assert_eq!(dup, Err("该快捷方式已存在"));
+
+        let invalid = apply_add_shortcut(&db, &mut ui, "   ", r"C:\b.exe", ShortcutKind::App);
+        assert_eq!(invalid, Err("输入内容无效，请检查名称和路径"));
+    }
+
+    #[test]
+    fn toggle_pin_and_remove_surface_db_errors_without_false_success() {
+        let db = Database::open_in_memory().unwrap();
+        let mut ui = UiState::new(AppSettings::default());
+
+        // Simulated DB error when pinning.
+        let mut reloaded = false;
+        let pin_err = apply_toggle_pin_result_with(
+            &mut ui,
+            r"C:\app.exe",
+            || unreachable!("should attempt add when not pinned"),
+            || Err(launcher::db::DbError::Sqlite(rusqlite::Error::InvalidQuery)),
+            |_| reloaded = true,
+        );
+        assert_eq!(pin_err, Some("保存数据失败，请稍后重试"));
+        assert!(reloaded);
+
+        // Pin successfully, then simulate DB error when unpinning.
+        apply_add_shortcut(&db, &mut ui, "App", r"C:\app.exe", ShortcutKind::App).unwrap();
+        let mut reloaded = false;
+        let unpin_err = apply_toggle_pin_result_with(
+            &mut ui,
+            r"C:\app.exe",
+            || Err(launcher::db::DbError::Sqlite(rusqlite::Error::InvalidQuery)),
+            || unreachable!("should attempt delete when pinned"),
+            |_| reloaded = true,
+        );
+        assert_eq!(unpin_err, Some("保存数据失败，请稍后重试"));
+        assert!(reloaded);
+
+        // Simulated DB error in RemoveShortcutByTarget.
+        let mut reloaded = false;
+        let remove_err = apply_remove_shortcut_by_target_with(
+            &mut ui,
+            || Err(launcher::db::DbError::Sqlite(rusqlite::Error::InvalidQuery)),
+            |_| reloaded = true,
+        );
+        assert_eq!(remove_err, "保存数据失败，请稍后重试");
+        assert!(reloaded);
+
+        // Missing target reports not-found Chinese message instead of false success.
+        let missing = apply_remove_shortcut_by_target(&db, &mut ui, r"C:\missing.exe");
+        assert_eq!(missing, "快捷方式不存在或已被移除");
+    }
+
+    #[test]
+    fn plan_shell_action_outcome_hides_on_success_and_toasts_on_failure() {
+        assert_eq!(
+            plan_shell_action_outcome(true, "无法打开文件属性"),
+            ShellActionOutcome::HideWindow
+        );
+        assert_eq!(
+            plan_shell_action_outcome(false, "无法打开文件属性"),
+            ShellActionOutcome::ShowToast("无法打开文件属性")
         );
     }
 }

@@ -75,7 +75,8 @@ pub fn open_target(target: &str) -> bool {
 
 /// Opens the Windows "Open with" dialog for the target file using `SHOpenWithDialog`
 /// (avoiding `rundll32.exe` command-line interpolation).
-pub fn open_with(target: &str) {
+/// Returns `true` when `SHOpenWithDialog` succeeds (`HRESULT >= 0`).
+pub fn open_with(target: &str) -> bool {
     let _com = ComGuard::init_sta();
     let target_w = to_wide(target);
     let info = OPENASINFO {
@@ -83,14 +84,13 @@ pub fn open_with(target: &str) {
         pcszClass: null(),
         oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC,
     };
-    unsafe {
-        SHOpenWithDialog(std::ptr::null_mut(), &info);
-    }
+    unsafe { SHOpenWithDialog(std::ptr::null_mut(), &info) >= 0 }
 }
 
 /// Launches the target with elevated privileges via UAC prompt.
-pub fn run_as_admin(target: &str) {
-    shell_execute(0, "runas", target, None, None, SW_SHOWNORMAL);
+/// Returns `true` when `ShellExecuteW` reports success (`> 32`).
+pub fn run_as_admin(target: &str) -> bool {
+    shell_execute(0, "runas", target, None, None, SW_SHOWNORMAL) > 32
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +143,8 @@ pub fn reveal_in_explorer(target: &str) -> bool {
 }
 
 /// Opens the Windows Properties dialog for the target.
-pub fn show_properties(hwnd: isize, target: &str) {
+/// Returns `true` when `ShellExecuteExW` reports success (non-zero).
+pub fn show_properties(hwnd: isize, target: &str) -> bool {
     let verb_w = to_wide("properties");
     let file_w = to_wide(target);
 
@@ -155,7 +156,7 @@ pub fn show_properties(hwnd: isize, target: &str) {
         info.lpVerb = verb_w.as_ptr();
         info.lpFile = file_w.as_ptr();
         info.nShow = SW_SHOWNORMAL;
-        ShellExecuteExW(&mut info);
+        ShellExecuteExW(&mut info) != 0
     }
 }
 

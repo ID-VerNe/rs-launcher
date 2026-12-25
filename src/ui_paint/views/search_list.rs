@@ -50,11 +50,15 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     if ctx.state.search_pending {
         // Subtle progress cue on the right side of the footer while the full-disk phase is
         // still on its way (results shown so far are the instant local batch).
-        let gear_left = ui_state::gear_btn_rect_for_size(win_w, win_h).left;
+        let pending_right = if ctx.state.storage_temporary {
+            ui_state::temp_storage_badge_rect_for_size(win_w, win_h, true, false).left - 8
+        } else {
+            ui_state::gear_btn_rect_for_size(win_w, win_h).left - 12
+        };
         let pending_r = Rect::new(
             win_w / 2,
             win_h - ui_state::FOOTER_H + 2,
-            gear_left - 12,
+            pending_right,
             win_h - 2,
         );
         draw_text(
