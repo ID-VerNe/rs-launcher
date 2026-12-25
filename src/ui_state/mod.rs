@@ -72,6 +72,8 @@ pub struct UiState {
     pub web_engine_scroll: usize,
     pub web_engine_form: Option<WebEngineForm>,
     pub web_engine_error: Option<String>,
+    /// Destructive WebEngines action (`Delete(id)` or `Reset`) awaiting a second trigger.
+    pub pending_web_engine_confirm: Option<WebEngineConfirm>,
     /// `true` while phase 2 (Everything IPC) for the current query is still in flight, i.e. the
     /// rendered `results` are the fast local phase-1 batch and a merged refresh will follow.
     pub search_pending: bool,
@@ -144,6 +146,7 @@ impl UiState {
             web_engine_scroll: 0,
             web_engine_form: None,
             web_engine_error: None,
+            pending_web_engine_confirm: None,
             search_pending: false,
             is_admin: false,
             storage_temporary: false,
@@ -254,6 +257,7 @@ impl UiState {
 
     pub fn set_web_engines(&mut self, engines: Vec<WebEngine>) {
         self.web_engines = engines;
+        self.pending_web_engine_confirm = None;
         if self.web_engines.is_empty() {
             self.web_engine_sel = 0;
             self.web_engine_scroll = 0;
@@ -261,6 +265,16 @@ impl UiState {
             self.web_engine_sel = self.web_engine_sel.min(self.web_engines.len() - 1);
             self.ensure_web_engine_visible();
         }
+    }
+
+    pub fn is_confirming_web_engine_reset(&self) -> bool {
+        self.pending_web_engine_confirm == Some(WebEngineConfirm::Reset)
+    }
+
+    pub fn is_selected_web_engine_confirming_delete(&self) -> bool {
+        self.web_engines.get(self.web_engine_sel).is_some_and(|e| {
+            self.pending_web_engine_confirm == Some(WebEngineConfirm::Delete(e.id))
+        })
     }
 
     pub fn ensure_web_engine_visible(&mut self) {
@@ -277,6 +291,7 @@ impl UiState {
         self.hover_pos = None;
         self.web_engine_form = None;
         self.web_engine_error = None;
+        self.pending_web_engine_confirm = None;
         if !self.web_engines.is_empty() {
             self.web_engine_sel = self.web_engine_sel.min(self.web_engines.len() - 1);
         } else {
@@ -319,6 +334,7 @@ impl UiState {
         self.clear_edit_shortcut();
         self.web_engine_form = None;
         self.web_engine_error = None;
+        self.pending_web_engine_confirm = None;
         self.hover_pos = None;
         self.drag_src = None;
         self.drag_drop_cell = None;
@@ -515,6 +531,7 @@ impl UiState {
         self.settings_grid_axis_rows = false;
         self.settings_scroll = 0;
         self.pending_confirm_target = None;
+        self.pending_web_engine_confirm = None;
         self.view = ViewMode::Settings;
     }
 

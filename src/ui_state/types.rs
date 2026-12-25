@@ -229,6 +229,12 @@ impl WebEngineAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebEngineConfirm {
+    Delete(i64),
+    Reset,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebEngineHit {
     AddBtn,
     ResetBtn,
@@ -252,6 +258,9 @@ pub enum Key {
     PrevTab,
     Escape,
     Backspace,
+    Delete,
+    MoveUp,
+    MoveDown,
     Home,
     End,
     Char(char),

@@ -57,13 +57,18 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         );
         draw_form(dc, g, ctx, form);
     } else {
+        let confirming_reset = ctx.state.is_confirming_web_engine_reset();
         draw_button(
             dc,
             g,
             ctx,
             ui_state::web_engine_reset_btn_rect_w(win_w),
-            "恢复默认",
-            false,
+            if confirming_reset {
+                "确认恢复"
+            } else {
+                "恢复默认"
+            },
+            confirming_reset,
             false,
         );
         draw_button(
@@ -223,6 +228,8 @@ unsafe fn draw_list(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     for action in WebEngineAction::ALL {
         let r = ui_state::web_engine_action_btn_rect_w(action, win_w, win_h);
         let enabled = ctx.state.web_engine_action_enabled(action);
+        let confirming_delete = action == WebEngineAction::Delete
+            && ctx.state.is_selected_web_engine_confirming_delete();
         let label = match action {
             WebEngineAction::SetDefault => "设为默认",
             WebEngineAction::ToggleEnabled => {
@@ -235,17 +242,19 @@ unsafe fn draw_list(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             WebEngineAction::Edit => "编辑",
             WebEngineAction::MoveUp => "上移",
             WebEngineAction::MoveDown => "下移",
-            WebEngineAction::Delete => "删除",
+            WebEngineAction::Delete => {
+                if confirming_delete {
+                    "确认删除"
+                } else {
+                    "删除"
+                }
+            }
         };
-        draw_button_ex(dc, g, ctx, r, label, false, false, enabled);
+        draw_button_ex(dc, g, ctx, r, label, confirming_delete, false, enabled);
     }
 
-    let footer = ctx
-        .state
-        .web_engine_error
-        .as_deref()
-        .unwrap_or("↑↓ 选择   ↵ 编辑   Esc 返回");
-    draw_footer(dc, g, ctx, footer, false);
+    let footer = ui_state::web_engine_footer_hint(ctx.state);
+    draw_footer(dc, g, ctx, &footer, false);
 }
 
 struct InputFieldSpec<'a> {
