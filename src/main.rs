@@ -1129,6 +1129,37 @@ fn apply_update_status(
     Some(toast)
 }
 
+/// Applies a `WM_EV_STATUS` update to `UiState`.
+/// Returns `(should_invalidate, optional_toast)`.
+fn apply_everything_status_update(
+    ui: &mut UiState,
+    update: app::commands::EverythingStatusUpdate,
+) -> (bool, Option<String>) {
+    match update {
+        app::commands::EverythingStatusUpdate::Bootstrap {
+            status,
+            notify_on_failure,
+        } => {
+            let toast = if notify_on_failure
+                && matches!(
+                    status,
+                    launcher::everything_mgr::EverythingStatus::StartFailed { .. }
+                ) {
+                Some(ui_state::everything_settings_subtitle(&status).into_owned())
+            } else {
+                None
+            };
+            ui.everything_status = status;
+            (true, toast)
+        }
+        app::commands::EverythingStatusUpdate::Probe { running } => {
+            let prev = ui.everything_status.clone();
+            ui.sync_everything_running(running);
+            (ui.everything_status != prev, None)
+        }
+    }
+}
+
 /// Applies `WM_SEARCH_DONE` if `seq == current_seq`.
 /// Returns `None` when stale, or `Some(toast)` when applied.
 fn apply_search_done(
@@ -1436,22 +1467,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if lparam == 0 {
                 return 0;
             }
-            let (status, notify_on_failure) =
-                *Box::from_raw(lparam as *mut (launcher::everything_mgr::EverythingStatus, bool));
+            let update = *Box::from_raw(lparam as *mut app::commands::EverythingStatusUpdate);
             App::with(|app| {
-                let toast = if notify_on_failure
-                    && matches!(
-                        status,
-                        launcher::everything_mgr::EverythingStatus::StartFailed { .. }
-                    ) {
-                    Some(ui_state::everything_settings_subtitle(&status).into_owned())
-                } else {
-                    None
-                };
-                app.ui.everything_status = status;
+                let (changed, toast) = apply_everything_status_update(&mut app.ui, update);
                 if let Some(msg) = toast {
                     app.show_toast_for(msg, 3000);
-                } else {
+                } else if changed {
                     app.invalidate();
                 }
             });
@@ -2046,6 +2067,86 @@ mod tests {
             ui.everything_status,
             launcher::everything_mgr::EverythingStatus::Running
         );
+    }
+
+    #[test]
+    fn apply_everything_status_update_handles_probe_downgrade_and_bootstrap_toasts() {
+        use app::commands::EverythingStatusUpdate;
+        use launcher::everything_mgr::EverythingStatus;
+
+        let mut ui = UiState::new(AppSettings::default());
+        ui.everything_status = EverythingStatus::Running;
+
+        // Probe confirming Everything is still running is a no-op (no repaint needed).
+        assert_eq!(
+            apply_everything_status_update(
+                &mut ui,
+                EverythingStatusUpdate::Probe { running: true }
+            ),
+            (false, None)
+        );
+        assert_eq!(ui.everything_status, EverythingStatus::Running);
+
+        // Probe detecting Everything exited downgrades stale Running -> StartFailed and repaints.
+        assert_eq!(
+            apply_everything_status_update(
+                &mut ui,
+                EverythingStatusUpdate::Probe { running: false }
+            ),
+            (true, None)
+        );
+        assert!(matches!(
+            ui.everything_status,
+            EverythingStatus::StartFailed { .. }
+        ));
+
+        // Probe returning false while NotInstalled or Starting does not clobber those states.
+        ui.everything_status = EverythingStatus::NotInstalled;
+        assert_eq!(
+            apply_everything_status_update(
+                &mut ui,
+                EverythingStatusUpdate::Probe { running: false }
+            ),
+            (false, None)
+        );
+        assert_eq!(ui.everything_status, EverythingStatus::NotInstalled);
+
+        let starting = EverythingStatus::Starting(std::path::PathBuf::from(r"C:\Everything.exe"));
+        ui.everything_status = starting.clone();
+        assert_eq!(
+            apply_everything_status_update(
+                &mut ui,
+                EverythingStatusUpdate::Probe { running: false }
+            ),
+            (false, None)
+        );
+        assert_eq!(ui.everything_status, starting);
+
+        // Probe detecting Everything came back upgrades offline state to Running.
+        assert_eq!(
+            apply_everything_status_update(
+                &mut ui,
+                EverythingStatusUpdate::Probe { running: true }
+            ),
+            (true, None)
+        );
+        assert_eq!(ui.everything_status, EverythingStatus::Running);
+
+        // Bootstrap failure with notify_on_failure=true emits a localized toast.
+        let failed = EverythingStatus::StartFailed {
+            path: std::path::PathBuf::from(r"C:\Everything.exe"),
+            error: "timeout".into(),
+        };
+        let (changed, toast) = apply_everything_status_update(
+            &mut ui,
+            EverythingStatusUpdate::Bootstrap {
+                status: failed.clone(),
+                notify_on_failure: true,
+            },
+        );
+        assert!(changed);
+        assert!(toast.as_deref().is_some_and(|m| m.contains("启动失败")));
+        assert_eq!(ui.everything_status, failed);
     }
 
     #[test]

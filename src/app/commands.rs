@@ -63,9 +63,21 @@ impl SearchSlot {
 
 const INSTALLER_SILENT_ARGS: &str =
     "/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /SP- /AUTORELAUNCH";
-/// Minimum interval between automatic background Everything IPC reconnect probes when offline.
+/// Minimum interval between automatic background Everything IPC liveness probes.
 const EVERYTHING_RECONNECT_THROTTLE: Duration = Duration::from_secs(2);
 static EV_PROBE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Message payload sent over `WM_EV_STATUS` from background Everything tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EverythingStatusUpdate {
+    /// Full status transition produced by `ensure_running_with_custom_path`.
+    Bootstrap {
+        status: EverythingStatus,
+        notify_on_failure: bool,
+    },
+    /// Live IPC liveness check result (`search::is_everything_running()`).
+    Probe { running: bool },
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum LaunchOutcome {
@@ -351,12 +363,7 @@ fn should_probe_everything_reconnect(
     min_interval: Duration,
     in_flight: bool,
 ) -> bool {
-    if in_flight
-        || !matches!(
-            status,
-            EverythingStatus::NotInstalled | EverythingStatus::StartFailed { .. }
-        )
-    {
+    if in_flight || matches!(status, EverythingStatus::Starting(_)) {
         return false;
     }
     last_probe.is_none_or(|t| now.saturating_duration_since(t) >= min_interval)
@@ -1048,13 +1055,21 @@ unsafe fn spawn_everything_bootstrap_with(
             || std::thread::sleep(Duration::from_millis(200)),
         );
         unsafe {
-            post_boxed(hw as HWND, WM_EV_STATUS, (final_status, notify_on_failure));
+            post_boxed(
+                hw as HWND,
+                WM_EV_STATUS,
+                EverythingStatusUpdate::Bootstrap {
+                    status: final_status,
+                    notify_on_failure,
+                },
+            );
         }
     });
 }
 
-/// Triggers a throttled, non-blocking background IPC probe when Everything is currently offline.
-/// Upgrades `UiState` to `EverythingStatus::Running` via `WM_EV_STATUS` if Everything is detected.
+/// Triggers a throttled, non-blocking background IPC liveness probe whenever Everything is not
+/// actively starting. Synchronizes `UiState` bidirectionally via `WM_EV_STATUS` (upgrading offline
+/// states to `Running` when detected, and downgrading stale `Running` if Everything has exited).
 pub unsafe fn spawn_everything_reconnect_probe(hwnd: HWND) {
     let now = Instant::now();
     let should_spawn = App::with(|app| {
@@ -1084,10 +1099,12 @@ pub unsafe fn spawn_everything_reconnect_probe(hwnd: HWND) {
     std::thread::spawn(move || {
         let running = search::is_everything_running();
         EV_PROBE_IN_FLIGHT.store(false, Ordering::Release);
-        if running {
-            unsafe {
-                post_boxed(hw as HWND, WM_EV_STATUS, (EverythingStatus::Running, false));
-            }
+        unsafe {
+            post_boxed(
+                hw as HWND,
+                WM_EV_STATUS,
+                EverythingStatusUpdate::Probe { running },
+            );
         }
     });
 }
@@ -1743,18 +1760,34 @@ mod tests {
     }
 
     #[test]
-    fn should_probe_everything_reconnect_throttles_and_skips_active_states() {
+    fn should_probe_everything_reconnect_throttles_and_probes_running_and_offline_states() {
         let now = Instant::now();
         let min_interval = Duration::from_secs(2);
         let exe = PathBuf::from(r"C:\Everything.exe");
 
-        assert!(!should_probe_everything_reconnect(
+        // Running must also be probed so an exited Everything process does not leave Running stale.
+        assert!(should_probe_everything_reconnect(
             &EverythingStatus::Running,
             None,
             now,
             min_interval,
             false
         ));
+        assert!(!should_probe_everything_reconnect(
+            &EverythingStatus::Running,
+            Some(now),
+            now + Duration::from_millis(500),
+            min_interval,
+            false
+        ));
+        assert!(should_probe_everything_reconnect(
+            &EverythingStatus::Running,
+            Some(now),
+            now + min_interval,
+            min_interval,
+            false
+        ));
+        // Starting is skipped because the bootstrap thread is already polling startup.
         assert!(!should_probe_everything_reconnect(
             &EverythingStatus::Starting(exe.clone()),
             None,
