@@ -232,6 +232,32 @@ pub fn settings_footer_hint() -> &'static str {
     "↑↓ 选择设置项   ←→ 调整   ↵ 确认/切换行列   Esc 返回"
 }
 
+/// Footer banner or keyboard hint for `ViewMode::WebEngines` list view.
+pub fn web_engine_footer_hint(state: &UiState) -> String {
+    if let Some(err) = &state.web_engine_error {
+        return err.clone();
+    }
+    match state.pending_web_engine_confirm {
+        Some(super::types::WebEngineConfirm::Reset) => {
+            "再次点击或按 R / Enter 确认恢复默认 · Esc 取消".to_string()
+        }
+        Some(super::types::WebEngineConfirm::Delete(id)) => {
+            if let Some(eng) = state.web_engines.iter().find(|e| e.id == id) {
+                format!(
+                    "再次点击或按 Del / Enter 确认删除「{}」 · Esc 取消",
+                    eng.label
+                )
+            } else {
+                "再次点击或按 Del / Enter 确认删除 · Esc 取消".to_string()
+            }
+        }
+        None => {
+            "↑↓ 选择  ↵ 编辑  N 添加  Space 启停  D 默认  Ctrl+↑↓ 排序  Del 删除  R 重置  Esc 返回"
+                .to_string()
+        }
+    }
+}
+
 /// Footer keyboard hint for `ViewMode::EditShortcut`.
 pub fn edit_shortcut_footer_hint() -> &'static str {
     "Tab 切换输入框   ↵ 保存   Esc 取消"

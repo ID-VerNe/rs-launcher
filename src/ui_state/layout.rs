@@ -548,7 +548,7 @@ pub const fn web_engine_add_btn_rect_w(win_w: i32) -> Rect {
 
 pub const fn web_engine_reset_btn_rect_w(win_w: i32) -> Rect {
     let add = web_engine_add_btn_rect_w(win_w);
-    Rect::new(add.left - 8 - 88, add.top, add.left - 8, add.bottom)
+    Rect::new(add.left - 24 - 96, add.top, add.left - 24, add.bottom)
 }
 
 pub const fn web_engine_row_rect_w(visible_row: usize, win_w: i32) -> Rect {
@@ -572,7 +572,7 @@ pub const fn web_engine_action_btn_rect_w(action: WebEngineAction, win_w: i32, w
     let w_edit = 64;
     let w_up = 64;
     let w_down = 64;
-    let w_delete = 64;
+    let w_delete = 84;
     match action {
         WebEngineAction::SetDefault => Rect::new(x0, top, x0 + w_default, bottom),
         WebEngineAction::ToggleEnabled => {

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -53,6 +54,25 @@ impl DbError {
             Self::NotFound(_) => "快捷方式不存在或已被移除",
             Self::Io(_) => "读写本地数据失败",
             Self::Sqlite(_) => "保存数据失败，请稍后重试",
+        }
+    }
+
+    /// Returns a Simplified Chinese error message suitable for Web Search Engine banners and
+    /// toasts. Preserves localized `InvalidInput` validation copy without English prefixes, maps
+    /// `NotFound` to engine-specific wording, and delegates storage errors to [`Self::user_message`].
+    pub fn web_engine_user_message(&self) -> Cow<'_, str> {
+        match self {
+            Self::InvalidInput(msg) => {
+                let trimmed = msg.trim();
+                if trimmed.is_empty() || trimmed.is_ascii() {
+                    Cow::Borrowed("搜索引擎配置无效，请检查输入内容")
+                } else {
+                    Cow::Borrowed(trimmed)
+                }
+            }
+            Self::NotFound(_) => Cow::Borrowed("搜索引擎不存在或已被移除"),
+            Self::DuplicateTarget(_) => Cow::Borrowed("该搜索引擎已存在"),
+            Self::Io(_) | Self::Sqlite(_) => Cow::Borrowed(self.user_message()),
         }
     }
 }
@@ -1436,5 +1456,50 @@ mod tests {
                 .to_string()
                 .contains("Shortcut target already exists")
         );
+    }
+
+    #[test]
+    fn db_error_web_engine_user_message_returns_pure_chinese() {
+        let cases: Vec<(DbError, &str)> = vec![
+            (
+                DbError::InvalidInput("关键词 \"gg\" 已存在".into()),
+                "关键词 \"gg\" 已存在",
+            ),
+            (
+                DbError::InvalidInput("不能删除当前默认搜索引擎".into()),
+                "不能删除当前默认搜索引擎",
+            ),
+            (
+                DbError::InvalidInput("raw ascii error".into()),
+                "搜索引擎配置无效，请检查输入内容",
+            ),
+            (DbError::NotFound(7), "搜索引擎不存在或已被移除"),
+            (DbError::DuplicateTarget("dup".into()), "该搜索引擎已存在"),
+            (
+                DbError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    r"C:\secret\launcher.db",
+                )),
+                "读写本地数据失败",
+            ),
+            (
+                DbError::Sqlite(rusqlite::Error::InvalidQuery),
+                "保存数据失败，请稍后重试",
+            ),
+        ];
+
+        for (err, expected) in cases {
+            let msg = err.web_engine_user_message();
+            assert_eq!(msg.as_ref(), expected);
+            assert!(
+                !msg.is_ascii(),
+                "web_engine_user_message must be localized Chinese, got: {msg}"
+            );
+            assert!(!msg.contains("Invalid input:"));
+            assert!(!msg.contains("SQLite error:"));
+            assert!(!msg.contains("IO error:"));
+            assert!(!msg.contains("Shortcut not found:"));
+            assert!(!msg.contains(r"C:\"));
+        }
     }
 }
