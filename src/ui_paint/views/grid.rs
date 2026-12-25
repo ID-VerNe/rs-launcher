@@ -64,13 +64,8 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         ctx.state.grid_total_rows(),
     );
 
-    draw_footer(
-        dc,
-        g,
-        ctx,
-        "↑↓←→ 选择   ↵ 打开   Tab 更多操作   拖动排序   右键管理",
-        true,
-    );
+    let hint = ui_state::grid_footer_hint(ctx.state);
+    draw_footer(dc, g, ctx, &hint, true);
 }
 
 unsafe fn draw_add_tile(

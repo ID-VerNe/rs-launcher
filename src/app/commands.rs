@@ -247,7 +247,7 @@ fn apply_update_shortcut(
             None
         }
         Err(e) => {
-            ui.edit_error = Some(e.to_string());
+            ui.edit_error = Some(e.user_message().to_string());
             None
         }
     }
@@ -767,7 +767,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                         app.show_toast("已保存搜索引擎");
                     }
                     Err(e) => {
-                        let msg = e.to_string();
+                        let msg = e.web_engine_user_message().into_owned();
                         app.ui.web_engine_error = Some(msg.clone());
                         app.show_toast(msg);
                     }
@@ -784,7 +784,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                     app.show_toast("已设为默认搜索引擎");
                 }
                 Err(e) => {
-                    let msg = e.to_string();
+                    let msg = e.web_engine_user_message().into_owned();
                     app.ui.web_engine_error = Some(msg.clone());
                     app.show_toast(msg);
                 }
@@ -800,7 +800,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                     app.show_toast(if enabled { "已启用" } else { "已停用" });
                 }
                 Err(e) => {
-                    let msg = e.to_string();
+                    let msg = e.web_engine_user_message().into_owned();
                     app.ui.web_engine_error = Some(msg.clone());
                     app.show_toast(msg);
                 }
@@ -816,7 +816,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                     app.show_toast("已删除");
                 }
                 Err(e) => {
-                    let msg = e.to_string();
+                    let msg = e.web_engine_user_message().into_owned();
                     app.ui.web_engine_error = Some(msg.clone());
                     app.show_toast(msg);
                 }
@@ -832,7 +832,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                     app.invalidate();
                 }
                 Err(e) => {
-                    let msg = e.to_string();
+                    let msg = e.web_engine_user_message().into_owned();
                     app.ui.web_engine_error = Some(msg.clone());
                     app.show_toast(msg);
                 }
@@ -848,7 +848,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                     app.show_toast("已恢复默认搜索引擎");
                 }
                 Err(e) => {
-                    let msg = e.to_string();
+                    let msg = e.web_engine_user_message().into_owned();
                     app.ui.web_engine_error = Some(msg.clone());
                     app.show_toast(msg);
                 }
@@ -1620,6 +1620,21 @@ mod tests {
         assert_eq!(updated.grid_row, Some(2));
         assert_eq!(updated.sort_order, sc1_before.sort_order);
         assert_eq!(updated.use_count, 2);
+
+        // Missing shortcut ID surfaces localized Chinese error without English prefixes.
+        let missing_toast = apply_update_shortcut(
+            &db,
+            &mut ui,
+            999_999,
+            "Missing",
+            "https://example.com",
+            ShortcutKind::Url,
+            None,
+        );
+        assert_eq!(missing_toast, None);
+        let err = ui.edit_error.as_deref().unwrap_or("");
+        assert_eq!(err, "快捷方式不存在或已被移除");
+        assert!(!err.contains("Shortcut not found"));
     }
 
     #[test]

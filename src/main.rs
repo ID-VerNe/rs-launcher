@@ -873,6 +873,24 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
                 }
                 return true;
             }
+            VK_UP | VK_DOWN => {
+                let key = if vk == VK_UP {
+                    Key::MoveUp
+                } else {
+                    Key::MoveDown
+                };
+                if let Some(cmd) = App::with(|app| {
+                    let c = app.ui.handle_key(key);
+                    app.ensure_visible_icons();
+                    app.invalidate();
+                    c
+                }) {
+                    app::commands::handle_command(hwnd, cmd);
+                    sync_window_size(hwnd);
+                }
+                app::win_util::update_ime_position(hwnd);
+                return true;
+            }
             VK_TAB => {
                 let key = if shift { Key::PrevTab } else { Key::NextTab };
                 if let Some(cmd) = App::with(|app| {
@@ -928,19 +946,23 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
         return true;
     }
 
-    // Delete forward (or delete active selection).
+    // Delete forward (or delete active selection), or forward to list views when no text field is active.
     if vk == VK_DELETE {
         if let Some(cmd) = App::with(|app| {
-            let Some((s, edit, is_search, _)) = active_input_edit_mut(&mut app.ui) else {
-                return UiCommand::None;
-            };
-            if edit.delete_forward(s) {
-                let c = sync_search_after_edit(&mut app.ui, is_search);
-                app.ui.caret_visible = true;
+            if let Some((s, edit, is_search, _)) = active_input_edit_mut(&mut app.ui) {
+                if edit.delete_forward(s) {
+                    let c = sync_search_after_edit(&mut app.ui, is_search);
+                    app.ui.caret_visible = true;
+                    app.invalidate();
+                    c
+                } else {
+                    UiCommand::None
+                }
+            } else {
+                let c = app.ui.handle_key(Key::Delete);
+                app.ensure_visible_icons();
                 app.invalidate();
                 c
-            } else {
-                UiCommand::None
             }
         }) && cmd != UiCommand::None
         {
