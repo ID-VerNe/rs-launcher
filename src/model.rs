@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -83,40 +84,275 @@ pub struct FileMeta {
     pub is_dir: bool,
 }
 
+/// Win32 `MOD_ALT` bit for `RegisterHotKey`.
+pub const HOTKEY_MOD_ALT: u32 = 0x0001;
+/// Win32 `MOD_CONTROL` bit for `RegisterHotKey`.
+pub const HOTKEY_MOD_CONTROL: u32 = 0x0002;
+/// Win32 `MOD_SHIFT` bit for `RegisterHotKey`.
+pub const HOTKEY_MOD_SHIFT: u32 = 0x0004;
+/// Win32 `MOD_WIN` bit for `RegisterHotKey`.
+pub const HOTKEY_MOD_WIN: u32 = 0x0008;
+/// Mask of all supported Win32 hotkey modifier bits.
+pub const HOTKEY_MOD_MASK: u32 =
+    HOTKEY_MOD_ALT | HOTKEY_MOD_CONTROL | HOTKEY_MOD_SHIFT | HOTKEY_MOD_WIN;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum HotkeyMode {
     #[default]
     AltSpace,
     DoubleCtrl,
+    Custom {
+        modifiers: u32,
+        vk: u32,
+    },
 }
 
 impl HotkeyMode {
-    pub fn as_str(&self) -> &'static str {
+    /// Returns `true` if `vk` is a standalone modifier virtual key code (`Shift`, `Ctrl`, `Alt`, `Win`).
+    pub const fn is_modifier_vk(vk: u32) -> bool {
+        matches!(
+            vk,
+            0x10..=0x12 // VK_SHIFT, VK_CONTROL, VK_MENU
+                | 0x5B..=0x5C // VK_LWIN, VK_RWIN
+                | 0xA0..=0xA5 // VK_LSHIFT..=VK_RMENU
+        )
+    }
+
+    /// Builds a valid `HotkeyMode` from a Win32 modifier bitmask and virtual key code.
+    ///
+    /// Rejects combinations without at least one modifier (`Ctrl`, `Alt`, `Shift`, `Win`),
+    /// modifier-only keys, `Escape` (`0x1B`), `VK_PROCESSKEY` (`0xE5`), and out-of-range VKs.
+    /// Normalizes `Alt + Space` to [`HotkeyMode::AltSpace`].
+    pub const fn from_combo(modifiers: u32, vk: u32) -> Option<Self> {
+        let mods = modifiers & HOTKEY_MOD_MASK;
+        if mods == 0
+            || vk < 0x08
+            || vk > 0xFE
+            || vk == 0x1B
+            || vk == 0xE5
+            || Self::is_modifier_vk(vk)
+        {
+            return None;
+        }
+        if mods == HOTKEY_MOD_ALT && vk == 0x20 {
+            return Some(Self::AltSpace);
+        }
+        Some(Self::Custom {
+            modifiers: mods,
+            vk,
+        })
+    }
+
+    pub fn as_str(&self) -> Cow<'static, str> {
         match self {
-            Self::AltSpace => "alt_space",
-            Self::DoubleCtrl => "double_ctrl",
+            Self::AltSpace => Cow::Borrowed("alt_space"),
+            Self::DoubleCtrl => Cow::Borrowed("double_ctrl"),
+            Self::Custom { modifiers, vk } => {
+                Cow::Owned(format!("custom:{}", format_combo(*modifiers, *vk, true)))
+            }
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "alt_space" | "alt+space" | "altspace" => Some(Self::AltSpace),
-            "double_ctrl" | "doublectrl" | "ctrl_ctrl" => Some(Self::DoubleCtrl),
-            _ => None,
+        let trimmed = s.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        match lower.as_str() {
+            "alt_space" | "alt+space" | "altspace" => return Some(Self::AltSpace),
+            "double_ctrl" | "doublectrl" | "ctrl_ctrl" => return Some(Self::DoubleCtrl),
+            _ => {}
         }
+        let body = lower.strip_prefix("custom:").unwrap_or(&lower).trim();
+        if body.is_empty() {
+            return None;
+        }
+        let mut modifiers = 0u32;
+        let mut key_vk: Option<u32> = None;
+        for part in body.split('+') {
+            let token = part.trim();
+            if token.is_empty() {
+                return None;
+            }
+            match token {
+                "ctrl" | "control" => modifiers |= HOTKEY_MOD_CONTROL,
+                "alt" | "menu" => modifiers |= HOTKEY_MOD_ALT,
+                "shift" => modifiers |= HOTKEY_MOD_SHIFT,
+                "win" | "super" | "meta" | "cmd" => modifiers |= HOTKEY_MOD_WIN,
+                _ => {
+                    if key_vk.is_some() {
+                        return None;
+                    }
+                    key_vk = parse_vk_token(token);
+                    key_vk?;
+                }
+            }
+        }
+        Self::from_combo(modifiers, key_vk?)
     }
 
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> Cow<'static, str> {
         match self {
-            Self::AltSpace => "Alt + Space",
-            Self::DoubleCtrl => "双击 Ctrl",
+            Self::AltSpace => Cow::Borrowed("Alt + Space"),
+            Self::DoubleCtrl => Cow::Borrowed("双击 Ctrl"),
+            Self::Custom { modifiers, vk } => Cow::Owned(format_combo(*modifiers, *vk, false)),
         }
+    }
+}
+
+fn format_combo(modifiers: u32, vk: u32, storage: bool) -> String {
+    let mut parts: Vec<Cow<'static, str>> = Vec::with_capacity(5);
+    if modifiers & HOTKEY_MOD_CONTROL != 0 {
+        parts.push(Cow::Borrowed(if storage { "ctrl" } else { "Ctrl" }));
+    }
+    if modifiers & HOTKEY_MOD_ALT != 0 {
+        parts.push(Cow::Borrowed(if storage { "alt" } else { "Alt" }));
+    }
+    if modifiers & HOTKEY_MOD_SHIFT != 0 {
+        parts.push(Cow::Borrowed(if storage { "shift" } else { "Shift" }));
+    }
+    if modifiers & HOTKEY_MOD_WIN != 0 {
+        parts.push(Cow::Borrowed(if storage { "win" } else { "Win" }));
+    }
+    parts.push(format_vk_token(vk, storage));
+    let sep = if storage { "+" } else { " + " };
+    parts.join(sep)
+}
+
+fn format_vk_token(vk: u32, storage: bool) -> Cow<'static, str> {
+    match vk {
+        0x41..=0x5A => {
+            let ch = (vk as u8) as char;
+            if storage {
+                Cow::Owned(ch.to_ascii_lowercase().to_string())
+            } else {
+                Cow::Owned(ch.to_string())
+            }
+        }
+        0x30..=0x39 => Cow::Owned(((vk as u8) as char).to_string()),
+        0x70..=0x87 => {
+            let n = vk - 0x70 + 1;
+            if storage {
+                Cow::Owned(format!("f{n}"))
+            } else {
+                Cow::Owned(format!("F{n}"))
+            }
+        }
+        0x60..=0x69 => {
+            let n = vk - 0x60;
+            if storage {
+                Cow::Owned(format!("num{n}"))
+            } else {
+                Cow::Owned(format!("Num{n}"))
+            }
+        }
+        0x20 => Cow::Borrowed(if storage { "space" } else { "Space" }),
+        0x09 => Cow::Borrowed(if storage { "tab" } else { "Tab" }),
+        0x0D => Cow::Borrowed(if storage { "enter" } else { "Enter" }),
+        0x08 => Cow::Borrowed(if storage { "backspace" } else { "Backspace" }),
+        0x2D => Cow::Borrowed(if storage { "insert" } else { "Insert" }),
+        0x2E => Cow::Borrowed(if storage { "delete" } else { "Delete" }),
+        0x24 => Cow::Borrowed(if storage { "home" } else { "Home" }),
+        0x23 => Cow::Borrowed(if storage { "end" } else { "End" }),
+        0x21 => Cow::Borrowed(if storage { "pageup" } else { "PageUp" }),
+        0x22 => Cow::Borrowed(if storage { "pagedown" } else { "PageDown" }),
+        0x26 => Cow::Borrowed(if storage { "up" } else { "Up" }),
+        0x28 => Cow::Borrowed(if storage { "down" } else { "Down" }),
+        0x25 => Cow::Borrowed(if storage { "left" } else { "Left" }),
+        0x27 => Cow::Borrowed(if storage { "right" } else { "Right" }),
+        0x14 => Cow::Borrowed(if storage { "capslock" } else { "CapsLock" }),
+        0x13 => Cow::Borrowed(if storage { "pause" } else { "Pause" }),
+        0x2C => Cow::Borrowed(if storage { "printscreen" } else { "PrtSc" }),
+        0x6A => Cow::Borrowed(if storage { "nummul" } else { "Num*" }),
+        0x6B => Cow::Borrowed(if storage { "numadd" } else { "Num+" }),
+        0x6D => Cow::Borrowed(if storage { "numsub" } else { "Num-" }),
+        0x6E => Cow::Borrowed(if storage { "numdec" } else { "Num." }),
+        0x6F => Cow::Borrowed(if storage { "numdiv" } else { "Num/" }),
+        0xC0 => Cow::Borrowed(if storage { "oem3" } else { "`" }),
+        0xBD => Cow::Borrowed(if storage { "oemminus" } else { "-" }),
+        0xBB => Cow::Borrowed(if storage { "oemplus" } else { "=" }),
+        0xDB => Cow::Borrowed(if storage { "oem4" } else { "[" }),
+        0xDD => Cow::Borrowed(if storage { "oem6" } else { "]" }),
+        0xDC => Cow::Borrowed(if storage { "oem5" } else { "\\" }),
+        0xBA => Cow::Borrowed(if storage { "oem1" } else { ";" }),
+        0xDE => Cow::Borrowed(if storage { "oem7" } else { "'" }),
+        0xBC => Cow::Borrowed(if storage { "oemcomma" } else { "," }),
+        0xBE => Cow::Borrowed(if storage { "oemperiod" } else { "." }),
+        0xBF => Cow::Borrowed(if storage { "oem2" } else { "/" }),
+        other => {
+            if storage {
+                Cow::Owned(format!("vk_0x{other:02x}"))
+            } else {
+                Cow::Owned(format!("0x{other:02X}"))
+            }
+        }
+    }
+}
+
+fn parse_vk_token(token: &str) -> Option<u32> {
+    if token.len() == 1 {
+        let b = token.as_bytes()[0];
+        if b.is_ascii_lowercase() {
+            return Some(b.to_ascii_uppercase() as u32);
+        }
+        if b.is_ascii_digit() {
+            return Some(b as u32);
+        }
+    }
+    if let Some(rest) = token.strip_prefix('f')
+        && let Ok(n) = rest.parse::<u32>()
+        && (1..=24).contains(&n)
+    {
+        return Some(0x70 + n - 1);
+    }
+    if let Some(rest) = token.strip_prefix("num")
+        && rest.len() == 1
+        && rest.as_bytes()[0].is_ascii_digit()
+    {
+        return Some(0x60 + (rest.as_bytes()[0] - b'0') as u32);
+    }
+    if let Some(hex) = token.strip_prefix("vk_0x") {
+        return u32::from_str_radix(hex, 16).ok();
+    }
+    match token {
+        "space" => Some(0x20),
+        "tab" => Some(0x09),
+        "enter" | "return" => Some(0x0D),
+        "backspace" | "back" => Some(0x08),
+        "insert" | "ins" => Some(0x2D),
+        "delete" | "del" => Some(0x2E),
+        "home" => Some(0x24),
+        "end" => Some(0x23),
+        "pageup" | "pgup" => Some(0x21),
+        "pagedown" | "pgdn" => Some(0x22),
+        "up" => Some(0x26),
+        "down" => Some(0x28),
+        "left" => Some(0x25),
+        "right" => Some(0x27),
+        "capslock" => Some(0x14),
+        "pause" => Some(0x13),
+        "printscreen" | "prtsc" => Some(0x2C),
+        "nummul" | "num*" => Some(0x6A),
+        "numadd" => Some(0x6B),
+        "numsub" | "num-" => Some(0x6D),
+        "numdec" | "num." => Some(0x6E),
+        "numdiv" | "num/" => Some(0x6F),
+        "oem3" | "`" => Some(0xC0),
+        "oemminus" | "-" => Some(0xBD),
+        "oemplus" | "=" => Some(0xBB),
+        "oem4" | "[" => Some(0xDB),
+        "oem6" | "]" => Some(0xDD),
+        "oem5" | "\\" => Some(0xDC),
+        "oem1" | ";" => Some(0xBA),
+        "oem7" | "'" => Some(0xDE),
+        "oemcomma" | "," => Some(0xBC),
+        "oemperiod" | "." => Some(0xBE),
+        "oem2" | "/" => Some(0xBF),
+        _ => None,
     }
 }
 
 impl fmt::Display for HotkeyMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        f.write_str(&self.as_str())
     }
 }
 
@@ -255,11 +491,11 @@ mod tests {
     #[test]
     fn hotkey_and_theme_roundtrip() {
         assert_eq!(
-            HotkeyMode::parse(HotkeyMode::AltSpace.as_str()),
+            HotkeyMode::parse(&HotkeyMode::AltSpace.as_str()),
             Some(HotkeyMode::AltSpace)
         );
         assert_eq!(
-            HotkeyMode::parse(HotkeyMode::DoubleCtrl.as_str()),
+            HotkeyMode::parse(&HotkeyMode::DoubleCtrl.as_str()),
             Some(HotkeyMode::DoubleCtrl)
         );
         assert_eq!(HotkeyMode::parse("invalid"), None);
@@ -269,6 +505,79 @@ mod tests {
         }
         assert_eq!(ThemeMode::default(), ThemeMode::Light);
         assert_eq!(ThemeMode::parse("invalid"), None);
+    }
+
+    #[test]
+    fn custom_hotkey_parse_format_and_validation() {
+        let ctrl_shift_k =
+            HotkeyMode::from_combo(HOTKEY_MOD_CONTROL | HOTKEY_MOD_SHIFT, b'K' as u32)
+                .expect("valid custom combo");
+        assert_eq!(
+            ctrl_shift_k,
+            HotkeyMode::Custom {
+                modifiers: HOTKEY_MOD_CONTROL | HOTKEY_MOD_SHIFT,
+                vk: b'K' as u32,
+            }
+        );
+        assert_eq!(ctrl_shift_k.as_str(), "custom:ctrl+shift+k");
+        assert_eq!(ctrl_shift_k.label(), "Ctrl + Shift + K");
+        assert_eq!(
+            HotkeyMode::parse(&ctrl_shift_k.as_str()),
+            Some(ctrl_shift_k)
+        );
+        assert_eq!(HotkeyMode::parse("Ctrl + Shift + K"), Some(ctrl_shift_k));
+        assert_eq!(HotkeyMode::parse("shift+ctrl+k"), Some(ctrl_shift_k));
+
+        // Win + F1 and Ctrl + Alt + Space round-trip cleanly.
+        let win_f1 = HotkeyMode::parse("Win + F1").unwrap();
+        assert_eq!(
+            win_f1,
+            HotkeyMode::Custom {
+                modifiers: HOTKEY_MOD_WIN,
+                vk: 0x70,
+            }
+        );
+        assert_eq!(win_f1.as_str(), "custom:win+f1");
+        assert_eq!(win_f1.label(), "Win + F1");
+        assert_eq!(HotkeyMode::parse(&win_f1.as_str()), Some(win_f1));
+
+        let ctrl_alt_space = HotkeyMode::parse("custom:ctrl+alt+space").unwrap();
+        assert_eq!(ctrl_alt_space.label(), "Ctrl + Alt + Space");
+        assert_eq!(
+            HotkeyMode::parse(&ctrl_alt_space.as_str()),
+            Some(ctrl_alt_space)
+        );
+
+        // Fallback hex VK round-trip.
+        let hex_vk = HotkeyMode::from_combo(HOTKEY_MOD_ALT, 0x90).unwrap();
+        assert_eq!(hex_vk.as_str(), "custom:alt+vk_0x90");
+        assert_eq!(HotkeyMode::parse(&hex_vk.as_str()), Some(hex_vk));
+
+        // Alt + Space normalizes to the built-in AltSpace preset.
+        assert_eq!(
+            HotkeyMode::from_combo(HOTKEY_MOD_ALT, 0x20),
+            Some(HotkeyMode::AltSpace)
+        );
+        assert_eq!(
+            HotkeyMode::parse("custom:alt+space"),
+            Some(HotkeyMode::AltSpace)
+        );
+        assert_eq!(HotkeyMode::parse("Alt + Space"), Some(HotkeyMode::AltSpace));
+
+        // Invalid inputs: missing modifier, modifier-only, escape, empty, duplicate keys.
+        assert_eq!(HotkeyMode::from_combo(0, b'K' as u32), None);
+        assert_eq!(HotkeyMode::from_combo(HOTKEY_MOD_CONTROL, 0x11), None); // VK_CONTROL
+        assert_eq!(HotkeyMode::from_combo(HOTKEY_MOD_ALT, 0x12), None); // VK_MENU
+        assert_eq!(HotkeyMode::from_combo(HOTKEY_MOD_WIN, 0x5B), None); // VK_LWIN
+        assert_eq!(HotkeyMode::from_combo(HOTKEY_MOD_CONTROL, 0x1B), None); // VK_ESCAPE
+        assert_eq!(HotkeyMode::from_combo(HOTKEY_MOD_CONTROL, 0xE5), None); // VK_PROCESSKEY
+        assert_eq!(HotkeyMode::parse(""), None);
+        assert_eq!(HotkeyMode::parse("custom:"), None);
+        assert_eq!(HotkeyMode::parse("k"), None);
+        assert_eq!(HotkeyMode::parse("ctrl+"), None);
+        assert_eq!(HotkeyMode::parse("ctrl+alt"), None);
+        assert_eq!(HotkeyMode::parse("ctrl+a+b"), None);
+        assert_eq!(HotkeyMode::parse("ctrl+nonexistent"), None);
     }
 
     #[test]

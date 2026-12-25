@@ -64,18 +64,41 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     };
 
     let hk_right = ui_state::settings_hotkey_btn_rect_w(HotkeyMode::AltSpace, win_w).left - 12;
-    row_card(0, "呼出快捷键", "随时显示或隐藏窗口", hk_right, ctx.pal.dim);
+    let hk_sub = if ctx.state.hotkey_recording {
+        "请按下组合键（含修饰键），Esc 取消"
+    } else {
+        "随时显示或隐藏窗口"
+    };
+    row_card(0, "呼出快捷键", hk_sub, hk_right, ctx.pal.dim);
     for mode in [HotkeyMode::AltSpace, HotkeyMode::DoubleCtrl] {
+        let label = mode.label();
         draw_button(
             dc,
             g,
             ctx,
             ui_state::settings_hotkey_btn_rect_w(mode, win_w),
-            mode.label(),
+            &label,
             false,
-            ctx.state.settings.hotkey == mode,
+            !ctx.state.hotkey_recording && ctx.state.settings.hotkey == mode,
         );
     }
+    let is_custom = matches!(ctx.state.settings.hotkey, HotkeyMode::Custom { .. });
+    let custom_label = if ctx.state.hotkey_recording {
+        std::borrow::Cow::Borrowed("请按快捷键...")
+    } else if is_custom {
+        ctx.state.settings.hotkey.label()
+    } else {
+        std::borrow::Cow::Borrowed("自定义")
+    };
+    draw_button(
+        dc,
+        g,
+        ctx,
+        ui_state::settings_hotkey_custom_btn_rect_w(win_w),
+        &custom_label,
+        ctx.state.hotkey_recording,
+        !ctx.state.hotkey_recording && is_custom,
+    );
 
     let theme_right = ui_state::settings_theme_btn_rect_w(ThemeMode::Light, win_w).left - 12;
     row_card(

@@ -16,7 +16,10 @@ use launcher::icon_cache;
 use launcher::icon_pool::{
     HTTP_ICON_WORKERS, IconKey, IconPoolKind, IconWorkerPool, LOCAL_ICON_WORKERS,
 };
-use launcher::model::{FileMeta, SearchResult, ShortcutKind};
+use launcher::model::{
+    FileMeta, HOTKEY_MOD_ALT, HOTKEY_MOD_CONTROL, HOTKEY_MOD_SHIFT, HOTKEY_MOD_WIN, HotkeyMode,
+    SearchResult, ShortcutKind,
+};
 use launcher::search;
 use launcher::theme;
 use launcher::ui_paint::{self, Fonts, PaintCtx};
@@ -32,8 +35,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB,
-    VK_UP,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT,
+    VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -146,6 +149,7 @@ pub(crate) struct App {
     pub busy_dialog: bool,
     pub drag_grid: Option<(usize, i32, i32, bool)>,
     pub hook: HHOOK,
+    pub active_hotkey: Option<HotkeyMode>,
     pub gdiplus_token: usize,
 }
 
@@ -469,6 +473,7 @@ fn main() {
                 busy_dialog: false,
                 drag_grid: None,
                 hook: null_mut(),
+                active_hotkey: None,
                 gdiplus_token,
             });
         });
@@ -555,10 +560,17 @@ pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
 }
 
 pub(crate) unsafe fn hide_window(hwnd: HWND) {
-    App::with(|app| {
+    let was_recording = App::with(|app| {
+        let rec = app.ui.hotkey_recording;
+        app.ui.hotkey_recording = false;
         app.visible = false;
         app.shown_at = None;
-    });
+        rec
+    })
+    .unwrap_or(false);
+    if was_recording {
+        app::hotkey::apply_hotkey_setting(hwnd);
+    }
     KillTimer(hwnd, TIMER_CARET);
     ShowWindow(hwnd, SW_HIDE);
 }
@@ -609,11 +621,50 @@ fn sync_search_after_edit(ui: &mut UiState, is_search: bool) -> UiCommand {
     UiCommand::QueryChanged(q)
 }
 
-unsafe fn on_key_down(hwnd: HWND, vk: u16) {
+unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
+    let recording_hotkey =
+        App::with(|app| app.ui.view == ViewMode::Settings && app.ui.hotkey_recording)
+            .unwrap_or(false);
+    if recording_hotkey {
+        if vk == VK_PROCESSKEY {
+            return true;
+        }
+        let mut modifiers = 0u32;
+        if (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 {
+            modifiers |= HOTKEY_MOD_CONTROL;
+        }
+        if (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0 {
+            modifiers |= HOTKEY_MOD_ALT;
+        }
+        if (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 {
+            modifiers |= HOTKEY_MOD_SHIFT;
+        }
+        if (GetKeyState(VK_LWIN as i32) as u16 & 0x8000) != 0
+            || (GetKeyState(VK_RWIN as i32) as u16 & 0x8000) != 0
+        {
+            modifiers |= HOTKEY_MOD_WIN;
+        }
+        if let Some(cmd) = App::with(|app| {
+            let c = app.ui.handle_hotkey_capture(modifiers, vk as u32);
+            app.invalidate();
+            c
+        }) {
+            if cmd != UiCommand::None {
+                app::commands::handle_command(hwnd, cmd);
+                sync_window_size(hwnd);
+            } else if vk != VK_ESCAPE && !HotkeyMode::is_modifier_vk(vk as u32) {
+                App::with(|app| app.show_toast("请同时按住 Ctrl、Alt、Shift 或 Win 键"));
+            }
+        }
+        return true;
+    }
+    if is_syskeydown {
+        return false;
+    }
     // Guard against IME mistouch: while composing (or when Windows reports VK_PROCESSKEY),
     // do not dispatch Enter/Esc/Backspace/arrows or Ctrl shortcuts to UiState.
     if vk == VK_PROCESSKEY || App::with(|app| app.ime_composing).unwrap_or(false) {
-        return;
+        return true;
     }
     let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
     let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
@@ -628,7 +679,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                         app.invalidate();
                     }
                 });
-                return;
+                return true;
             }
             x if x == b'C' as u16 => {
                 let text = App::with(|app| {
@@ -642,7 +693,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                 {
                     App::with(|app| app.show_toast("复制到剪贴板失败"));
                 }
-                return;
+                return true;
             }
             x if x == b'X' as u16 => {
                 let picked = App::with(|app| {
@@ -657,7 +708,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                 if let Some(t) = picked {
                     if !win_shell::copy_text_to_clipboard(hwnd as isize, &t) {
                         App::with(|app| app.show_toast("剪切到剪贴板失败"));
-                        return;
+                        return true;
                     }
                     let cmd = App::with(|app| {
                         let (s, edit, is_search, _) = active_input_edit_mut(&mut app.ui)?;
@@ -678,7 +729,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                         sync_window_size(hwnd);
                     }
                 }
-                return;
+                return true;
             }
             x if x == b'V' as u16 => {
                 if let Some(text) = win_shell::read_text_from_clipboard(hwnd as isize)
@@ -700,7 +751,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                     app::commands::handle_command(hwnd, cmd);
                     sync_window_size(hwnd);
                 }
-                return;
+                return true;
             }
             VK_LEFT | VK_RIGHT => {
                 App::with(|app| {
@@ -714,7 +765,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                         app.invalidate();
                     }
                 });
-                return;
+                return true;
             }
             VK_BACK => {
                 if let Some(cmd) = App::with(|app| {
@@ -734,7 +785,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
                     app::commands::handle_command(hwnd, cmd);
                     sync_window_size(hwnd);
                 }
-                return;
+                return true;
             }
             _ => {}
         }
@@ -773,7 +824,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
             }
         });
         app::win_util::update_ime_position(hwnd);
-        return;
+        return true;
     }
 
     // Delete forward (or delete active selection).
@@ -795,7 +846,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
             app::commands::handle_command(hwnd, cmd);
             sync_window_size(hwnd);
         }
-        return;
+        return true;
     }
     let key = match vk {
         VK_UP => Key::Up,
@@ -808,7 +859,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
         VK_BACK => Key::Backspace,
         VK_HOME => Key::Home,
         VK_END => Key::End,
-        _ => return,
+        _ => return true,
     };
     if ctrl && vk == VK_RETURN {
         // Ctrl+Enter reveals the selected result in Explorer. Only real filesystem targets can be
@@ -825,7 +876,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
             if let Some(target) = target {
                 app::commands::spawn_reveal_target(hwnd, target);
             }
-            return;
+            return true;
         }
     }
     if let Some(cmd) = App::with(|app| {
@@ -838,6 +889,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16) {
         sync_window_size(hwnd);
     }
     app::win_util::update_ime_position(hwnd);
+    true
 }
 
 fn decode_wm_char(pending_surrogate: &mut Option<u16>, unit: u16) -> Option<char> {
@@ -1114,6 +1166,11 @@ fn apply_meta_done(ui: &mut UiState, target: &str, meta: FileMeta) -> bool {
 }
 
 unsafe fn on_char(hwnd: HWND, unit: u16) {
+    if App::with(|app| app.ui.view == ViewMode::Settings && app.ui.hotkey_recording)
+        .unwrap_or(false)
+    {
+        return;
+    }
     let ch_opt = App::with(|app| decode_wm_char(&mut app.pending_surrogate, unit)).flatten();
     if let Some(ch) = ch_opt {
         if let Some(cmd) = App::with(|app| {
@@ -1308,9 +1365,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             0
         }
-        WM_KEYDOWN => {
-            on_key_down(hwnd, wparam as u16);
-            0
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if on_key_down(hwnd, wparam as u16, msg == WM_SYSKEYDOWN) {
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_SYSCHAR => {
+            if App::with(|app| app.ui.view == ViewMode::Settings && app.ui.hotkey_recording)
+                .unwrap_or(false)
+            {
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
         }
         WM_IME_STARTCOMPOSITION => {
             App::with(|app| app.ime_composing = true);

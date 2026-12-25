@@ -90,6 +90,7 @@ pub enum UrlField {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsHit {
     Hotkey(HotkeyMode),
+    HotkeyCustom,
     Theme(ThemeMode),
     AutostartToggle,
     GridCols(i32),
@@ -153,6 +154,7 @@ pub enum UiCommand {
         prev_autostart: bool,
     },
     EverythingAction,
+    SetHotkeyRecording(bool),
     RestartAsAdmin,
     UpdateAction,
     ScanInstalledApps,

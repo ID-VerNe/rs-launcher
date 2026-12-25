@@ -308,14 +308,29 @@ pub const fn settings_row_rect_w(row: usize, win_w: i32) -> Rect {
     Rect::new(OUTER_PAD, y, win_w - OUTER_PAD, y + SETTINGS_ROW_H)
 }
 
+pub const fn settings_hotkey_custom_btn_rect_w(win_w: i32) -> Rect {
+    let row = settings_row_rect_w(0, win_w);
+    let cy = row.top + (row.height() - 32) / 2;
+    let right = row.right - 16;
+    let custom_w = 136;
+    Rect::new(right - custom_w, cy, right, cy + 32)
+}
+
 pub const fn settings_hotkey_btn_rect_w(mode: HotkeyMode, win_w: i32) -> Rect {
     let row = settings_row_rect_w(0, win_w);
     let cy = row.top + (row.height() - 32) / 2;
-    let w = 112;
-    let right = row.right - 16;
+    let gap = 8;
+    let custom = settings_hotkey_custom_btn_rect_w(win_w);
+    let double_ctrl_w = 88;
+    let alt_space_w = 96;
+    let dc_right = custom.left - gap;
+    let dc_left = dc_right - double_ctrl_w;
+    let as_right = dc_left - gap;
+    let as_left = as_right - alt_space_w;
     match mode {
-        HotkeyMode::DoubleCtrl => Rect::new(right - w, cy, right, cy + 32),
-        HotkeyMode::AltSpace => Rect::new(right - w * 2 - 10, cy, right - w - 10, cy + 32),
+        HotkeyMode::Custom { .. } => custom,
+        HotkeyMode::DoubleCtrl => Rect::new(dc_left, cy, dc_right, cy + 32),
+        HotkeyMode::AltSpace => Rect::new(as_left, cy, as_right, cy + 32),
     }
 }
 

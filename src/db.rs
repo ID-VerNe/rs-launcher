@@ -750,6 +750,24 @@ mod tests {
         };
         db.save_settings(&custom).unwrap();
         assert_eq!(db.load_settings().unwrap(), custom);
+
+        let custom_hk = AppSettings {
+            hotkey: HotkeyMode::Custom {
+                modifiers: crate::model::HOTKEY_MOD_CONTROL | crate::model::HOTKEY_MOD_SHIFT,
+                vk: b'K' as u32,
+            },
+            ..custom
+        };
+        db.save_settings(&custom_hk).unwrap();
+        assert_eq!(db.load_settings().unwrap(), custom_hk);
+
+        // Existing preset strings remain backwards-compatible.
+        db.save_settings(&AppSettings {
+            hotkey: HotkeyMode::AltSpace,
+            ..custom_hk
+        })
+        .unwrap();
+        assert_eq!(db.load_settings().unwrap().hotkey, HotkeyMode::AltSpace);
     }
 
     #[test]

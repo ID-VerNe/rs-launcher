@@ -9,8 +9,8 @@ use super::layout::{
     add_portable_btn_h, add_sw_cell_rect, add_tab_rect, gear_btn_rect_for_size,
     list_quick_btn_rects_w, list_row_rect_w, recent_chip_rect, search_bar_rect_w,
     settings_admin_btn_rect_w, settings_autostart_toggle_rect_w, settings_everything_btn_rect_w,
-    settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_theme_btn_rect_w,
-    settings_update_btn_rect_w, url_title_input_w, url_value_input_w,
+    settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_hotkey_custom_btn_rect_w,
+    settings_theme_btn_rect_w, settings_update_btn_rect_w, url_title_input_w, url_value_input_w,
 };
 use super::presentation::{result_can_pin, result_can_reveal, result_supports_action_panel};
 use super::types::{
@@ -93,6 +93,9 @@ impl UiState {
             if settings_hotkey_btn_rect_w(mode, win_w).contains(x, y) {
                 return Some(SettingsHit::Hotkey(mode));
             }
+        }
+        if settings_hotkey_custom_btn_rect_w(win_w).contains(x, y) {
+            return Some(SettingsHit::HotkeyCustom);
         }
         for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
             if settings_theme_btn_rect_w(mode, win_w).contains(x, y) {
@@ -411,16 +414,29 @@ impl UiState {
 
     fn handle_click_settings(&mut self, x: i32, y: i32) -> UiCommand {
         if BACK_BTN_RECT.contains(x, y) {
+            let was_recording = self.hotkey_recording;
+            self.hotkey_recording = false;
             self.view = ViewMode::Grid;
-            return UiCommand::None;
+            return if was_recording {
+                UiCommand::SetHotkeyRecording(false)
+            } else {
+                UiCommand::None
+            };
         }
         let prev_autostart = self.settings.autostart;
+        let was_recording = self.hotkey_recording;
         let hit = self.hit_test_settings(x, y);
+        if matches!(hit, Some(SettingsHit::HotkeyCustom)) {
+            self.hotkey_recording = !self.hotkey_recording;
+            return UiCommand::SetHotkeyRecording(self.hotkey_recording);
+        }
+        self.hotkey_recording = false;
         let changed = match hit {
             Some(SettingsHit::Hotkey(mode)) => {
                 self.settings.hotkey = mode;
                 true
             }
+            Some(SettingsHit::HotkeyCustom) => unreachable!(),
             Some(SettingsHit::Theme(mode)) => {
                 self.settings.theme = mode;
                 true
@@ -461,6 +477,8 @@ impl UiState {
                 settings: self.settings.clone(),
                 prev_autostart,
             }
+        } else if was_recording {
+            UiCommand::SetHotkeyRecording(false)
         } else {
             UiCommand::None
         }
@@ -840,9 +858,44 @@ impl UiState {
 
     fn handle_key_settings(&mut self, key: Key) -> UiCommand {
         if key == Key::Escape {
+            if self.hotkey_recording {
+                self.hotkey_recording = false;
+                return UiCommand::SetHotkeyRecording(false);
+            }
             self.view = ViewMode::Grid;
         }
         UiCommand::None
+    }
+
+    /// Processes a raw key press `(modifiers, vk)` while custom hotkey capture is active in Settings.
+    ///
+    /// - `Escape` (`0x1B`) cancels recording without leaving Settings and emits
+    ///   [`UiCommand::SetHotkeyRecording(false)`].
+    /// - Modifier-only keys and invalid combinations (e.g. missing modifiers) keep recording active
+    ///   and return [`UiCommand::None`].
+    /// - Valid combinations stop recording, update `self.settings.hotkey`, and emit
+    ///   [`UiCommand::UpdateSettings`].
+    pub fn handle_hotkey_capture(&mut self, modifiers: u32, vk: u32) -> UiCommand {
+        if self.view != ViewMode::Settings || !self.hotkey_recording {
+            return UiCommand::None;
+        }
+        if vk == 0x1B {
+            self.hotkey_recording = false;
+            return UiCommand::SetHotkeyRecording(false);
+        }
+        if HotkeyMode::is_modifier_vk(vk) {
+            return UiCommand::None;
+        }
+        let Some(mode) = HotkeyMode::from_combo(modifiers, vk) else {
+            return UiCommand::None;
+        };
+        self.hotkey_recording = false;
+        let prev_autostart = self.settings.autostart;
+        self.settings.hotkey = mode;
+        UiCommand::UpdateSettings {
+            settings: self.settings.clone(),
+            prev_autostart,
+        }
     }
 }
 
@@ -1196,5 +1249,101 @@ mod tests {
             assert!(s.handle_hover(cx, cy));
             assert_eq!(s.handle_click(cx, cy), UiCommand::UpdateAction);
         }
+    }
+
+    #[test]
+    fn settings_hotkey_capture_state_transitions_and_geometry() {
+        use crate::model::{HOTKEY_MOD_ALT, HOTKEY_MOD_CONTROL, HOTKEY_MOD_SHIFT};
+        use crate::ui_state::layout::{
+            WIN_W, settings_hotkey_btn_rect_w, settings_hotkey_custom_btn_rect_w,
+            settings_row_rect_w,
+        };
+
+        // Geometry: all 3 hotkey buttons stay inside row 0 without overlap.
+        let row = settings_row_rect_w(0, WIN_W);
+        let alt_r = settings_hotkey_btn_rect_w(HotkeyMode::AltSpace, WIN_W);
+        let dc_r = settings_hotkey_btn_rect_w(HotkeyMode::DoubleCtrl, WIN_W);
+        let custom_r = settings_hotkey_custom_btn_rect_w(WIN_W);
+        assert!(alt_r.left > row.left + 160);
+        assert!(alt_r.right < dc_r.left);
+        assert!(dc_r.right < custom_r.left);
+        assert!(custom_r.right <= row.right - 16);
+
+        let mut s = UiState::default();
+        s.open_settings();
+        assert!(!s.hotkey_recording);
+
+        // Clicking Custom enters recording and pauses active hotkey.
+        assert_eq!(
+            s.hit_test_settings(custom_r.left + 5, custom_r.top + 5),
+            Some(SettingsHit::HotkeyCustom)
+        );
+        assert_eq!(
+            s.handle_click(custom_r.left + 5, custom_r.top + 5),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        assert!(s.hotkey_recording);
+
+        // Modifier-only key press keeps recording active.
+        assert_eq!(
+            s.handle_hotkey_capture(HOTKEY_MOD_CONTROL, 0x11),
+            UiCommand::None
+        );
+        assert!(s.hotkey_recording);
+
+        // Key press without any modifier is rejected and keeps recording active.
+        assert_eq!(s.handle_hotkey_capture(0, b'K' as u32), UiCommand::None);
+        assert!(s.hotkey_recording);
+        assert_eq!(s.settings.hotkey, HotkeyMode::AltSpace);
+
+        // Escape cancels recording without leaving Settings.
+        assert_eq!(
+            s.handle_hotkey_capture(0, 0x1B),
+            UiCommand::SetHotkeyRecording(false)
+        );
+        assert!(!s.hotkey_recording);
+        assert_eq!(s.view, ViewMode::Settings);
+
+        // Re-enter recording and capture Ctrl+Shift+K.
+        assert_eq!(
+            s.handle_click(custom_r.left + 5, custom_r.top + 5),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        let cmd = s.handle_hotkey_capture(HOTKEY_MOD_CONTROL | HOTKEY_MOD_SHIFT, b'K' as u32);
+        let expected = HotkeyMode::Custom {
+            modifiers: HOTKEY_MOD_CONTROL | HOTKEY_MOD_SHIFT,
+            vk: b'K' as u32,
+        };
+        assert!(!s.hotkey_recording);
+        assert_eq!(s.settings.hotkey, expected);
+        assert!(matches!(
+            cmd,
+            UiCommand::UpdateSettings { ref settings, .. } if settings.hotkey == expected
+        ));
+
+        // Capturing Alt+Space normalizes to HotkeyMode::AltSpace.
+        assert_eq!(
+            s.handle_click(custom_r.left + 5, custom_r.top + 5),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        let cmd2 = s.handle_hotkey_capture(HOTKEY_MOD_ALT, 0x20);
+        assert!(!s.hotkey_recording);
+        assert_eq!(s.settings.hotkey, HotkeyMode::AltSpace);
+        assert!(matches!(
+            cmd2,
+            UiCommand::UpdateSettings { ref settings, .. } if settings.hotkey == HotkeyMode::AltSpace
+        ));
+
+        // Clicking Back while recording cancels recording and resumes hotkey.
+        assert_eq!(
+            s.handle_click(custom_r.left + 5, custom_r.top + 5),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        assert_eq!(
+            s.handle_click(BACK_BTN_RECT.left + 5, BACK_BTN_RECT.top + 5),
+            UiCommand::SetHotkeyRecording(false)
+        );
+        assert!(!s.hotkey_recording);
+        assert_eq!(s.view, ViewMode::Grid);
     }
 }
