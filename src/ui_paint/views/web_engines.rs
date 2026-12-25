@@ -122,7 +122,7 @@ unsafe fn draw_list(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         let badge_bg = if eng.is_default {
             ctx.pal.accent
         } else {
-            ctx.pal.field_bg
+            ctx.pal.input_bg
         };
         let badge_fg = if eng.is_default {
             ctx.pal.accent_text
@@ -263,7 +263,7 @@ unsafe fn draw_input_field(
     spec: &InputFieldSpec<'_>,
 ) {
     let r = spec.rect;
-    fill_round(g, ctx, r, RADIUS_ITEM, ctx.pal.field_bg);
+    fill_round(g, ctx, r, RADIUS_ITEM, ctx.pal.input_bg);
     stroke_round(
         g,
         ctx,
