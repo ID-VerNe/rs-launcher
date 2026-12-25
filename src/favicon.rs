@@ -3,18 +3,22 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
+#[cfg(windows)]
 use std::ffi::c_void;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+#[cfg(windows)]
 use std::ptr::null_mut;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+#[cfg(windows)]
 use windows_sys::Win32::Graphics::GdiPlus::{
     GdipCreateBitmapFromStream, GdipCreateHICONFromBitmap, GdipDisposeImage, GpBitmap,
 };
+#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
 
 const FAVICON_GOOGLE: &[u8] = include_bytes!("../assets/favicons/google.png");
@@ -25,16 +29,19 @@ const FAVICON_GITHUB: &[u8] = include_bytes!("../assets/favicons/github.png");
 #[cfg(windows)]
 use crate::win_shell::format::CREATE_NO_WINDOW;
 
+#[cfg(windows)]
 #[link(name = "shlwapi")]
 unsafe extern "system" {
     fn SHCreateMemStream(p_init: *const u8, cb_init: u32) -> *mut c_void;
 }
 
+#[cfg(windows)]
 #[link(name = "ole32")]
 unsafe extern "system" {
     // Only Release is needed via IUnknown vtable slot 2.
 }
 
+#[cfg(windows)]
 unsafe fn release_iunknown(ptr: *mut c_void) {
     if ptr.is_null() {
         return;
@@ -84,16 +91,23 @@ pub fn favicon_cache_target(url: &str) -> Option<String> {
     extract_host(url).map(|h| format!("favicon://{h}"))
 }
 
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
 /// Returns the embedded PNG bytes for built-in search engines, if the URL matches one.
 pub fn builtin_favicon_bytes(url: &str) -> Option<&'static [u8]> {
     let host = extract_host(url)?;
-    if host == "fanyi.baidu.com" {
+    if host_matches_domain(&host, "fanyi.baidu.com") {
         Some(FAVICON_FANYI)
-    } else if host.ends_with("baidu.com") {
+    } else if host_matches_domain(&host, "baidu.com") {
         Some(FAVICON_BAIDU)
-    } else if host.ends_with("github.com") {
+    } else if host_matches_domain(&host, "github.com") {
         Some(FAVICON_GITHUB)
-    } else if host.ends_with("google.com") {
+    } else if host_matches_domain(&host, "google.com") {
         Some(FAVICON_GOOGLE)
     } else {
         None
@@ -102,6 +116,7 @@ pub fn builtin_favicon_bytes(url: &str) -> Option<&'static [u8]> {
 
 /// Decodes raw PNG/ICO/BMP/JPEG bytes into a Win32 `HICON` via GDI+.
 /// Caller owns the returned `HICON` and must free it with `win_shell::destroy_hicon`.
+#[cfg(windows)]
 pub fn decode_bytes_to_hicon(bytes: &[u8]) -> Option<isize> {
     if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
         return None;
@@ -128,6 +143,11 @@ pub fn decode_bytes_to_hicon(bytes: &[u8]) -> Option<isize> {
     }
 }
 
+#[cfg(not(windows))]
+pub fn decode_bytes_to_hicon(_bytes: &[u8]) -> Option<isize> {
+    None
+}
+
 fn fetch_url_bytes(url: &str) -> Option<Vec<u8>> {
     let tmp = std::env::temp_dir().join(format!(
         "rs_launcher_fav_{}_{}.bin",
@@ -137,7 +157,7 @@ fn fetch_url_bytes(url: &str) -> Option<Vec<u8>> {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    let mut cmd = Command::new("curl.exe");
+    let mut cmd = Command::new(crate::updater::system_curl_path());
     cmd.args([
         "-fsSL",
         "--proto",
@@ -214,10 +234,21 @@ mod tests {
     #[test]
     fn builtin_favicons_present_for_all_engines() {
         assert!(builtin_favicon_bytes("https://www.google.com/search?udm=50&q=a").is_some());
-        assert!(builtin_favicon_bytes("https://www.google.com/search?q=a").is_some());
+        assert!(builtin_favicon_bytes("https://google.com/search?q=a").is_some());
         assert!(builtin_favicon_bytes("https://www.baidu.com/s?wd=a").is_some());
+        assert!(builtin_favicon_bytes("https://baidu.com/s?wd=a").is_some());
         assert!(builtin_favicon_bytes("https://fanyi.baidu.com/mtpe-individual/transText").is_some());
         assert!(builtin_favicon_bytes("https://github.com/search?q=a").is_some());
+        assert!(builtin_favicon_bytes("https://gist.github.com/").is_some());
         assert!(builtin_favicon_bytes("https://example.com").is_none());
+    }
+
+    #[test]
+    fn builtin_favicons_reject_spoofed_domain_suffixes() {
+        assert!(builtin_favicon_bytes("https://evilgithub.com/").is_none());
+        assert!(builtin_favicon_bytes("https://not-github.com/").is_none());
+        assert!(builtin_favicon_bytes("https://fakebaidu.com/").is_none());
+        assert!(builtin_favicon_bytes("https://evilgoogle.com/").is_none());
+        assert!(builtin_favicon_bytes("https://notfanyi.baidu.com/") == Some(FAVICON_BAIDU));
     }
 }

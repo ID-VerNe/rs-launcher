@@ -45,6 +45,9 @@ Filename: "{app}\{#AppExeName}"; Description: "启动 {#AppName}"; Flags: nowait
 Filename: "{app}\{#AppExeName}"; Flags: nowait shellexec; Check: ShouldAutoRelaunch
 
 [Code]
+function SetEnvironmentVariable(lpName, lpValue: string): BOOL;
+  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+
 function ShouldAutoRelaunch: Boolean;
 var
   I: Integer;
@@ -95,15 +98,23 @@ begin
     PowerShellExe := ExpandConstant('{win}\sysnative\WindowsPowerShell\v1.0\powershell.exe')
   else
     PowerShellExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
-  KillEvScript := '-NoProfile -NonInteractive -Command "$p = ''' + BundledEv + '''; for ($i = 0; $i -lt 25; $i++) { $procs = @(Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $p }); if ($procs.Count -eq 0) { break }; Start-Sleep -Milliseconds 200 }; Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $p } | Stop-Process -Force -ErrorAction SilentlyContinue"';
-  Exec(
-    PowerShellExe,
-    KillEvScript,
-    '',
-    SW_HIDE,
-    ewWaitUntilTerminated,
-    ResultCode
-  );
+  // Pass BundledEv via environment variable instead of string interpolation to prevent
+  // PowerShell command injection when {app} contains single quotes or special characters.
+  KillEvScript := '-NoProfile -NonInteractive -Command "$p = $env:RS_LAUNCHER_BUNDLED_EV; if (-not $p) { exit 0 }; for ($i = 0; $i -lt 25; $i++) { $procs = @(Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $p }); if ($procs.Count -eq 0) { break }; Start-Sleep -Milliseconds 200 }; Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $p } | Stop-Process -Force -ErrorAction SilentlyContinue"';
+  if SetEnvironmentVariable('RS_LAUNCHER_BUNDLED_EV', BundledEv) then
+  begin
+    Exec(
+      PowerShellExe,
+      KillEvScript,
+      '',
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode
+    );
+    SetEnvironmentVariable('RS_LAUNCHER_BUNDLED_EV', '');
+  end
+  else
+    Log('PrepareToInstall: failed to set RS_LAUNCHER_BUNDLED_EV');
   // Wait briefly for the OS to release the single-instance mutex and executable/DLL locks.
   Sleep(300);
 end;
