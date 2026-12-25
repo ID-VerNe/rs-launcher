@@ -2,21 +2,19 @@
 
 use crate::model::{HotkeyMode, ResultSource, SearchResult, ShortcutKind, ThemeMode};
 
+use super::UiState;
 use super::layout::{
     BACK_BTN_RECT, PICK_FILE_BTN, PICK_FOLDER_BTN, URL_SUBMIT_BTN, action_row_rect,
     add_portable_btn_h, add_sw_cell_rect, add_tab_rect, gear_btn_rect_for_size,
     list_quick_btn_rects_w, list_row_rect_w, recent_chip_rect, search_bar_rect_w,
-    settings_admin_btn_rect_w, settings_autostart_toggle_rect_w,
-    settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_theme_btn_rect_w,
-    settings_update_btn_rect_w, url_title_input_w, url_value_input_w,
+    settings_admin_btn_rect_w, settings_autostart_toggle_rect_w, settings_grid_stepper_rects_w,
+    settings_hotkey_btn_rect_w, settings_theme_btn_rect_w, settings_update_btn_rect_w,
+    url_title_input_w, url_value_input_w,
 };
-use super::presentation::{
-    result_can_pin, result_can_reveal, result_supports_action_panel,
-};
+use super::presentation::{result_can_pin, result_can_reveal, result_supports_action_panel};
 use super::types::{
     ActionItem, AddTab, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand, UrlField, ViewMode,
 };
-use super::UiState;
 
 impl UiState {
     // ── Hit-testing ──────────────────────────────────────────────────────────────────────────────
@@ -239,7 +237,9 @@ impl UiState {
     /// Returns `true` when the hovered visual control or selection actually changed (and a repaint
     /// is needed).
     pub fn handle_hover(&mut self, x: i32, y: i32) -> bool {
-        let prev_target = self.hover_pos.and_then(|(px, py)| self.hover_target_at(px, py));
+        let prev_target = self
+            .hover_pos
+            .and_then(|(px, py)| self.hover_target_at(px, py));
         let prev_list_sel = self.list_sel;
         self.hover_pos = Some((x, y));
         if self.view == ViewMode::SearchList {
@@ -422,20 +422,18 @@ impl UiState {
                 true
             }
             Some(SettingsHit::GridCols(delta)) => {
-                self.settings.grid_cols = (self.grid_cols() as isize + delta as isize)
-                    .clamp(
-                        crate::model::MIN_GRID_COLS as isize,
-                        crate::model::MAX_GRID_COLS as isize,
-                    ) as usize;
+                self.settings.grid_cols = (self.grid_cols() as isize + delta as isize).clamp(
+                    crate::model::MIN_GRID_COLS as isize,
+                    crate::model::MAX_GRID_COLS as isize,
+                ) as usize;
                 self.ensure_grid_visible();
                 true
             }
             Some(SettingsHit::GridRows(delta)) => {
-                self.settings.grid_rows = (self.grid_rows() as isize + delta as isize)
-                    .clamp(
-                        crate::model::MIN_GRID_ROWS as isize,
-                        crate::model::MAX_GRID_ROWS as isize,
-                    ) as usize;
+                self.settings.grid_rows = (self.grid_rows() as isize + delta as isize).clamp(
+                    crate::model::MIN_GRID_ROWS as isize,
+                    crate::model::MAX_GRID_ROWS as isize,
+                ) as usize;
                 self.ensure_grid_visible();
                 true
             }
@@ -534,7 +532,11 @@ impl UiState {
                         .iter()
                         .filter(|&&(_, r, _)| r < cur_r)
                         .max_by_key(|&&(_, r, c)| {
-                            (r, std::cmp::Reverse(c.abs_diff(cur_c)), std::cmp::Reverse(c))
+                            (
+                                r,
+                                std::cmp::Reverse(c.abs_diff(cur_c)),
+                                std::cmp::Reverse(c),
+                            )
                         })
                     {
                         self.grid_sel = next_idx;
@@ -607,7 +609,8 @@ impl UiState {
                     return UiCommand::None;
                 }
                 let mut buf = [0u8; 4];
-                self.query_edit.insert_str(&mut self.query, c.encode_utf8(&mut buf), 120);
+                self.query_edit
+                    .insert_str(&mut self.query, c.encode_utf8(&mut buf), 120);
                 self.view = ViewMode::SearchList;
                 self.list_sel = 0;
                 self.list_scroll = 0;
@@ -644,13 +647,14 @@ impl UiState {
                 self.ensure_list_visible();
                 UiCommand::None
             }
-            Key::Enter => self.results.get(self.list_sel).map_or(UiCommand::None, |r| {
-                UiCommand::Launch {
+            Key::Enter => self
+                .results
+                .get(self.list_sel)
+                .map_or(UiCommand::None, |r| UiCommand::Launch {
                     target: r.target.clone(),
                     kind: r.kind,
                     shortcut_id: r.id,
-                }
-            }),
+                }),
             // Tab is the only ActionPanel trigger; → stays a plain caret key (see `on_key_down`).
             // Virtual rows (calc/cmd/settings/URL) have no meaningful file actions, so Tab is inert.
             Key::Tab => {
@@ -677,7 +681,8 @@ impl UiState {
             Key::Char(c) if !c.is_control() => {
                 let before = self.query.clone();
                 let mut buf = [0u8; 4];
-                self.query_edit.insert_str(&mut self.query, c.encode_utf8(&mut buf), 120);
+                self.query_edit
+                    .insert_str(&mut self.query, c.encode_utf8(&mut buf), 120);
                 if self.query != before {
                     UiCommand::QueryChanged(self.query.clone())
                 } else {
@@ -765,10 +770,12 @@ impl UiState {
                 let ch_s = c.encode_utf8(&mut buf);
                 match self.url_focus {
                     UrlField::Title => {
-                        self.url_title_edit.insert_str(&mut self.url_title, ch_s, 80);
+                        self.url_title_edit
+                            .insert_str(&mut self.url_title, ch_s, 80);
                     }
                     UrlField::Url => {
-                        self.url_value_edit.insert_str(&mut self.url_value, ch_s, 300);
+                        self.url_value_edit
+                            .insert_str(&mut self.url_value, ch_s, 300);
                         self.url_error = None;
                     }
                 }
@@ -980,8 +987,14 @@ mod tests {
         }
         let win_w = s.window_size().0;
         let (rows_minus, _, _) = settings_grid_stepper_rects_w(true, win_w);
-        assert_eq!(s.hit_test_settings(rows_minus.left + 5, rows_minus.top + 5), None);
-        assert_eq!(s.handle_click(rows_minus.left + 5, rows_minus.top + 5), UiCommand::None);
+        assert_eq!(
+            s.hit_test_settings(rows_minus.left + 5, rows_minus.top + 5),
+            None
+        );
+        assert_eq!(
+            s.handle_click(rows_minus.left + 5, rows_minus.top + 5),
+            UiCommand::None
+        );
 
         while s.grid_rows() < crate::model::MAX_GRID_ROWS {
             let win_w = s.window_size().0;
@@ -991,14 +1004,20 @@ mod tests {
         }
         let win_w = s.window_size().0;
         let (_, _, rows_plus) = settings_grid_stepper_rects_w(true, win_w);
-        assert_eq!(s.hit_test_settings(rows_plus.left + 5, rows_plus.top + 5), None);
-        assert_eq!(s.handle_click(rows_plus.left + 5, rows_plus.top + 5), UiCommand::None);
+        assert_eq!(
+            s.hit_test_settings(rows_plus.left + 5, rows_plus.top + 5),
+            None
+        );
+        assert_eq!(
+            s.handle_click(rows_plus.left + 5, rows_plus.top + 5),
+            UiCommand::None
+        );
     }
 
     #[test]
     fn add_tabs_and_url_form_geometry_stays_inside_window() {
         use crate::ui_state::layout::{
-            add_tab_rect, url_title_input_w, url_value_input_w, ADD_TAB_W, OUTER_PAD, WIN_W,
+            ADD_TAB_W, OUTER_PAD, WIN_W, add_tab_rect, url_title_input_w, url_value_input_w,
         };
         // Widest tab label 「添加文件/文件夹」 must keep comfortable horizontal padding.
         const { assert!(ADD_TAB_W >= 124) };

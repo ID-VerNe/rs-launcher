@@ -237,7 +237,9 @@ mod tests {
         assert!(builtin_favicon_bytes("https://google.com/search?q=a").is_some());
         assert!(builtin_favicon_bytes("https://www.baidu.com/s?wd=a").is_some());
         assert!(builtin_favicon_bytes("https://baidu.com/s?wd=a").is_some());
-        assert!(builtin_favicon_bytes("https://fanyi.baidu.com/mtpe-individual/transText").is_some());
+        assert!(
+            builtin_favicon_bytes("https://fanyi.baidu.com/mtpe-individual/transText").is_some()
+        );
         assert!(builtin_favicon_bytes("https://github.com/search?q=a").is_some());
         assert!(builtin_favicon_bytes("https://gist.github.com/").is_some());
         assert!(builtin_favicon_bytes("https://example.com").is_none());

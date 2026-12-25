@@ -350,8 +350,7 @@ fn path_term_score(term: &str, path: &str, path_lower_cache: &mut Option<String>
     if term.is_ascii() {
         return ascii_path_match_score(path, term);
     }
-    let path_lower =
-        path_lower_cache.get_or_insert_with(|| path.replace('/', "\\").to_lowercase());
+    let path_lower = path_lower_cache.get_or_insert_with(|| path.replace('/', "\\").to_lowercase());
     if has_word_start(path_lower, term) {
         Some(250)
     } else if path_lower.contains(term) {
@@ -650,19 +649,27 @@ mod tests {
     fn junk_paths_are_filtered() {
         assert!(is_junk_path(r"C:\Windows\WinSxS\amd64_foo\notepad.exe"));
         assert!(is_junk_path(r"C:\Program Files\WindowsApps\App\app.exe"));
-        assert!(is_junk_path(r"C:\Users\A\AppData\Roaming\Microsoft\Windows\Recent\doc.lnk"));
+        assert!(is_junk_path(
+            r"C:\Users\A\AppData\Roaming\Microsoft\Windows\Recent\doc.lnk"
+        ));
         assert!(is_junk_path(r"C:\Windows\Prefetch\CODE.EXE-1234.pf"));
         assert!(is_junk_path(r"C:\Users\A\AppData\Local\CrashDumps\app.dmp"));
-        assert!(is_junk_path(r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive\foo"));
+        assert!(is_junk_path(
+            r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive\foo"
+        ));
         assert!(is_junk_path(r"D:\$RECYCLE.BIN\S-1-5-21\file.txt"));
         assert!(is_junk_path("c:/windows/winsxs/x/y.dll"));
         // Dev/build/cache/runtime environments
-        assert!(is_junk_path(r"D:\app\node_modules\.pnpm\@babel+core\index.js"));
+        assert!(is_junk_path(
+            r"D:\app\node_modules\.pnpm\@babel+core\index.js"
+        ));
         assert!(is_junk_path(r"D:\py\.venv\Lib\site-packages\foo.py"));
         assert!(is_junk_path(r"D:\py\venv\Scripts\python.exe"));
         assert!(is_junk_path(r"D:\py\src\__pycache__\main.cpython-311.pyc"));
         assert!(is_junk_path(r"C:\Users\u\.cargo\registry\src\foo.rs"));
-        assert!(is_junk_path(r"C:\Users\u\.rustup\toolchains\stable\bin\rustc.exe"));
+        assert!(is_junk_path(
+            r"C:\Users\u\.rustup\toolchains\stable\bin\rustc.exe"
+        ));
         assert!(is_junk_path(r"D:\proj\target\debug\app.exe"));
         assert!(is_junk_path(r"D:\proj\target\release\app.exe"));
         assert!(is_junk_path(r"C:\Users\u\go\pkg\mod\foo.go"));
@@ -675,7 +682,9 @@ mod tests {
         assert!(!is_junk_path(r"C:\Windows\System32\notepad.exe"));
         assert!(!is_junk_path(r"D:\projects\launcher\src\search.rs"));
         assert!(!is_junk_path(r"C:\Program Files\Everything\Everything.exe"));
-        assert!(!is_junk_path(r"C:\Users\u\Downloads\Documents\rea\README.md"));
+        assert!(!is_junk_path(
+            r"C:\Users\u\Downloads\Documents\rea\README.md"
+        ));
     }
 
     #[test]
@@ -700,23 +709,41 @@ mod tests {
     #[test]
     fn match_score_averages_multi_term_matches() {
         // "code" is word-start (600), "visual" is prefix (800) => avg 700
-        let both_name = match_score("code visual", "Visual Studio Code", r"C:\Apps\vsc.exe").unwrap();
+        let both_name =
+            match_score("code visual", "Visual Studio Code", r"C:\Apps\vsc.exe").unwrap();
         assert_eq!(both_name, (600 + 800) / 2);
 
         // "readme" is prefix of "readme.txt" (800), "projects" is word-start in path (250) => avg 525
-        let mixed = match_score("readme projects", "readme.txt", r"D:\projects\readme.txt").unwrap();
+        let mixed =
+            match_score("readme projects", "readme.txt", r"D:\projects\readme.txt").unwrap();
         assert_eq!(mixed, (800 + 250) / 2);
 
         // Missing any term returns None
-        assert_eq!(match_score("visual missing", "Visual Studio Code", r"C:\Apps\vsc.exe"), None);
+        assert_eq!(
+            match_score("visual missing", "Visual Studio Code", r"C:\Apps\vsc.exe"),
+            None
+        );
     }
 
     #[test]
     fn rank_results_enforces_strict_tier_ordering_and_filters_junk() {
-        let shortcuts = vec![make_shortcut(1, "Visual Studio Code", r"C:\Apps\vscode.exe", 1)];
-        let apps = vec![make_result("Code", r"C:\StartMenu\Code.lnk", ResultSource::InstalledApp)];
+        let shortcuts = vec![make_shortcut(
+            1,
+            "Visual Studio Code",
+            r"C:\Apps\vscode.exe",
+            1,
+        )];
+        let apps = vec![make_result(
+            "Code",
+            r"C:\StartMenu\Code.lnk",
+            ResultSource::InstalledApp,
+        )];
         let everything = vec![
-            make_result("code.exe", r"C:\Windows\WinSxS\x\code.exe", ResultSource::Everything),
+            make_result(
+                "code.exe",
+                r"C:\Windows\WinSxS\x\code.exe",
+                ResultSource::Everything,
+            ),
             make_result("code.exe", r"D:\Tools\code.exe", ResultSource::Everything),
         ];
 
@@ -732,7 +759,11 @@ mod tests {
     fn rank_results_deduplicates_preferring_higher_tier() {
         let target = r"C:\Program Files\App\app.exe";
         let shortcuts = vec![make_shortcut(7, "App", target, 5)];
-        let apps = vec![make_result("App", r"c:/program files/app/app.exe", ResultSource::InstalledApp)];
+        let apps = vec![make_result(
+            "App",
+            r"c:/program files/app/app.exe",
+            ResultSource::InstalledApp,
+        )];
         let everything = vec![make_result("app.exe", target, ResultSource::Everything)];
 
         let ranked = rank_results("app", &shortcuts, &apps, &everything, 10);
@@ -772,7 +803,13 @@ mod tests {
         let shortcuts = vec![
             make_shortcut_used(1, "Notes", r"C:\a\notes.exe", 5, Some(old)),
             make_shortcut_used(2, "Notes", r"C:\b\notes.exe", 5, Some(recent)),
-            make_shortcut_used(3, "My Notes App", r"C:\c\notes_app.exe", 10_000, Some(recent)),
+            make_shortcut_used(
+                3,
+                "My Notes App",
+                r"C:\c\notes_app.exe",
+                10_000,
+                Some(recent),
+            ),
         ];
 
         let ranked = rank_results_at("notes", &shortcuts, &[], &[], 10, now);
@@ -785,8 +822,16 @@ mod tests {
     #[test]
     fn rank_results_keeps_everything_pinyin_hits() {
         let everything = vec![
-            make_result("豆包工作", r"C:\Users\u\Desktop\豆包工作.lnk", ResultSource::Everything),
-            make_result("##0C46A2D11E1A1BDB", r"D:\cache\##0C46A2D11E1A1BDB", ResultSource::Everything),
+            make_result(
+                "豆包工作",
+                r"C:\Users\u\Desktop\豆包工作.lnk",
+                ResultSource::Everything,
+            ),
+            make_result(
+                "##0C46A2D11E1A1BDB",
+                r"D:\cache\##0C46A2D11E1A1BDB",
+                ResultSource::Everything,
+            ),
         ];
 
         let ranked = rank_results("db", &[], &[], &everything, 10);
@@ -804,16 +849,30 @@ mod tests {
         assert!(doubao_db > handbrake_db);
 
         // Full pinyin prefix "doubao" -> "doubaogongzuo" (780)
-        assert_eq!(match_score("doubao", "豆包工作", r"C:\Apps\豆包工作.lnk"), Some(780));
+        assert_eq!(
+            match_score("doubao", "豆包工作", r"C:\Apps\豆包工作.lnk"),
+            Some(780)
+        );
         // Exact initials "wx" -> "微信" (950)
         assert_eq!(match_score("wx", "微信", r"C:\Apps\微信.lnk"), Some(950));
         // Mid-string pinyin "gz" -> "dbgz" (580)
-        assert_eq!(match_score("gz", "豆包工作", r"C:\Apps\豆包工作.lnk"), Some(580));
+        assert_eq!(
+            match_score("gz", "豆包工作", r"C:\Apps\豆包工作.lnk"),
+            Some(580)
+        );
 
         // Tier ordering: InstalledApp matching "db" via pinyin outranks Everything cache folders.
         let apps = vec![
-            make_result("HandBrake", r"C:\StartMenu\HandBrake.lnk", ResultSource::InstalledApp),
-            make_result("豆包工作", r"C:\StartMenu\豆包工作.lnk", ResultSource::InstalledApp),
+            make_result(
+                "HandBrake",
+                r"C:\StartMenu\HandBrake.lnk",
+                ResultSource::InstalledApp,
+            ),
+            make_result(
+                "豆包工作",
+                r"C:\StartMenu\豆包工作.lnk",
+                ResultSource::InstalledApp,
+            ),
         ];
         let ranked = rank_results("db", &[], &apps, &[], 10);
         assert_eq!(ranked[0].name, "豆包工作");
@@ -828,7 +887,9 @@ mod tests {
 
         let zh = precompute_name("豆包工作.lnk");
         assert_eq!(zh.stem(), "豆包工作");
-        let py = zh.pinyin().expect("non-ASCII stem should have pinyin index");
+        let py = zh
+            .pinyin()
+            .expect("non-ASCII stem should have pinyin index");
         assert_eq!(py.initials, "dbgz");
         assert_eq!(py.full, "doubaogongzuo");
 

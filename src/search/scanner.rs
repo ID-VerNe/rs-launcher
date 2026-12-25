@@ -13,8 +13,10 @@ const MAX_SCAN_DEPTH: usize = 5;
 /// Default directories scanned for installed applications (no admin rights required).
 pub fn default_app_scan_dirs() -> Vec<PathBuf> {
     let candidates = [
-        env::var_os("ProgramData").map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs")),
-        env::var_os("APPDATA").map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs")),
+        env::var_os("ProgramData")
+            .map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs")),
+        env::var_os("APPDATA")
+            .map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs")),
         env::var_os("PUBLIC").map(|p| PathBuf::from(p).join("Desktop")),
         env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Desktop")),
     ];

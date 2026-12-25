@@ -145,11 +145,11 @@ pub unsafe fn create_fonts(scale: f32) -> Fonts {
     let ui = "Microsoft YaHei UI";
     Fonts {
         handles: [
-            mk(16, FW_SEMIBOLD as i32, ui), // F_TITLE
-            mk(15, FW_NORMAL as i32, ui),   // F_INPUT
-            mk(13, FW_MEDIUM as i32, ui),   // F_NAME
-            mk(12, FW_NORMAL as i32, ui),   // F_SUB
-            mk(11, FW_NORMAL as i32, ui),   // F_SMALL
+            mk(16, FW_SEMIBOLD as i32, ui),                // F_TITLE
+            mk(15, FW_NORMAL as i32, ui),                  // F_INPUT
+            mk(13, FW_MEDIUM as i32, ui),                  // F_NAME
+            mk(12, FW_NORMAL as i32, ui),                  // F_SUB
+            mk(11, FW_NORMAL as i32, ui),                  // F_SMALL
             mk(15, FW_NORMAL as i32, "Segoe MDL2 Assets"), // F_ICON
             mk(24, FW_NORMAL as i32, "Segoe MDL2 Assets"), // F_ICON_LARGE
         ],
@@ -191,7 +191,16 @@ pub(crate) fn resolve_icon_src<'a>(
 pub(crate) unsafe fn fill_rect_gdi(dc: HDC, l: i32, t: i32, r: i32, b: i32, c: Rgb) {
     let br = CreateSolidBrush(Palette::to_colorref(c));
     if !br.is_null() {
-        FillRect(dc, &RECT { left: l, top: t, right: r, bottom: b }, br);
+        FillRect(
+            dc,
+            &RECT {
+                left: l,
+                top: t,
+                right: r,
+                bottom: b,
+            },
+            br,
+        );
         DeleteObject(br);
     }
 }
@@ -342,7 +351,12 @@ unsafe fn measure_optical_center_dy(dc: HDC, font: isize) -> i32 {
     if !is_ui_face || !tm_ok || !gm_ok {
         return 0;
     }
-    optical_shift_from_metrics(tm.tmAscent, tm.tmHeight, gm.gmptGlyphOrigin.y, gm.gmBlackBoxY)
+    optical_shift_from_metrics(
+        tm.tmAscent,
+        tm.tmHeight,
+        gm.gmptGlyphOrigin.y,
+        gm.gmBlackBoxY,
+    )
 }
 
 pub(crate) unsafe fn draw_text(dc: HDC, font: isize, c: Rgb, mut r: RECT, text: &str, flags: u32) {
@@ -442,13 +456,7 @@ fn url_badge_spec(target: &str) -> (Rgb, &'static str, bool) {
     }
 }
 
-unsafe fn draw_url_badge(
-    dc: HDC,
-    g: *mut GpGraphics,
-    ctx: &PaintCtx<'_>,
-    r: Rect,
-    target: &str,
-) {
+unsafe fn draw_url_badge(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>, r: Rect, target: &str) {
     let (bg, label, is_glyph) = url_badge_spec(target);
     fill_round(g, ctx, r, RADIUS_BADGE, bg);
     let font = if is_glyph {
@@ -575,7 +583,11 @@ fn button_colors(
         (pal.panel_bg, pal.faint, Some(pal.border))
     } else if primary {
         (
-            if hovered { pal.accent_hover } else { pal.accent },
+            if hovered {
+                pal.accent_hover
+            } else {
+                pal.accent
+            },
             pal.accent_text,
             None,
         )
@@ -583,7 +595,11 @@ fn button_colors(
         (pal.accent, pal.accent_text, None)
     } else {
         (
-            if hovered { pal.control_hover } else { pal.panel_bg },
+            if hovered {
+                pal.control_hover
+            } else {
+                pal.panel_bg
+            },
             pal.text,
             Some(pal.btn_border),
         )
@@ -803,7 +819,12 @@ pub(crate) unsafe fn draw_footer(
         None if show_gear => ui_state::gear_btn_rect_for_size(win_w, win_h).left - 12,
         None => win_w - ui_state::OUTER_PAD,
     };
-    let hint_r = Rect::new(ui_state::OUTER_PAD, content_bottom + 2, hint_right, win_h - 2);
+    let hint_r = Rect::new(
+        ui_state::OUTER_PAD,
+        content_bottom + 2,
+        hint_right,
+        win_h - 2,
+    );
     draw_text(
         dc,
         ctx.fonts[F_SMALL],
@@ -852,7 +873,12 @@ fn scrollbar_thumb_rect(
     let thumb_y = track_top
         + ((track_h - thumb_h) as f32 * scroll_row as f32 / max_scroll as f32).round() as i32;
     // 6px-wide pill thumb in `scrollbar` (>= 3:1 against `bg`) so it stays visible on both themes.
-    Some(Rect::new(right_x - 8, thumb_y, right_x - 2, thumb_y + thumb_h))
+    Some(Rect::new(
+        right_x - 8,
+        thumb_y,
+        right_x - 2,
+        thumb_y + thumb_h,
+    ))
 }
 
 pub(crate) unsafe fn draw_scrollbar(
@@ -905,12 +931,7 @@ pub(crate) unsafe fn draw_toast(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>,
     // Clamp so long messages (e.g. updater errors) stay inside the window; the text then
     // ellipsizes instead of being clipped off-screen.
     let w = clamp_toast_width(text_width(dc, ctx.fonts[F_SMALL], msg), ctx.scale, win_w);
-    let r = Rect::new(
-        (win_w - w) / 2,
-        win_h - 46,
-        (win_w + w) / 2,
-        win_h - 18,
-    );
+    let r = Rect::new((win_w - w) / 2, win_h - 46, (win_w + w) / 2, win_h - 18);
     fill_round(g, ctx, r, RADIUS_ITEM, ctx.pal.text);
     draw_text(
         dc,
@@ -945,12 +966,21 @@ mod tests {
         assert_eq!(url_badge_spec("https://google.com/maps").1, "G");
         assert_eq!(url_badge_spec("https://fanyi.baidu.com/#en/zh/hi").1, "译");
         assert_eq!(url_badge_spec("https://www.baidu.com/s?wd=test").1, "百");
-        assert_eq!(url_badge_spec("https://github.com/ID-VerNe/rs-launcher").1, "GH");
+        assert_eq!(
+            url_badge_spec("https://github.com/ID-VerNe/rs-launcher").1,
+            "GH"
+        );
 
         // Spoofed hostnames and query-string mentions must fall back to the generic globe glyph.
         let generic = "\u{E774}";
-        assert_eq!(url_badge_spec("https://evil.com/?q=google.com/search&udm=50").1, generic);
-        assert_eq!(url_badge_spec("https://notgoogle.com/search?udm=50").1, generic);
+        assert_eq!(
+            url_badge_spec("https://evil.com/?q=google.com/search&udm=50").1,
+            generic
+        );
+        assert_eq!(
+            url_badge_spec("https://notgoogle.com/search?udm=50").1,
+            generic
+        );
         assert_eq!(url_badge_spec("https://mygithub.com/repo").1, generic);
         assert_eq!(url_badge_spec("https://evil-baidu.com/").1, generic);
         assert_eq!(url_badge_spec("https://fakefanyi.baidu.com/").1, "百");

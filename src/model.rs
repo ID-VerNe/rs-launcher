@@ -296,10 +296,7 @@ mod tests {
             normalize_target_key("  C:/Program Files/App/  "),
             r"c:\program files\app"
         );
-        assert_eq!(
-            normalize_target_key(r"D:\Docs\"),
-            r"d:\docs"
-        );
+        assert_eq!(normalize_target_key(r"D:\Docs\"), r"d:\docs");
         assert_eq!(normalize_target_key("中文路径"), "中文路径");
     }
 }

@@ -30,8 +30,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_TAB, VK_UP,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB,
+    VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -132,10 +132,7 @@ impl IconJobQueue {
     }
 }
 
-fn clear_evicted_pending_icon(
-    pending_icons: &mut HashMap<(String, bool), u64>,
-    evicted: &IconJob,
-) {
+fn clear_evicted_pending_icon(pending_icons: &mut HashMap<(String, bool), u64>, evicted: &IconJob) {
     let k = (evicted.key.clone(), evicted.large);
     if pending_icons.get(&k) == Some(&evicted.icon_gen) {
         pending_icons.remove(&k);
@@ -151,48 +148,53 @@ fn icon_worker_pool() -> &'static Arc<(Mutex<IconJobQueue>, Condvar)> {
         ));
         for _ in 0..ICON_WORKER_THREADS {
             let bg = Arc::clone(&shared);
-            std::thread::spawn(move || loop {
-                let job = {
-                    let (lock, cv) = &*bg;
-                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    while guard.is_empty() {
-                        guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
-                    }
-                    guard.pop()
-                };
-                let Some(job) = job else { continue };
-                let hicon = if job.is_http {
-                    icon_cache::load_hicon(&job.cache_dir, &job.key, false)
-                        .or_else(|| {
-                            launcher::favicon::load_or_fetch_favicon(&job.cache_dir, &job.target)
-                        })
-                        .unwrap_or(0)
-                } else {
-                    icon_cache::load_hicon(&job.cache_dir, &job.target, job.large).unwrap_or_else(
-                        || {
-                            let extracted =
-                                win_shell::extract_icon_hicon(&job.target, job.large).unwrap_or(0);
-                            if extracted != 0 {
-                                icon_cache::save_hicon(
+            std::thread::spawn(move || {
+                loop {
+                    let job = {
+                        let (lock, cv) = &*bg;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while guard.is_empty() {
+                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                        guard.pop()
+                    };
+                    let Some(job) = job else { continue };
+                    let hicon = if job.is_http {
+                        icon_cache::load_hicon(&job.cache_dir, &job.key, false)
+                            .or_else(|| {
+                                launcher::favicon::load_or_fetch_favicon(
                                     &job.cache_dir,
                                     &job.target,
-                                    job.large,
-                                    extracted,
-                                );
-                            }
-                            extracted
-                        },
-                    )
-                };
-                let ok = unsafe {
-                    app::win_util::post_boxed(
-                        job.hwnd as HWND,
-                        WM_ICON_DONE,
-                        (job.key, job.large, hicon, job.icon_gen),
-                    )
-                };
-                if !ok && hicon != 0 {
-                    win_shell::destroy_hicon(hicon);
+                                )
+                            })
+                            .unwrap_or(0)
+                    } else {
+                        icon_cache::load_hicon(&job.cache_dir, &job.target, job.large)
+                            .unwrap_or_else(|| {
+                                let extracted =
+                                    win_shell::extract_icon_hicon(&job.target, job.large)
+                                        .unwrap_or(0);
+                                if extracted != 0 {
+                                    icon_cache::save_hicon(
+                                        &job.cache_dir,
+                                        &job.target,
+                                        job.large,
+                                        extracted,
+                                    );
+                                }
+                                extracted
+                            })
+                    };
+                    let ok = unsafe {
+                        app::win_util::post_boxed(
+                            job.hwnd as HWND,
+                            WM_ICON_DONE,
+                            (job.key, job.large, hicon, job.icon_gen),
+                        )
+                    };
+                    if !ok && hicon != 0 {
+                        win_shell::destroy_hicon(hicon);
+                    }
                 }
             });
         }
@@ -311,7 +313,11 @@ impl App {
             let Some(key) = launcher::favicon::favicon_cache_target(target) else {
                 return;
             };
-            let cache = if large { &mut self.icons_large } else { &mut self.icons_small };
+            let cache = if large {
+                &mut self.icons_large
+            } else {
+                &mut self.icons_small
+            };
             if cache.contains_key(&key) {
                 return;
             }
@@ -342,7 +348,11 @@ impl App {
             return;
         }
         let key = launcher::model::normalize_target_key(target);
-        let cache = if large { &mut self.icons_large } else { &mut self.icons_small };
+        let cache = if large {
+            &mut self.icons_large
+        } else {
+            &mut self.icons_small
+        };
         if cache.contains_key(&key) {
             return;
         }
@@ -1023,18 +1033,14 @@ fn apply_update_status(
     // (draw_footer, gated by UiState::update_pending) keeps a pending update
     // visible even when this toast is missed or the window was hidden.
     let toast = match &status {
-        launcher::updater::UpdateStatus::Available(info) => Some(format!(
-            "发现新版本 v{}，可在设置中更新",
-            info.version
-        )),
-        launcher::updater::UpdateStatus::UpToDate if manual => Some("已是最新版本".to_string()),
-        launcher::updater::UpdateStatus::Ready { info, .. } => Some(format!(
-            "v{} 已下载校验，可在设置中重启安装",
-            info.version
-        )),
-        launcher::updater::UpdateStatus::Failed(msg) if manual => {
-            Some(format!("更新失败：{msg}"))
+        launcher::updater::UpdateStatus::Available(info) => {
+            Some(format!("发现新版本 v{}，可在设置中更新", info.version))
         }
+        launcher::updater::UpdateStatus::UpToDate if manual => Some("已是最新版本".to_string()),
+        launcher::updater::UpdateStatus::Ready { info, .. } => {
+            Some(format!("v{} 已下载校验，可在设置中重启安装", info.version))
+        }
+        launcher::updater::UpdateStatus::Failed(msg) if manual => Some(format!("更新失败：{msg}")),
         _ => None,
     };
     ui.update_status = status;
@@ -1095,7 +1101,11 @@ fn apply_launch_done(
 }
 
 fn apply_meta_done(ui: &mut UiState, target: &str, meta: FileMeta) -> bool {
-    if ui.action_target.as_ref().is_some_and(|t| t.target == target) {
+    if ui
+        .action_target
+        .as_ref()
+        .is_some_and(|t| t.target == target)
+    {
         ui.action_meta = Some(meta);
         true
     } else {
@@ -1163,14 +1173,17 @@ unsafe fn on_lbutton_up(hwnd: HWND) {
             App::with(|app| {
                 let selected_id = app.ui.shortcuts.get(src).map(|s| s.id);
                 let positions = app.ui.resolve_grid_positions();
-                let Some(plan) =
-                    compute_grid_drop_updates(&app.ui.shortcuts, &positions, src, dst)
+                let Some(plan) = compute_grid_drop_updates(&app.ui.shortcuts, &positions, src, dst)
                 else {
                     return;
                 };
                 let _ = app.db.set_shortcut_positions(&plan.updates);
                 app.reload_shortcuts_preserving_id(selected_id);
-                app.show_toast(if plan.swapped { "已交换位置" } else { "已移动" });
+                app.show_toast(if plan.swapped {
+                    "已交换位置"
+                } else {
+                    "已移动"
+                });
             });
         }
         App::with(|app| app.invalidate());
@@ -1481,9 +1494,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 *Box::from_raw(lparam as *mut (u64, Vec<SearchResult>, bool, bool));
             let current_seq = SEARCH_SEQ.load(Ordering::Relaxed);
             App::with(|app| {
-                if let Some(toast) =
-                    apply_search_done(&mut app.ui, seq, current_seq, hits, ev_running, ev_timed_out)
-                {
+                if let Some(toast) = apply_search_done(
+                    &mut app.ui,
+                    seq,
+                    current_seq,
+                    hits,
+                    ev_running,
+                    ev_timed_out,
+                ) {
                     app.ensure_visible_icons();
                     if let Some(msg) = toast {
                         app.show_toast(msg);
@@ -1669,9 +1687,18 @@ mod tests {
     fn icon_job_queue_enqueues_and_pops_in_fifo_order() {
         let mut q = IconJobQueue::new(4);
         assert!(q.is_empty());
-        assert_eq!(q.push(make_icon_job("a", true, 1)), EnqueueOutcome::Enqueued);
-        assert_eq!(q.push(make_icon_job("b", false, 2)), EnqueueOutcome::Enqueued);
-        assert_eq!(q.push(make_icon_job("c", true, 3)), EnqueueOutcome::Enqueued);
+        assert_eq!(
+            q.push(make_icon_job("a", true, 1)),
+            EnqueueOutcome::Enqueued
+        );
+        assert_eq!(
+            q.push(make_icon_job("b", false, 2)),
+            EnqueueOutcome::Enqueued
+        );
+        assert_eq!(
+            q.push(make_icon_job("c", true, 3)),
+            EnqueueOutcome::Enqueued
+        );
         assert_eq!(q.len(), 3);
 
         assert_eq!(q.pop().unwrap().key, "a");
@@ -1683,9 +1710,15 @@ mod tests {
     #[test]
     fn icon_job_queue_deduplicates_by_key_and_size() {
         let mut q = IconJobQueue::new(3);
-        assert_eq!(q.push(make_icon_job("app", true, 1)), EnqueueOutcome::Enqueued);
+        assert_eq!(
+            q.push(make_icon_job("app", true, 1)),
+            EnqueueOutcome::Enqueued
+        );
         // Same key, different `large` flag is distinct.
-        assert_eq!(q.push(make_icon_job("app", false, 2)), EnqueueOutcome::Enqueued);
+        assert_eq!(
+            q.push(make_icon_job("app", false, 2)),
+            EnqueueOutcome::Enqueued
+        );
         // Same `(key, large)` updates in place without growing or evicting.
         assert_eq!(
             q.push(make_icon_job("app", true, 9)),
@@ -1694,9 +1727,15 @@ mod tests {
         assert_eq!(q.len(), 2);
 
         let first = q.pop().unwrap();
-        assert_eq!((first.key.as_str(), first.large, first.icon_gen), ("app", true, 9));
+        assert_eq!(
+            (first.key.as_str(), first.large, first.icon_gen),
+            ("app", true, 9)
+        );
         let second = q.pop().unwrap();
-        assert_eq!((second.key.as_str(), second.large, second.icon_gen), ("app", false, 2));
+        assert_eq!(
+            (second.key.as_str(), second.large, second.icon_gen),
+            ("app", false, 2)
+        );
     }
 
     #[test]
@@ -1767,16 +1806,13 @@ mod tests {
         );
 
         // Available and Ready toast even on automatic checks (`manual = false`).
-        let avail = apply_update_status(
-            &mut ui,
-            3,
-            3,
-            UpdateStatus::Available(info.clone()),
-            false,
-        );
+        let avail =
+            apply_update_status(&mut ui, 3, 3, UpdateStatus::Available(info.clone()), false);
         assert_eq!(
             avail,
-            Some(Some("发现新版本 v2026.1224.120000，可在设置中更新".to_string()))
+            Some(Some(
+                "发现新版本 v2026.1224.120000，可在设置中更新".to_string()
+            ))
         );
         let ready = apply_update_status(
             &mut ui,
@@ -1810,10 +1846,7 @@ mod tests {
 
         // Matching seq updates results and reports timeout toast.
         let timed_out = apply_search_done(&mut ui, 2, 2, vec![hit.clone()], true, true);
-        assert_eq!(
-            timed_out,
-            Some(Some("Everything 响应超时，仅显示本地结果"))
-        );
+        assert_eq!(timed_out, Some(Some("Everything 响应超时，仅显示本地结果")));
         assert!(ui.everything_running);
         assert_eq!(ui.results.len(), 1);
 
@@ -1971,13 +2004,34 @@ mod tests {
 
     #[test]
     fn classify_dropped_path_classifies_dirs_apps_and_files() {
-        assert_eq!(classify_dropped_path(r"C:\Users\Docs", true), ShortcutKind::Folder);
+        assert_eq!(
+            classify_dropped_path(r"C:\Users\Docs", true),
+            ShortcutKind::Folder
+        );
         // Directory wins even if the folder name ends with ".exe".
-        assert_eq!(classify_dropped_path(r"C:\weird.exe", true), ShortcutKind::Folder);
-        assert_eq!(classify_dropped_path(r"C:\App\tool.exe", false), ShortcutKind::App);
-        assert_eq!(classify_dropped_path(r"C:\App\TOOL.EXE", false), ShortcutKind::App);
-        assert_eq!(classify_dropped_path(r"C:\Desktop\App.lnk", false), ShortcutKind::App);
-        assert_eq!(classify_dropped_path(r"C:\Docs\readme.txt", false), ShortcutKind::File);
-        assert_eq!(classify_dropped_path(r"C:\Docs\Makefile", false), ShortcutKind::File);
+        assert_eq!(
+            classify_dropped_path(r"C:\weird.exe", true),
+            ShortcutKind::Folder
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\App\tool.exe", false),
+            ShortcutKind::App
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\App\TOOL.EXE", false),
+            ShortcutKind::App
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\Desktop\App.lnk", false),
+            ShortcutKind::App
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\Docs\readme.txt", false),
+            ShortcutKind::File
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\Docs\Makefile", false),
+            ShortcutKind::File
+        );
     }
 }

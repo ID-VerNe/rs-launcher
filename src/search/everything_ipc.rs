@@ -6,10 +6,9 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
-    GetWindowLongPtrW, GWLP_USERDATA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
-    SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetWindowLongPtrW, TranslateMessage, WM_COPYDATA,
-    WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GWLP_USERDATA,
+    GetWindowLongPtrW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, SetWindowLongPtrW, TranslateMessage, WM_COPYDATA, WNDCLASSW,
 };
 
 use crate::win_shell::{from_wide, to_wide};
@@ -73,7 +72,12 @@ impl QueryCache {
         }
     }
 
-    fn get(&mut self, query: &str, max_results: usize, now: Instant) -> Option<Vec<(String, bool)>> {
+    fn get(
+        &mut self,
+        query: &str,
+        max_results: usize,
+        now: Instant,
+    ) -> Option<Vec<(String, bool)>> {
         self.evict_expired(now);
         let key = (query.to_lowercase(), max_results);
         let pos = self.entries.iter().position(|e| e.key == key)?;
@@ -266,7 +270,11 @@ fn pump_reply_messages(reply_hwnd: HWND, capture: *mut ReplyCapture, remaining: 
 /// 0.24 s with exclusions vs ~0.10 s for every query without them.
 ///
 /// Successful (`Ok`) responses are cached in memory for a short TTL; timeouts and errors are not cached.
-pub fn query_everything_status(query: &str, max_results: usize, timeout_ms: u32) -> IpcQueryOutcome {
+pub fn query_everything_status(
+    query: &str,
+    max_results: usize,
+    timeout_ms: u32,
+) -> IpcQueryOutcome {
     let trimmed = query.trim();
     if trimmed.is_empty() || max_results == 0 {
         return IpcQueryOutcome::Ok(Vec::new());
@@ -589,14 +597,23 @@ mod tests {
         cache.insert("Alpha", 20, hit_a.clone(), t0);
         cache.insert("Beta", 20, hit_b.clone(), t0);
         // Case-insensitive hit refreshes "alpha" recency
-        assert_eq!(cache.get("alpha", 20, t0 + Duration::from_secs(1)), Some(hit_a.clone()));
+        assert_eq!(
+            cache.get("alpha", 20, t0 + Duration::from_secs(1)),
+            Some(hit_a.clone())
+        );
         assert_eq!(cache.get("alpha", 10, t0 + Duration::from_secs(1)), None);
 
         // Inserting "Gamma" should evict least-recently-used "Beta"
         cache.insert("Gamma", 20, hit_c.clone(), t0 + Duration::from_secs(2));
         assert_eq!(cache.get("beta", 20, t0 + Duration::from_secs(3)), None);
-        assert_eq!(cache.get("alpha", 20, t0 + Duration::from_secs(3)), Some(hit_a));
-        assert_eq!(cache.get("gamma", 20, t0 + Duration::from_secs(3)), Some(hit_c));
+        assert_eq!(
+            cache.get("alpha", 20, t0 + Duration::from_secs(3)),
+            Some(hit_a)
+        );
+        assert_eq!(
+            cache.get("gamma", 20, t0 + Duration::from_secs(3)),
+            Some(hit_c)
+        );
 
         // Expired after TTL
         assert_eq!(cache.get("alpha", 20, t0 + Duration::from_secs(11)), None);

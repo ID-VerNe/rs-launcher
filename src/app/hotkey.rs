@@ -166,8 +166,10 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
     if code >= 0 && DOUBLE_CTRL_ENABLED.load(Ordering::Relaxed) {
         let kb = *(lparam as *const KBDLLHOOKSTRUCT);
         let (is_ctrl, is_down, is_up) = classify_ll_key_event(kb.vkCode as u16, wparam as u32);
-        let trigger =
-            DETECTOR.with(|cell| cell.borrow_mut().on_key(is_ctrl, is_down, is_up, Instant::now()));
+        let trigger = DETECTOR.with(|cell| {
+            cell.borrow_mut()
+                .on_key(is_ctrl, is_down, is_up, Instant::now())
+        });
         if trigger {
             let hw = HOOK_HWND.load(Ordering::Relaxed) as HWND;
             if !hw.is_null() {

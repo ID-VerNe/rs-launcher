@@ -2,9 +2,9 @@
 
 use std::collections::HashSet;
 
+use super::UiState;
 use super::layout::grid_cell_rect;
 use super::types::GridHit;
-use super::UiState;
 
 /// Keeps `scroll_offset` adjusted so `selected` is visible within `visible` rows,
 /// and clamps `scroll_offset` to `[0, total.saturating_sub(visible)]`.

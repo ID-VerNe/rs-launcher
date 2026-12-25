@@ -38,8 +38,8 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
                 continue;
             }
             let abs_row = ctx.state.grid_scroll_row + vr;
-            let is_drop_cell = ctx.state.drag_src.is_some()
-                && ctx.state.drag_drop_cell == Some((abs_row, col));
+            let is_drop_cell =
+                ctx.state.drag_src.is_some() && ctx.state.drag_drop_cell == Some((abs_row, col));
 
             let Some(&idx) = pos_map.get(&(abs_row, col)) else {
                 if is_drop_cell {
@@ -96,7 +96,12 @@ unsafe fn draw_add_tile(
         "\u{E710}",
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
-    let label_r = Rect::new(cell.left + 4, cell.top + 46, cell.right - 4, cell.bottom - 4);
+    let label_r = Rect::new(
+        cell.left + 4,
+        cell.top + 46,
+        cell.right - 4,
+        cell.bottom - 4,
+    );
     draw_text(
         dc,
         ctx.fonts[F_SUB],
@@ -128,7 +133,15 @@ unsafe fn draw_shortcut_tile(
         stroke_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.dashed, 1.2, true);
     } else if is_sel {
         fill_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.grid_sel);
-        stroke_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.grid_sel_border, 1.0, false);
+        stroke_round(
+            g,
+            ctx,
+            cell,
+            RADIUS_ITEM,
+            ctx.pal.grid_sel_border,
+            1.0,
+            false,
+        );
     } else if is_hover {
         fill_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.hover);
     }
@@ -137,11 +150,20 @@ unsafe fn draw_shortcut_tile(
     let icon_src = resolve_icon_src(ctx, s.icon_path.as_deref(), &s.target);
     draw_item_icon(dc, g, ctx, icon_r, icon_src, s.kind, &s.name, true);
 
-    let label_r = Rect::new(cell.left + 4, cell.top + 46, cell.right - 4, cell.bottom - 4);
+    let label_r = Rect::new(
+        cell.left + 4,
+        cell.top + 46,
+        cell.right - 4,
+        cell.bottom - 4,
+    );
     draw_text(
         dc,
         ctx.fonts[F_SUB],
-        if is_drag_src { ctx.pal.faint } else { ctx.pal.text },
+        if is_drag_src {
+            ctx.pal.faint
+        } else {
+            ctx.pal.text
+        },
         ctx.rect(label_r),
         &s.name,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,

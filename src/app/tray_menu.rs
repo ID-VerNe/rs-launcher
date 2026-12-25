@@ -57,14 +57,37 @@ pub unsafe fn remove_tray_icon(hwnd: HWND) {
 
 pub unsafe fn show_tray_menu(hwnd: HWND) {
     let menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, MENU_SHOW, win_shell::to_wide("显示 / 隐藏").as_ptr());
-    AppendMenuW(menu, MF_STRING, MENU_SETTINGS, win_shell::to_wide("设置").as_ptr());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        MENU_SHOW,
+        win_shell::to_wide("显示 / 隐藏").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        MENU_SETTINGS,
+        win_shell::to_wide("设置").as_ptr(),
+    );
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, MENU_QUIT, win_shell::to_wide("退出").as_ptr());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        MENU_QUIT,
+        win_shell::to_wide("退出").as_ptr(),
+    );
     let mut pt: POINT = zeroed();
     GetCursorPos(&mut pt);
     SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        null(),
+    );
     DestroyMenu(menu);
     match cmd as usize {
         MENU_SHOW => toggle_window(hwnd),
@@ -86,14 +109,42 @@ pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
     let target = App::with(|app| app.ui.shortcuts.get(idx).cloned()).flatten();
     let Some(shortcut) = target else { return };
     let menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, CTX_OPEN, win_shell::to_wide("打开").as_ptr());
-    AppendMenuW(menu, MF_STRING, CTX_REVEAL, win_shell::to_wide("打开文件所在位置").as_ptr());
-    AppendMenuW(menu, MF_STRING, CTX_CHANGE_ICON, win_shell::to_wide("更换图标").as_ptr());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        CTX_OPEN,
+        win_shell::to_wide("打开").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        CTX_REVEAL,
+        win_shell::to_wide("打开文件所在位置").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        CTX_CHANGE_ICON,
+        win_shell::to_wide("更换图标").as_ptr(),
+    );
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, CTX_REMOVE, win_shell::to_wide("从主面板移除").as_ptr());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        CTX_REMOVE,
+        win_shell::to_wide("从主面板移除").as_ptr(),
+    );
     let mut pt: POINT = zeroed();
     GetCursorPos(&mut pt);
-    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        null(),
+    );
     DestroyMenu(menu);
     match cmd as usize {
         CTX_OPEN => {

@@ -57,10 +57,7 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(dir) = parent {
         fs::create_dir_all(dir)?;
     }
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("tmp");
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
     let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(".{file_name}.{}.{}.tmp", std::process::id(), seq);
     let tmp_path = match parent {
@@ -227,7 +224,12 @@ mod tests {
 
     #[test]
     fn wide_string_roundtrip() {
-        for s in ["", "hello", "打开文件所在位置", "C:\\Program Files\\App.exe"] {
+        for s in [
+            "",
+            "hello",
+            "打开文件所在位置",
+            "C:\\Program Files\\App.exe",
+        ] {
             let w = to_wide(s);
             assert_eq!(w.last().copied(), Some(0));
             assert_eq!(from_wide(&w), s);
@@ -339,7 +341,10 @@ mod tests {
         assert_eq!(normalize_url("HTTPS://"), None);
         assert_eq!(normalize_url("JavaScript:alert(1)"), None);
         assert_eq!(normalize_url("JAVASCRIPT:void(0)"), None);
-        assert_eq!(normalize_url("DATA:text/html,<script>alert(1)</script>"), None);
+        assert_eq!(
+            normalize_url("DATA:text/html,<script>alert(1)</script>"),
+            None
+        );
         assert_eq!(normalize_url("Data:text/plain;base64,SGVsbG8="), None);
     }
 

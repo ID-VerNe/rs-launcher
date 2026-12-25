@@ -214,7 +214,10 @@ pub(crate) fn extract_json_str(json: &str, key: &str) -> Option<String> {
 
 pub(crate) fn extract_json_u64(json: &str, key: &str) -> Option<u64> {
     let after_colon = find_top_level_value(json, key)?;
-    let digits: String = after_colon.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = after_colon
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     digits.parse().ok()
 }
 
@@ -390,7 +393,10 @@ mod tests {
     fn parse_manifest_extracts_all_fields() {
         let info = parse_manifest(SAMPLE).unwrap();
         assert_eq!(info.version, "2026.1224.102500");
-        assert_eq!(info.installer_name, "rs-launcher-setup-2026.1224.102500.exe");
+        assert_eq!(
+            info.installer_name,
+            "rs-launcher-setup-2026.1224.102500.exe"
+        );
         assert!(info.installer_sha256.is_some());
         assert!(info.notes.contains("updater"));
     }
@@ -476,7 +482,10 @@ mod tests {
     #[test]
     fn system_curl_path_resolves_system_root_or_fallback() {
         let custom = system_curl_path_from(Some(OsStr::new(r"D:\Win")));
-        assert_eq!(custom, PathBuf::from(r"D:\Win").join("System32").join("curl.exe"));
+        assert_eq!(
+            custom,
+            PathBuf::from(r"D:\Win").join("System32").join("curl.exe")
+        );
 
         let fallback_none = system_curl_path_from(None);
         assert_eq!(fallback_none, PathBuf::from(FALLBACK_CURL_PATH));

@@ -268,35 +268,37 @@ fn search_worker() -> &'static Arc<(Mutex<SearchSlot>, Condvar)> {
     WORKER.get_or_init(|| {
         let shared = Arc::new((Mutex::new(SearchSlot::default()), Condvar::new()));
         let bg = Arc::clone(&shared);
-        std::thread::spawn(move || loop {
-            let job = {
-                let (lock, cv) = &*bg;
-                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                while guard.pending.is_none() {
-                    guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
-                }
-                // The job was superseded by a newer keystroke while it sat in the slot: skip the
-                // Everything IPC entirely (the newer job is already queued behind it).
-                guard.take_if_current(SEARCH_SEQ.load(Ordering::Relaxed))
-            };
-            let Some(job) = job else { continue };
-            let outcome = search::search_all_with_status(
-                &job.query,
-                &job.shortcuts,
-                &job.installed,
-                job.max_results,
-            );
-            unsafe {
-                post_boxed(
-                    job.hwnd as HWND,
-                    WM_SEARCH_DONE,
-                    (
-                        job.seq,
-                        outcome.results,
-                        outcome.everything_running,
-                        outcome.everything_timed_out,
-                    ),
+        std::thread::spawn(move || {
+            loop {
+                let job = {
+                    let (lock, cv) = &*bg;
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while guard.pending.is_none() {
+                        guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    }
+                    // The job was superseded by a newer keystroke while it sat in the slot: skip the
+                    // Everything IPC entirely (the newer job is already queued behind it).
+                    guard.take_if_current(SEARCH_SEQ.load(Ordering::Relaxed))
+                };
+                let Some(job) = job else { continue };
+                let outcome = search::search_all_with_status(
+                    &job.query,
+                    &job.shortcuts,
+                    &job.installed,
+                    job.max_results,
                 );
+                unsafe {
+                    post_boxed(
+                        job.hwnd as HWND,
+                        WM_SEARCH_DONE,
+                        (
+                            job.seq,
+                            outcome.results,
+                            outcome.everything_running,
+                            outcome.everything_timed_out,
+                        ),
+                    );
+                }
             }
         });
         shared
@@ -421,7 +423,9 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
         }
         UiCommand::TogglePinResult { name, target, kind } => {
             App::with(|app| {
-                if let Some(msg) = apply_toggle_pin_result(&app.db, &mut app.ui, &name, &target, kind) {
+                if let Some(msg) =
+                    apply_toggle_pin_result(&app.db, &mut app.ui, &name, &target, kind)
+                {
                     app.show_toast(msg);
                 }
             });
@@ -430,13 +434,15 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
             spawn_reveal_target(hwnd, target);
         }
         UiCommand::AddShortcut { name, target, kind } => {
-            App::with(|app| match apply_add_shortcut(&app.db, &mut app.ui, &name, &target, kind) {
-                Ok(msg) => {
-                    app.ensure_visible_icons();
-                    app.show_toast(msg);
-                }
-                Err(e) => app.show_toast(e),
-            });
+            App::with(
+                |app| match apply_add_shortcut(&app.db, &mut app.ui, &name, &target, kind) {
+                    Ok(msg) => {
+                        app.ensure_visible_icons();
+                        app.show_toast(msg);
+                    }
+                    Err(e) => app.show_toast(e),
+                },
+            );
         }
         UiCommand::RemoveShortcutByTarget(target) => {
             App::with(|app| {
@@ -530,13 +536,21 @@ unsafe fn execute_action(hwnd: HWND, action: ActionItem, target: String) {
         ActionItem::Copy => {
             let ok = win_shell::copy_files_to_clipboard(hwnd as isize, &[target], false);
             App::with(|app| {
-                app.show_toast(if ok { "已复制文件" } else { "复制文件失败" });
+                app.show_toast(if ok {
+                    "已复制文件"
+                } else {
+                    "复制文件失败"
+                });
             });
         }
         ActionItem::Cut => {
             let ok = win_shell::copy_files_to_clipboard(hwnd as isize, &[target], true);
             App::with(|app| {
-                app.show_toast(if ok { "已剪切文件" } else { "剪切文件失败" });
+                app.show_toast(if ok {
+                    "已剪切文件"
+                } else {
+                    "剪切文件失败"
+                });
             });
         }
         ActionItem::Properties => {
@@ -551,8 +565,19 @@ unsafe fn pick_and_add_file(hwnd: HWND, exe_filter: bool) {
     App::with(|app| app.busy_dialog = false);
     if let Some(path) = picked {
         let name = win_shell::display_name_from_path(&path);
-        let kind = if exe_filter { ShortcutKind::App } else { ShortcutKind::File };
-        handle_command(hwnd, UiCommand::AddShortcut { name, target: path, kind });
+        let kind = if exe_filter {
+            ShortcutKind::App
+        } else {
+            ShortcutKind::File
+        };
+        handle_command(
+            hwnd,
+            UiCommand::AddShortcut {
+                name,
+                target: path,
+                kind,
+            },
+        );
     }
 }
 
@@ -651,7 +676,10 @@ pub unsafe fn handle_update_action(hwnd: HWND) {
             "open",
             &installer_path.to_string_lossy(),
             Some(args),
-            installer_path.parent().map(|d| d.to_string_lossy()).as_deref(),
+            installer_path
+                .parent()
+                .map(|d| d.to_string_lossy())
+                .as_deref(),
             windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW,
         )
     }) {
@@ -733,8 +761,8 @@ pub unsafe fn spawn_update_download(hwnd: HWND, info: UpdateInfo) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use launcher::model::{HotkeyMode, ThemeMode};
+    use std::path::PathBuf;
 
     fn sample_update_info() -> UpdateInfo {
         UpdateInfo {
@@ -858,12 +886,7 @@ mod tests {
         assert_eq!(copied, "42.5");
         assert_eq!(ok, LaunchOutcome::Toast("已复制计算结果"));
 
-        let fail = route_launch(
-            "calc:42.5".to_string(),
-            None,
-            |_| false,
-            |_| unreachable!(),
-        );
+        let fail = route_launch("calc:42.5".to_string(), None, |_| false, |_| unreachable!());
         assert_eq!(fail, LaunchOutcome::Toast("复制计算结果失败"));
     }
 
@@ -876,7 +899,10 @@ mod tests {
             |_| unreachable!(),
             |_| unreachable!("persisted cmd shortcut must be blocked"),
         );
-        assert_eq!(blocked, LaunchOutcome::Toast("已阻止从快捷方式直接执行命令"));
+        assert_eq!(
+            blocked,
+            LaunchOutcome::Toast("已阻止从快捷方式直接执行命令")
+        );
 
         // Empty live command is rejected.
         let empty = route_launch(
@@ -902,12 +928,7 @@ mod tests {
         assert_eq!(ok, LaunchOutcome::HideWindow);
 
         // ShellExecute return <= 32 emits failure toast.
-        let fail = route_launch(
-            "cmd:badcmd".to_string(),
-            None,
-            |_| unreachable!(),
-            |_| 32,
-        );
+        let fail = route_launch("cmd:badcmd".to_string(), None, |_| unreachable!(), |_| 32);
         assert_eq!(fail, LaunchOutcome::Toast("命令启动失败"));
 
         // Normal targets route to SpawnOpen.
@@ -935,7 +956,10 @@ mod tests {
             UpdateActionOutcome::NoOp
         );
         assert_eq!(
-            plan_update_action(UpdateStatus::Downloading(info.clone()), |_, _| unreachable!()),
+            plan_update_action(
+                UpdateStatus::Downloading(info.clone()),
+                |_, _| unreachable!()
+            ),
             UpdateActionOutcome::NoOp
         );
         assert_eq!(
@@ -968,7 +992,10 @@ mod tests {
             },
         );
         assert_eq!(ready_ok, UpdateActionOutcome::DestroyWindow);
-        assert_eq!(seen, Some((path.clone(), INSTALLER_SILENT_ARGS.to_string())));
+        assert_eq!(
+            seen,
+            Some((path.clone(), INSTALLER_SILENT_ARGS.to_string()))
+        );
 
         let ready_fail = plan_update_action(
             UpdateStatus::Ready {
@@ -977,7 +1004,10 @@ mod tests {
             },
             |_, _| 5,
         );
-        assert_eq!(ready_fail, UpdateActionOutcome::ShowToast("启动安装程序失败"));
+        assert_eq!(
+            ready_fail,
+            UpdateActionOutcome::ShowToast("启动安装程序失败")
+        );
     }
 
     #[test]
@@ -1049,7 +1079,9 @@ mod tests {
 
         // Matching seq returns the latest job and empties the slot.
         slot.submit(make_job(5, "note"));
-        let taken = slot.take_if_current(5).expect("matching seq should be taken");
+        let taken = slot
+            .take_if_current(5)
+            .expect("matching seq should be taken");
         assert_eq!(taken.query, "note");
         assert!(slot.pending.is_none());
     }

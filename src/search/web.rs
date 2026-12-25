@@ -99,7 +99,9 @@ pub fn parse_web_search(input: &str) -> Option<WebSearchHit> {
             match after_trigger.strip_prefix(engine.keyword) {
                 // A keyword engine only matches when the keyword stands alone (`?gh` -> home)
                 // or is separated from the query by whitespace (`?gh rusqlite`).
-                Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => Some(rest),
+                Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => {
+                    Some(rest)
+                }
                 _ => None,
             }
         };
@@ -124,11 +126,10 @@ pub fn parse_web_search(input: &str) -> Option<WebSearchHit> {
 pub const NON_DOMAIN_EXTS: &[&str] = &[
     // Executables, scripts, and system binaries
     "exe", "lnk", "bat", "cmd", "ps1", "dll", "sys", "msi", "sh", "bash", "zsh", "wasm", "lib",
-    "obj", "pdb", "jar", "pyc",
-    // Source code
-    "rs", "py", "js", "ts", "tsx", "jsx", "mjs", "cjs", "go", "c", "h", "cpp", "cxx", "hpp",
-    "hxx", "cs", "java", "kt", "kts", "swift", "rb", "php", "lua", "scala", "zig", "nim", "dart",
-    "vue", "html", "htm", "css", "scss", "sass", "less", "sql", "ipynb",
+    "obj", "pdb", "jar", "pyc", // Source code
+    "rs", "py", "js", "ts", "tsx", "jsx", "mjs", "cjs", "go", "c", "h", "cpp", "cxx", "hpp", "hxx",
+    "cs", "java", "kt", "kts", "swift", "rb", "php", "lua", "scala", "zig", "nim", "dart", "vue",
+    "html", "htm", "css", "scss", "sass", "less", "sql", "ipynb",
     // Data, config, and text
     "txt", "md", "rst", "rtf", "tex", "json", "toml", "yaml", "yml", "xml", "csv", "tsv", "ini",
     "cfg", "conf", "env", "db", "sqlite", "log", "lock", "bak", "tmp", "url",
@@ -190,7 +191,9 @@ pub fn is_omnibox_url(input: &str) -> bool {
     if octets.len() >= 2 {
         let tld = octets[octets.len() - 1];
         let is_file_ext = NON_DOMAIN_EXTS.contains(&tld);
-        if !is_file_ext && (2..=6).contains(&tld.len()) && tld.bytes().all(|b| b.is_ascii_alphabetic())
+        if !is_file_ext
+            && (2..=6).contains(&tld.len())
+            && tld.bytes().all(|b| b.is_ascii_alphabetic())
         {
             return true;
         }
@@ -211,10 +214,11 @@ pub fn parse_direct_url(input: &str) -> Option<WebSearchHit> {
         format!("http://{rest}")
     } else if lower.starts_with("localhost")
         || lower.starts_with("127.0.0.1")
-        || lower
-            .split(['/', '?', '#'])
-            .next()
-            .is_some_and(|hp| hp.split(':').next().is_some_and(|h| h.bytes().all(|b| b.is_ascii_digit() || b == b'.')))
+        || lower.split(['/', '?', '#']).next().is_some_and(|hp| {
+            hp.split(':')
+                .next()
+                .is_some_and(|h| h.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+        })
     {
         format!("http://{trimmed}")
     } else {
@@ -261,11 +265,18 @@ mod tests {
     fn default_question_mark_uses_google_ai() {
         let hit = parse_web_search("? rust launcher").unwrap();
         assert_eq!(hit.label, "Google AI");
-        assert_eq!(hit.url, "https://www.google.com/search?udm=50&q=rust%20launcher");
+        assert_eq!(
+            hit.url,
+            "https://www.google.com/search?udm=50&q=rust%20launcher"
+        );
 
         let hit_full = parse_web_search("？你好").unwrap();
         assert_eq!(hit_full.label, "Google AI");
-        assert!(hit_full.url.starts_with("https://www.google.com/search?udm=50&q="));
+        assert!(
+            hit_full
+                .url
+                .starts_with("https://www.google.com/search?udm=50&q=")
+        );
         assert!(hit_full.url.contains("%E4%BD%A0%E5%A5%BD"));
     }
 
