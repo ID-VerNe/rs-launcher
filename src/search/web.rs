@@ -11,14 +11,7 @@
 //! words such as `?ghost` fall through to the default Google AI search instead of being
 //! misread as `?gh ost`.
 
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
-
 use crate::model::{ResultSource, SearchResult, ShortcutKind, WebEngine};
-
-/// Filename of the human-editable web search engines configuration under `default_data_dir()`.
-pub const WEB_ENGINES_CONF_NAME: &str = "web_engines.conf";
 
 /// Built-in default web search engines seeded on SQLite v2->v3 migration and Reset to Defaults.
 pub fn default_web_engines() -> Vec<WebEngine> {
@@ -77,231 +70,19 @@ pub fn default_web_engines() -> Vec<WebEngine> {
     ]
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WebEnginesParseResult {
-    pub engines: Vec<WebEngine>,
-    pub ignored_lines: usize,
-    pub used_fallback: bool,
-}
-
-/// Returns the default `web_engines.conf` contents seeded on first run, containing the five
-/// built-in search engines and commented examples for custom templates.
-pub fn default_web_engines_config_content() -> String {
-    let mut out = String::from(
-        "# rs-launcher web search engines configuration\n\
-         # Format: keyword | label | url_template | home_url\n\
-         # - Leave keyword empty for a default-only engine (used by bare `? <query>`).\n\
-         # - Use `{q}` in url_template for the URL-encoded query (or omit `{q}` to append at end).\n\
-         # - Only http:// and https:// URLs are accepted; invalid or duplicate lines are skipped.\n\
-         # - Save this file and reopen the launcher (or close Settings) to reload automatically.\n\
-         #\n\
-         # Examples:\n\
-         # wiki | Wikipedia | https://en.wikipedia.org/w/index.php?search={q} | https://en.wikipedia.org/\n\
-         # so | Stack Overflow | https://stackoverflow.com/search?q={q} | https://stackoverflow.com/\n\n",
-    );
-    for eng in default_web_engines() {
-        out.push_str(&format!(
-            "{} | {} | {} | {}\n",
-            eng.keyword, eng.label, eng.url_template, eng.home_url
-        ));
-    }
-    out
-}
-
-/// Ensures `web_engines.conf` exists at `path`, creating parent directories and seeding the five
-/// built-in engines with commented examples on first run.
-///
-/// Returns `Ok(true)` if the file was created, or `Ok(false)` if it already existed.
-pub fn ensure_web_engines_config(path: &Path) -> std::io::Result<bool> {
-    if path.exists() {
-        return Ok(false);
-    }
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, default_web_engines_config_content())?;
-    Ok(true)
-}
-
-/// Parses pipe-delimited `keyword | label | url_template | home_url` entries from `content`.
-///
-/// - Blank lines and `#` comments are skipped.
-/// - Only `http://` and `https://` URLs are accepted.
-/// - Duplicate keywords (case-insensitive) after the first valid definition are skipped.
-/// - Malformed lines are counted in `ignored_lines` without aborting parsing.
-/// - Falls back to `default_web_engines()` when zero valid entries are found.
-pub fn parse_web_engines_config(content: &str) -> WebEnginesParseResult {
-    let mut engines = Vec::new();
-    let mut seen_keywords: HashSet<String> = HashSet::new();
-    let mut ignored_lines = 0usize;
-
-    for (line_idx, raw_line) in content.lines().enumerate() {
-        let stripped_bom = if line_idx == 0 {
-            raw_line.strip_prefix('\u{FEFF}').unwrap_or(raw_line)
-        } else {
-            raw_line
-        };
-        let trimmed = stripped_bom.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-
-        let parts: Vec<&str> = trimmed.split('|').map(str::trim).collect();
-        if !(3..=4).contains(&parts.len()) {
-            ignored_lines += 1;
-            continue;
-        }
-
-        let keyword = parts[0];
-        let label = parts[1];
-        let url_template = parts[2];
-        let raw_home = parts.get(3).copied().unwrap_or("");
-
-        if keyword.chars().any(char::is_whitespace)
-            || label.is_empty()
-            || !is_valid_http_url(url_template)
-        {
-            ignored_lines += 1;
-            continue;
-        }
-
-        let home_url = if raw_home.is_empty() {
-            let Some(derived) = derive_home_url(url_template) else {
-                ignored_lines += 1;
-                continue;
-            };
-            derived
-        } else if is_valid_http_url(raw_home) {
-            raw_home.to_string()
-        } else {
-            ignored_lines += 1;
-            continue;
-        };
-
-        let key_norm = keyword.to_ascii_lowercase();
-        if !seen_keywords.insert(key_norm) {
-            ignored_lines += 1;
-            continue;
-        }
-
-        let sort_order = engines.len() as i64;
-        engines.push(WebEngine {
-            id: sort_order + 1,
-            keyword: keyword.to_string(),
-            label: label.to_string(),
-            url_template: url_template.to_string(),
-            home_url,
-            is_default: false,
-            enabled: true,
-            sort_order,
-        });
-    }
-
-    if engines.is_empty() {
-        return WebEnginesParseResult {
-            engines: default_web_engines(),
-            ignored_lines,
-            used_fallback: true,
-        };
-    }
-
-    WebEnginesParseResult {
-        engines,
-        ignored_lines,
-        used_fallback: false,
-    }
-}
-
-/// Marks the active default engine in `engines` matching `default_key` (by keyword
-/// case-insensitively, then label case-insensitively, else the first enabled engine).
-pub fn apply_default_web_engine(engines: &mut [WebEngine], default_key: &str) {
-    for eng in engines.iter_mut() {
-        eng.is_default = false;
-    }
-    let needle = default_key.trim();
-    let idx = engines
-        .iter()
-        .position(|e| e.enabled && e.keyword.eq_ignore_ascii_case(needle))
-        .or_else(|| {
-            (!needle.is_empty())
-                .then(|| {
-                    engines
-                        .iter()
-                        .position(|e| e.enabled && e.label.eq_ignore_ascii_case(needle))
-                })
-                .flatten()
-        })
-        .or_else(|| engines.iter().position(|e| e.enabled));
-
-    if let Some(i) = idx {
-        engines[i].is_default = true;
-    }
-}
-
 /// Cycles to the next (or previous when `delta < 0`) enabled engine relative to the current
-/// default engine and returns its keyword.
-pub fn next_default_web_engine(engines: &[WebEngine], delta: isize) -> Option<String> {
+/// default engine and returns its database `id`.
+///
+/// Returns `None` when fewer than two enabled engines exist.
+pub fn next_default_web_engine_id(engines: &[WebEngine], delta: isize) -> Option<i64> {
     let enabled: Vec<&WebEngine> = engines.iter().filter(|e| e.enabled).collect();
-    if enabled.is_empty() {
+    if enabled.len() < 2 {
         return None;
     }
     let cur = enabled.iter().position(|e| e.is_default).unwrap_or(0);
     let len = enabled.len() as isize;
     let next = (cur as isize + delta).rem_euclid(len) as usize;
-    Some(enabled[next].keyword.clone())
-}
-
-/// Loads and parses `web_engines.conf` from `path`, applying `default_key` and falling back to
-/// built-in engines if the file is missing, unreadable, or contains zero valid entries.
-pub fn load_web_engines_from_file(path: &Path, default_key: &str) -> WebEnginesParseResult {
-    let mut res = match std::fs::read_to_string(path) {
-        Ok(content) => parse_web_engines_config(&content),
-        Err(_) => WebEnginesParseResult {
-            engines: default_web_engines(),
-            ignored_lines: 0,
-            used_fallback: true,
-        },
-    };
-    apply_default_web_engine(&mut res.engines, default_key);
-    res
-}
-
-/// Tracks `web_engines.conf` modification timestamp + length so the launcher reloads engines only
-/// when the file has changed on disk.
-#[derive(Debug, Clone)]
-pub struct WebEngineConfigWatcher {
-    path: PathBuf,
-    last_stamp: Option<(SystemTime, u64)>,
-    initialized: bool,
-}
-
-impl WebEngineConfigWatcher {
-    pub fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            last_stamp: None,
-            initialized: false,
-        }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Reloads `web_engines.conf` if it has not been loaded yet or its `(mtime, len)` changed.
-    pub fn reload_if_changed(&mut self, default_key: &str) -> Option<WebEnginesParseResult> {
-        let stamp = std::fs::metadata(&self.path)
-            .ok()
-            .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
-        if self.initialized && stamp == self.last_stamp {
-            return None;
-        }
-        self.initialized = true;
-        self.last_stamp = stamp;
-        Some(load_web_engines_from_file(&self.path, default_key))
-    }
+    Some(enabled[next].id)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -890,149 +671,30 @@ mod tests {
     }
 
     #[test]
-    fn default_config_roundtrips_and_preserves_builtin_behavior() {
-        let content = default_web_engines_config_content();
-        let mut parsed = parse_web_engines_config(&content);
-        assert!(!parsed.used_fallback);
-        assert_eq!(parsed.ignored_lines, 0);
-        assert_eq!(parsed.engines.len(), 5);
-        apply_default_web_engine(&mut parsed.engines, "");
-
-        let ai = parse_web_search_with_engines("? rust", &parsed.engines).unwrap();
-        assert_eq!(ai.label, "Google AI");
-        assert_eq!(ai.url, "https://www.google.com/search?udm=50&q=rust");
-
-        for (input, label) in [
-            ("?gg test", "Google"),
-            ("?bd 测试", "百度"),
-            ("?gh rs-launcher", "GitHub"),
-            ("?fy hello", "翻译"),
-        ] {
-            let hit = parse_web_search_with_engines(input, &parsed.engines).unwrap();
-            assert_eq!(hit.label, label, "input {input}");
-        }
-    }
-
-    #[test]
-    fn config_parser_supports_custom_entries_comments_bom_and_derived_home() {
-        let content = "\u{FEFF}# comment\n\n\
-            wiki | Wikipedia | https://en.wikipedia.org/w/index.php?search={q} | https://en.wikipedia.org/\n\
-            so | Stack Overflow | https://stackoverflow.com/search?q={q}\n";
-        let mut parsed = parse_web_engines_config(content);
-        assert!(!parsed.used_fallback);
-        assert_eq!(parsed.ignored_lines, 0);
-        assert_eq!(parsed.engines.len(), 2);
-        assert_eq!(parsed.engines[1].home_url, "https://stackoverflow.com/");
-
-        apply_default_web_engine(&mut parsed.engines, "so");
-        let wiki = parse_web_search_with_engines("?wiki rust", &parsed.engines).unwrap();
-        assert_eq!(wiki.label, "Wikipedia");
-        assert_eq!(wiki.url, "https://en.wikipedia.org/w/index.php?search=rust");
-
-        let bare = parse_web_search_with_engines("? borrow checker", &parsed.engines).unwrap();
-        assert_eq!(bare.label, "Stack Overflow");
-        assert_eq!(
-            bare.url,
-            "https://stackoverflow.com/search?q=borrow%20checker"
-        );
-    }
-
-    #[test]
-    fn config_parser_skips_malformed_non_http_and_duplicate_lines() {
-        let content = "\
-            # valid first\n\
-            gg | Google | https://www.google.com/search?q={q} | https://www.google.com/\n\
-            GG | Duplicate Google | https://google.com/search?q={q}\n\
-            bad_scheme | File | file:///C:/Windows/cmd.exe\n\
-            js | XSS | javascript:alert(1)\n\
-            bad_home | BadHome | https://example.com/?q={q} | ftp://example.com/\n\
-            too_few | MissingUrl\n\
-            a | b | https://example.com/?q={q} | https://example.com/ | extra\n\
-            has space | BadKw | https://example.com/?q={q}\n\
-            nolbl |   | https://example.com/?q={q}\n\
-            wiki | Wikipedia | https://en.wikipedia.org/w/index.php?search={q} | https://en.wikipedia.org/\n";
-        let parsed = parse_web_engines_config(content);
-        assert!(!parsed.used_fallback);
-        assert_eq!(parsed.ignored_lines, 8);
-        assert_eq!(parsed.engines.len(), 2);
-        assert_eq!(parsed.engines[0].keyword, "gg");
-        assert_eq!(parsed.engines[0].label, "Google");
-        assert_eq!(parsed.engines[1].keyword, "wiki");
-    }
-
-    #[test]
-    fn config_parser_falls_back_to_builtin_defaults_when_empty_or_all_invalid() {
-        let only_bad = "bad | Bad | file:///C:/cmd.exe\nnot_a_pipe_line\n";
-        let parsed = parse_web_engines_config(only_bad);
-        assert!(parsed.used_fallback);
-        assert_eq!(parsed.ignored_lines, 2);
-        assert_eq!(parsed.engines.len(), 5);
-        assert_eq!(parsed.engines[0].label, "Google AI");
-
-        let empty = parse_web_engines_config("# only comments\n   \n");
-        assert!(empty.used_fallback);
-        assert_eq!(empty.ignored_lines, 0);
-        assert_eq!(empty.engines.len(), 5);
-    }
-
-    #[test]
-    fn default_engine_apply_and_cycle_wrap_around() {
+    fn next_default_web_engine_id_cycles_enabled_engines_with_wrap_around() {
         let mut engines = default_web_engines();
-        apply_default_web_engine(&mut engines, "bd");
-        assert!(engines[2].is_default);
-        assert!(!engines[0].is_default);
+        // Assign non-sequential SQLite IDs to verify real DB IDs are returned.
+        for (i, eng) in engines.iter_mut().enumerate() {
+            eng.id = (i as i64 + 1) * 10;
+        }
+        // Disable Google (id 20) to verify disabled engines are skipped.
+        engines[1].enabled = false;
 
-        let next = next_default_web_engine(&engines, 1).unwrap();
-        assert_eq!(next, "gh");
-        apply_default_web_engine(&mut engines, &next);
-        assert!(engines[3].is_default);
+        // Default is Google AI (id 10); forward skips disabled id 20 -> 百度 (id 30).
+        assert_eq!(next_default_web_engine_id(&engines, 1), Some(30));
+        // Backward from first wraps to last enabled -> 翻译 (id 50).
+        assert_eq!(next_default_web_engine_id(&engines, -1), Some(50));
 
-        // Wrap around from last (`fy`) back to first (`` Google AI).
-        apply_default_web_engine(&mut engines, "fy");
-        assert_eq!(next_default_web_engine(&engines, 1).as_deref(), Some(""));
-        // Step backward from first wraps to last (`fy`).
-        apply_default_web_engine(&mut engines, "");
-        assert_eq!(next_default_web_engine(&engines, -1).as_deref(), Some("fy"));
-    }
+        // Forward from last wraps back to first -> Google AI (id 10).
+        engines[0].is_default = false;
+        engines[4].is_default = true;
+        assert_eq!(next_default_web_engine_id(&engines, 1), Some(10));
 
-    #[test]
-    fn ensure_and_watcher_detect_file_changes_and_missing_fallback() {
-        let dir =
-            std::env::temp_dir().join(format!("rs_launcher_web_conf_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let conf_path = dir.join(WEB_ENGINES_CONF_NAME);
-
-        // Missing file falls back cleanly.
-        let missing = load_web_engines_from_file(&conf_path, "gg");
-        assert!(missing.used_fallback);
-        assert!(missing.engines[1].is_default);
-
-        // First run creates config with 5 built-in engines; second call is a no-op.
-        assert!(ensure_web_engines_config(&conf_path).unwrap());
-        assert!(!ensure_web_engines_config(&conf_path).unwrap());
-
-        let mut watcher = WebEngineConfigWatcher::new(conf_path.clone());
-        let first = watcher.reload_if_changed("").expect("initial load");
-        assert!(!first.used_fallback);
-        assert_eq!(first.engines.len(), 5);
-
-        // Unchanged file does not reload.
-        assert!(watcher.reload_if_changed("").is_none());
-
-        // Appending a custom engine triggers reload on next check.
-        let mut updated = std::fs::read_to_string(&conf_path).unwrap();
-        updated.push_str(
-            "wiki | Wikipedia | https://en.wikipedia.org/w/index.php?search={q} | https://en.wikipedia.org/\n",
-        );
-        std::fs::write(&conf_path, updated).unwrap();
-
-        let reloaded = watcher
-            .reload_if_changed("wiki")
-            .expect("should reload after edit");
-        assert_eq!(reloaded.engines.len(), 6);
-        let hit = parse_web_search_with_engines("? rust", &reloaded.engines).unwrap();
-        assert_eq!(hit.label, "Wikipedia");
-
-        let _ = std::fs::remove_dir_all(&dir);
+        // Fewer than two enabled engines -> None (no-op).
+        for eng in engines.iter_mut().take(4) {
+            eng.enabled = false;
+        }
+        assert_eq!(next_default_web_engine_id(&engines, 1), None);
+        assert_eq!(next_default_web_engine_id(&[], 1), None);
     }
 }

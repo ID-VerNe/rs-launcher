@@ -26,11 +26,9 @@ pub use sys_cmd::{
     matching_sys_commands,
 };
 pub use web::{
-    WEB_ENGINES_CONF_NAME, WebEngineConfigWatcher, WebEnginesParseResult, WebSearchHit,
-    apply_default_web_engine, default_web_engines, default_web_engines_config_content,
-    derive_home_url, encode_query_component, ensure_web_engines_config, is_omnibox_url,
-    is_valid_http_url, load_web_engines_from_file, next_default_web_engine, parse_direct_url,
-    parse_web_engines_config, parse_web_search, parse_web_search_with_engines, render_url_template,
+    WebSearchHit, default_web_engines, derive_home_url, encode_query_component, is_omnibox_url,
+    is_valid_http_url, next_default_web_engine_id, parse_direct_url, parse_web_search,
+    parse_web_search_with_engines, render_url_template,
 };
 pub use win_settings::{WIN_SETTINGS, WinSettingItem, matching_settings};
 

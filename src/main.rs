@@ -136,7 +136,6 @@ pub(crate) struct App {
     pub hwnd: HWND,
     pub db: Database,
     pub ui: UiState,
-    pub web_engines_watcher: search::WebEngineConfigWatcher,
     pub scale: f32,
     pub fonts: Fonts,
     pub icons_large: HashMap<String, isize>,
@@ -175,23 +174,6 @@ impl App {
         if let Ok(list) = self.db.list_shortcuts() {
             self.ui.set_shortcuts(list);
         }
-    }
-
-    pub fn reload_web_engines_if_changed(&mut self) -> bool {
-        if let Some(res) = self
-            .web_engines_watcher
-            .reload_if_changed(&self.ui.settings.default_web_engine)
-        {
-            self.ui.set_web_engines(res.engines);
-            if res.ignored_lines > 0 {
-                self.show_toast_for(
-                    format!("web_engines.conf 已忽略 {} 行无效配置", res.ignored_lines),
-                    3000,
-                );
-            }
-            return true;
-        }
-        false
     }
 
     /// Updates `scale` and rebuilds fonts if the effective DPI scale changed meaningfully.
@@ -419,17 +401,9 @@ fn main() {
         if let Ok(list) = db.list_shortcuts() {
             ui.set_shortcuts(list);
         }
-        let web_conf_path = db::default_web_engines_config_path();
-        let _ = search::ensure_web_engines_config(&web_conf_path);
-        let mut web_engines_watcher = search::WebEngineConfigWatcher::new(web_conf_path);
-        let startup_web_ignored = if let Some(res) =
-            web_engines_watcher.reload_if_changed(&ui.settings.default_web_engine)
-        {
-            ui.set_web_engines(res.engines);
-            res.ignored_lines
-        } else {
-            0
-        };
+        if let Ok(engines) = db.list_web_engines() {
+            ui.set_web_engines(engines);
+        }
         ui.set_recent_searches(db.recent_searches(ui_state::RECENT_MAX).unwrap_or_default());
 
         let hi = GetModuleHandleW(null());
@@ -489,7 +463,6 @@ fn main() {
                 hwnd,
                 db,
                 ui,
-                web_engines_watcher,
                 scale,
                 fonts,
                 icons_large: HashMap::new(),
@@ -516,13 +489,6 @@ fn main() {
         if storage_temporary {
             App::with(|app| {
                 app.show_toast_for("无法打开本地数据库，已进入临时模式，更改不会保存", 3000);
-            });
-        } else if startup_web_ignored > 0 {
-            App::with(|app| {
-                app.show_toast_for(
-                    format!("web_engines.conf 已忽略 {startup_web_ignored} 行无效配置"),
-                    3000,
-                );
             });
         }
         app::commands::spawn_everything_bootstrap(hwnd);
@@ -570,7 +536,9 @@ pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
         app.ui
             .sync_everything_running(search::is_everything_running());
         app.reload_shortcuts();
-        app.reload_web_engines_if_changed();
+        if let Ok(engines) = app.db.list_web_engines() {
+            app.ui.set_web_engines(engines);
+        }
         app.ui.set_recent_searches(
             app.db
                 .recent_searches(ui_state::RECENT_MAX)
@@ -975,11 +943,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
         }
     }
     if let Some(cmd) = App::with(|app| {
-        let prev_view = app.ui.view;
         let c = app.ui.handle_key(key);
-        if prev_view == ViewMode::Settings && app.ui.view != ViewMode::Settings {
-            app.reload_web_engines_if_changed();
-        }
         app.ensure_visible_icons();
         app.invalidate();
         c
@@ -1567,12 +1531,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 return 0;
             }
             if let Some(cmd) = App::with(|app| {
-                let prev_view = app.ui.view;
                 let (lx, ly) = app.to_logical(x, y);
                 let c = app.ui.handle_click(lx, ly);
-                if prev_view == ViewMode::Settings && app.ui.view != ViewMode::Settings {
-                    app.reload_web_engines_if_changed();
-                }
                 app.ensure_visible_icons();
                 app.invalidate();
                 c

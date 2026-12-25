@@ -114,7 +114,6 @@ pub enum SettingsHit {
     RestartAsAdmin,
     UpdateAction,
     CycleDefaultWebEngine,
-    EditWebEnginesConfig,
     OpenWebEngines,
 }
 
@@ -324,5 +323,4 @@ pub enum UiCommand {
     DeleteWebEngine(i64),
     ReorderWebEngines(Vec<i64>),
     ResetWebEngines,
-    EditWebEnginesConfig,
 }

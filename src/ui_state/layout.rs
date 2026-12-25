@@ -450,19 +450,13 @@ pub const fn settings_update_btn_rect_w(win_w: i32) -> Rect {
 pub const fn settings_web_engines_btn_rect_w(win_w: i32) -> Rect {
     let row = settings_row_rect_w(8, win_w);
     let cy = row.top + (row.height() - 28) / 2;
-    Rect::new(row.right - 84, cy, row.right - 16, cy + 28)
-}
-
-pub const fn settings_web_engine_edit_config_btn_rect_w(win_w: i32) -> Rect {
-    let manage = settings_web_engines_btn_rect_w(win_w);
-    let right = manage.left - 8;
-    Rect::new(right - 84, manage.top, right, manage.bottom)
+    Rect::new(row.right - 96, cy, row.right - 16, cy + 28)
 }
 
 pub const fn settings_web_engine_default_btn_rect_w(win_w: i32) -> Rect {
-    let edit = settings_web_engine_edit_config_btn_rect_w(win_w);
-    let right = edit.left - 8;
-    Rect::new(right - 112, edit.top, right, edit.bottom)
+    let manage = settings_web_engines_btn_rect_w(win_w);
+    let right = manage.left - 8;
+    Rect::new(right - 120, manage.top, right, manage.bottom)
 }
 
 /// Shifts a rect vertically by `dy` logical pixels (used for scrolled Settings rows).
