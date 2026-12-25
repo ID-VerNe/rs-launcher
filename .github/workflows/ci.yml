@@ -38,6 +38,26 @@ jobs:
       - name: Run clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      - name: Check embed-everything feature
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $placeholderDir = 'vendor/everything'
+          $placeholderFile = Join-Path $placeholderDir 'Everything.exe'
+          $created = -not (Test-Path $placeholderFile)
+          try {
+            if ($created) {
+              New-Item -ItemType Directory -Path $placeholderDir -Force | Out-Null
+              New-Item -ItemType File -Path $placeholderFile -Force | Out-Null
+            }
+            cargo check --all-targets --features embed-everything --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if ($created -and (Test-Path $placeholderFile)) {
+              Remove-Item -Path $placeholderFile -Force
+            }
+          }
+
   coverage:
     runs-on: windows-latest
     timeout-minutes: 20

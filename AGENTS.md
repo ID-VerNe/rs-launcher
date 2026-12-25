@@ -57,11 +57,13 @@ Engineering guide for AI coding agents working in `d:\projects\launcher`.
 ```powershell
 $env:RUSTC_WRAPPER=""
 cargo fmt --all -- --check
-cargo test --all-targets
-cargo clippy --all-targets
-cargo check --features embed-everything
-cargo build --release
+cargo test --all-targets --locked
+cargo clippy --all-targets --locked -- -D warnings
+cargo check --all-targets --features embed-everything --locked
+cargo build --release --locked
 ```
+
+> Note: `cargo check --all-targets --features embed-everything --locked` requires `vendor/everything/Everything.exe` (either run `scripts/fetch-everything.ps1` first or create a temporary placeholder file at `vendor/everything/Everything.exe`, as done in `.github/workflows/ci.yml`).
 
 Packaging scripts:
 - `scripts/fetch-everything.ps1`: downloads `Everything.v1.5.0.1416b_IbEverythingExt_v0.11.0.zip` (with `curl.exe --retry 3 --proto =https --proto-redir =https` fallback) into `vendor/everything/`, staging `Everything.exe`, `No_Alpha_Instance`, `Everything.lng`, `WindowsCodecs.dll`, `Plugins/IbEverythingExt.dll`, and a preconfigured `Plugins/IbEverythingExt/config.yaml` (pinyin + partial match enabled; Explorer injection and auto-update disabled).
