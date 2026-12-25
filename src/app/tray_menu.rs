@@ -164,15 +164,15 @@ pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
                     );
                     let new_key = launcher::model::normalize_target_key(&icon_path);
                     for k in [old_key, new_key] {
-                        if let Some(h) = app.icons_large.remove(&k) {
-                            if h != 0 {
-                                win_shell::destroy_hicon(h);
-                            }
+                        if let Some(h) = app.icons_large.remove(&k)
+                            && h != 0
+                        {
+                            win_shell::destroy_hicon(h);
                         }
-                        if let Some(h) = app.icons_small.remove(&k) {
-                            if h != 0 {
-                                win_shell::destroy_hicon(h);
-                            }
+                        if let Some(h) = app.icons_small.remove(&k)
+                            && h != 0
+                        {
+                            win_shell::destroy_hicon(h);
                         }
                         app.pending_icons.remove(&(k.clone(), true));
                         app.pending_icons.remove(&(k, false));

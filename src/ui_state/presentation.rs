@@ -306,8 +306,10 @@ mod tests {
 
     #[test]
     fn empty_state_copy_covers_blank_pending_no_match_and_offline() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            ..Default::default()
+        };
 
         let blank = search_empty_copy(&s);
         assert_eq!(blank.title, "输入关键词开始搜索");
@@ -383,8 +385,10 @@ mod tests {
         use crate::everything_mgr::EverythingStatus;
         use std::path::PathBuf;
 
-        let mut s = UiState::default();
-        s.everything_status = EverythingStatus::NotInstalled;
+        let mut s = UiState {
+            everything_status: EverythingStatus::NotInstalled,
+            ..Default::default()
+        };
         s.sync_everything_running(false);
         assert_eq!(s.everything_status, EverythingStatus::NotInstalled);
 
@@ -417,10 +421,12 @@ mod tests {
 
     #[test]
     fn footer_hint_context_switches_with_selection_hover_and_mode() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
-        s.query = "readme".into();
-        s.results = vec![file_row()];
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            query: "readme".into(),
+            results: vec![file_row()],
+            ..Default::default()
+        };
         assert_eq!(
             search_list_footer_hint(&s),
             "↑↓ 选择   ↵ 打开   Tab 更多操作   Esc 返回"
@@ -509,10 +515,12 @@ mod tests {
 
     #[test]
     fn virtual_and_url_rows_are_inert_for_action_panel_and_reveal() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
-        s.query = "1+2".into();
-        s.results = vec![calc_row()];
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            query: "1+2".into(),
+            results: vec![calc_row()],
+            ..Default::default()
+        };
         assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
         assert_eq!(s.view, ViewMode::SearchList);
         let (pin, reveal) = list_quick_btn_rects_w(0, s.window_size().0);

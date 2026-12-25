@@ -142,11 +142,11 @@ pub fn ensure_everything_config(dir: &Path) -> io::Result<bool> {
     if !ini_path.exists() {
         write_atomic(&ini_path, DEFAULT_EVERYTHING_INI.as_bytes())?;
         wrote = true;
-    } else if let Ok(existing) = fs::read_to_string(&ini_path) {
-        if let Some(patched) = patch_empty_exclude_folders(&existing) {
-            write_atomic(&ini_path, patched.as_bytes())?;
-            wrote = true;
-        }
+    } else if let Ok(existing) = fs::read_to_string(&ini_path)
+        && let Some(patched) = patch_empty_exclude_folders(&existing)
+    {
+        write_atomic(&ini_path, patched.as_bytes())?;
+        wrote = true;
     }
     let plugins_ini = dir.join("Plugins.ini");
     if !plugins_ini.exists() && dir.join("Plugins").join("IbEverythingExt.dll").is_file() {
@@ -244,16 +244,14 @@ pub fn start_everything_silent(exe_path: &Path) -> io::Result<()> {
             .to_lowercase()
             .contains("\\program files")
     });
-    if let Some(dir) = exe_path.parent() {
-        if !in_system {
-            let _ = ensure_everything_config(dir);
-        }
+    if let Some(dir) = exe_path.parent()
+        && !in_system
+    {
+        let _ = ensure_everything_config(dir);
     }
     let db_path = everything_db_path();
-    if !in_system {
-        if let Some(db_dir) = db_path.parent() {
-            let _ = fs::create_dir_all(db_dir);
-        }
+    if !in_system && let Some(db_dir) = db_path.parent() {
+        let _ = fs::create_dir_all(db_dir);
     }
     #[cfg(windows)]
     if !in_system && !is_process_elevated() {

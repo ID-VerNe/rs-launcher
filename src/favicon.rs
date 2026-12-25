@@ -172,11 +172,11 @@ pub fn load_or_fetch_favicon(cache_dir: &Path, url: &str) -> Option<isize> {
         format!("https://{host}/favicon.ico"),
     ];
     for candidate in candidates {
-        if let Some(bytes) = fetch_url_bytes(&candidate) {
-            if let Some(hicon) = decode_bytes_to_hicon(&bytes) {
-                let _ = crate::icon_cache::save_hicon(cache_dir, &cache_key, false, hicon);
-                return Some(hicon);
-            }
+        if let Some(bytes) = fetch_url_bytes(&candidate)
+            && let Some(hicon) = decode_bytes_to_hicon(&bytes)
+        {
+            let _ = crate::icon_cache::save_hicon(cache_dir, &cache_key, false, hicon);
+            return Some(hicon);
         }
     }
     None

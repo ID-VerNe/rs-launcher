@@ -271,17 +271,17 @@ pub fn query_everything_status(
     }
 
     let now = Instant::now();
-    if let Ok(mut cache) = global_cache().lock() {
-        if let Some(hits) = cache.get(trimmed, max_results, now) {
-            return IpcQueryOutcome::Ok(hits);
-        }
+    if let Ok(mut cache) = global_cache().lock()
+        && let Some(hits) = cache.get(trimmed, max_results, now)
+    {
+        return IpcQueryOutcome::Ok(hits);
     }
 
     let outcome = send_ipc_query(trimmed, max_results, timeout_ms);
-    if let IpcQueryOutcome::Ok(hits) = &outcome {
-        if let Ok(mut cache) = global_cache().lock() {
-            cache.insert(trimmed, max_results, hits.clone(), Instant::now());
-        }
+    if let IpcQueryOutcome::Ok(hits) = &outcome
+        && let Ok(mut cache) = global_cache().lock()
+    {
+        cache.insert(trimmed, max_results, hits.clone(), Instant::now());
     }
     outcome
 }

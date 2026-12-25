@@ -250,10 +250,10 @@ impl UiState {
             .and_then(|(px, py)| self.hover_target_at(px, py));
         let prev_list_sel = self.list_sel;
         self.hover_pos = Some((x, y));
-        if self.view == ViewMode::SearchList {
-            if let Some(idx) = self.hit_test_list(x, y) {
-                self.list_sel = idx;
-            }
+        if self.view == ViewMode::SearchList
+            && let Some(idx) = self.hit_test_list(x, y)
+        {
+            self.list_sel = idx;
         }
         let next_target = self.hover_target_at(x, y);
         prev_target != next_target || prev_list_sel != self.list_sel
@@ -348,16 +348,16 @@ impl UiState {
     }
 
     fn handle_click_action(&mut self, x: i32, y: i32) -> UiCommand {
-        if let Some(action) = self.hit_test_action(x, y) {
-            if let Some(target) = &self.action_target {
-                let cmd = UiCommand::ExecuteAction {
-                    action,
-                    target: target.target.clone(),
-                    kind: target.kind,
-                };
-                self.view = self.prev_view_before_action;
-                return cmd;
-            }
+        if let Some(action) = self.hit_test_action(x, y)
+            && let Some(target) = &self.action_target
+        {
+            let cmd = UiCommand::ExecuteAction {
+                action,
+                target: target.target.clone(),
+                kind: target.kind,
+            };
+            self.view = self.prev_view_before_action;
+            return cmd;
         }
         UiCommand::None
     }
@@ -519,20 +519,20 @@ impl UiState {
         match key {
             Key::Escape => UiCommand::HideWindow,
             Key::Left => {
-                if let Some(pos) = cur_pos_idx {
-                    if pos > 0 {
-                        self.grid_sel = items[pos - 1].0;
-                        self.ensure_grid_visible();
-                    }
+                if let Some(pos) = cur_pos_idx
+                    && pos > 0
+                {
+                    self.grid_sel = items[pos - 1].0;
+                    self.ensure_grid_visible();
                 }
                 UiCommand::None
             }
             Key::Right => {
-                if let Some(pos) = cur_pos_idx {
-                    if pos + 1 < items.len() {
-                        self.grid_sel = items[pos + 1].0;
-                        self.ensure_grid_visible();
-                    }
+                if let Some(pos) = cur_pos_idx
+                    && pos + 1 < items.len()
+                {
+                    self.grid_sel = items[pos + 1].0;
+                    self.ensure_grid_visible();
                 }
                 UiCommand::None
             }
@@ -884,9 +884,11 @@ mod tests {
 
     #[test]
     fn search_list_gear_click_opens_settings() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
-        s.results = vec![mk_notes_result()];
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![mk_notes_result()],
+            ..Default::default()
+        };
         let (w, h) = s.window_size();
         let gear = gear_btn_rect_for_size(w, h);
         let cmd = s.handle_click(gear.left + 5, gear.top + 5);
@@ -896,9 +898,11 @@ mod tests {
 
     #[test]
     fn search_list_row_click_still_launches_with_gear_wired() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
-        s.results = vec![mk_notes_result()];
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![mk_notes_result()],
+            ..Default::default()
+        };
         let row = list_row_rect_w(0, s.window_size().0);
         let cmd = s.handle_click(row.left + 10, row.top + 10);
         assert!(matches!(cmd, UiCommand::Launch { .. }));
@@ -907,20 +911,22 @@ mod tests {
 
     #[test]
     fn search_list_hover_updates_selection_and_enables_quick_btns() {
-        let mut s = UiState::default();
-        s.view = ViewMode::SearchList;
-        s.results = vec![
-            mk_notes_result(),
-            SearchResult {
-                id: None,
-                name: "FSCapture".to_string(),
-                target: r"C:\FSCapture\FSCapture.exe".to_string(),
-                kind: ShortcutKind::App,
-                source: ResultSource::Everything,
-                score: 90,
-                use_count: 0,
-            },
-        ];
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![
+                mk_notes_result(),
+                SearchResult {
+                    id: None,
+                    name: "FSCapture".to_string(),
+                    target: r"C:\FSCapture\FSCapture.exe".to_string(),
+                    kind: ShortcutKind::App,
+                    source: ResultSource::Everything,
+                    score: 90,
+                    use_count: 0,
+                },
+            ],
+            ..Default::default()
+        };
         assert_eq!(s.list_sel, 0);
 
         let win_w = s.window_size().0;
@@ -1073,8 +1079,10 @@ mod tests {
 
     #[test]
     fn handle_hover_reports_change_only_when_target_or_selection_changes() {
-        let mut s = UiState::default();
-        s.view = ViewMode::Grid;
+        let mut s = UiState {
+            view: ViewMode::Grid,
+            ..Default::default()
+        };
         let (w, h) = s.window_size();
         let gear = gear_btn_rect_for_size(w, h);
 

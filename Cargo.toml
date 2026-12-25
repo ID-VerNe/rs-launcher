@@ -35,6 +35,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
@@ -55,8 +56,4 @@ strip = true # panic stays "unwind"
 
 [lints.clippy]
 # Kept only for existing Windows-only / UI files outside PR 3's scope:
-collapsible_if = "allow"
 too_many_arguments = "allow"
-missing_transmute_annotations = "allow"
-field_reassign_with_default = "allow"
-manual_c_str_literals = "allow"

@@ -759,17 +759,15 @@ pub(crate) unsafe fn draw_editable_text(
             .unwrap_or(text.len())
     };
 
-    if focused {
-        if let Some((start, end)) = edit.selection_range(char_len) {
-            let x0 = (rc.left + text_width(dc, font, &text[..char_to_byte(start)]))
-                .min(rc.right - ctx.px(2));
-            let x1 = (rc.left + text_width(dc, font, &text[..char_to_byte(end)]))
-                .min(rc.right - ctx.px(2));
-            let sel_h = ctx.px(caret_h + 4);
-            let sy = (rc.top + rc.bottom - sel_h) / 2;
-            if x1 > x0 {
-                fill_rect_gdi(dc, x0, sy, x1, sy + sel_h, ctx.pal.grid_sel);
-            }
+    if focused && let Some((start, end)) = edit.selection_range(char_len) {
+        let x0 = (rc.left + text_width(dc, font, &text[..char_to_byte(start)]))
+            .min(rc.right - ctx.px(2));
+        let x1 =
+            (rc.left + text_width(dc, font, &text[..char_to_byte(end)])).min(rc.right - ctx.px(2));
+        let sel_h = ctx.px(caret_h + 4);
+        let sy = (rc.top + rc.bottom - sel_h) / 2;
+        if x1 > x0 {
+            fill_rect_gdi(dc, x0, sy, x1, sy + sel_h, ctx.pal.grid_sel);
         }
     }
 

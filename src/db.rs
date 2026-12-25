@@ -93,10 +93,10 @@ impl Drop for TxGuard<'_> {
 impl Database {
     pub fn open(path: impl AsRef<Path>) -> DbResult<Self> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
         }
         Self::init(Connection::open(path)?)
     }
@@ -383,10 +383,10 @@ impl Database {
                     settings.autostart = matches!(v.as_str(), "1" | "true" | "TRUE" | "yes");
                 }
                 SETTING_MAX_RESULTS => {
-                    if let Ok(n) = v.parse::<usize>() {
-                        if n > 0 {
-                            settings.max_results = n;
-                        }
+                    if let Ok(n) = v.parse::<usize>()
+                        && n > 0
+                    {
+                        settings.max_results = n;
                     }
                 }
                 SETTING_GRID_COLS => {
@@ -548,13 +548,13 @@ fn migrate_data_dir(legacy_dir: &Path, new_dir: &Path) -> bool {
     let old_cache = legacy_dir.join("icon_cache");
     if old_cache.is_dir() {
         let new_cache = new_dir.join("icon_cache");
-        if std::fs::create_dir_all(&new_cache).is_ok() {
-            if let Ok(entries) = std::fs::read_dir(&old_cache) {
-                for entry in entries.flatten() {
-                    let src = entry.path();
-                    if src.is_file() {
-                        let _ = std::fs::copy(&src, new_cache.join(entry.file_name()));
-                    }
+        if std::fs::create_dir_all(&new_cache).is_ok()
+            && let Ok(entries) = std::fs::read_dir(&old_cache)
+        {
+            for entry in entries.flatten() {
+                let src = entry.path();
+                if src.is_file() {
+                    let _ = std::fs::copy(&src, new_cache.join(entry.file_name()));
                 }
             }
         }

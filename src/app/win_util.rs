@@ -12,7 +12,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     HMONITOR, LOGPIXELSX, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
     MonitorFromWindow, ReleaseDC, SelectObject, SetWindowRgn,
 };
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::Ime::{
     CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, ImmGetContext, ImmReleaseContext,
     ImmSetCandidateWindow, ImmSetCompositionWindow,
@@ -23,7 +24,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use launcher::ui_paint::{F_INPUT, F_NAME};
 use launcher::ui_state::{self, AddTab, UrlField, ViewMode};
-use launcher::win_shell;
 
 use crate::App;
 
@@ -56,30 +56,14 @@ pub unsafe fn load_app_icon() -> HICON {
     LoadIconW(hi, 1usize as *const u16)
 }
 
-/// Queries the effective DPI scale factor for a monitor using `shcore.dll!GetDpiForMonitor`
-/// when available (Win 8.1+), falling back to the primary DC logical DPI.
+/// Queries the effective DPI scale factor for a monitor using `GetDpiForMonitor`,
+/// falling back to the primary DC logical DPI.
 unsafe fn monitor_dpi_scale(hmon: HMONITOR) -> f32 {
     if !hmon.is_null() {
-        type GetDpiForMonitorFn =
-            unsafe extern "system" fn(HMONITOR, i32, *mut u32, *mut u32) -> i32;
-        let lib_name = win_shell::to_wide("shcore.dll");
-        let hmod = GetModuleHandleW(lib_name.as_ptr());
-        let hmod = if hmod.is_null() {
-            LoadLibraryW(lib_name.as_ptr())
-        } else {
-            hmod
-        };
-        if !hmod.is_null() {
-            let proc = GetProcAddress(hmod, b"GetDpiForMonitor\0".as_ptr());
-            if let Some(f) = proc {
-                let get_dpi: GetDpiForMonitorFn = std::mem::transmute(f);
-                let mut dpi_x: u32 = 96;
-                let mut dpi_y: u32 = 96;
-                // MDT_EFFECTIVE_DPI = 0
-                if get_dpi(hmon, 0, &mut dpi_x, &mut dpi_y) == 0 && dpi_x > 0 {
-                    return (dpi_x as f32 / 96.0).max(1.0);
-                }
-            }
+        let mut dpi_x: u32 = 96;
+        let mut dpi_y: u32 = 96;
+        if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0 && dpi_x > 0 {
+            return (dpi_x as f32 / 96.0).max(1.0);
         }
     }
     let dc = GetDC(null_mut());
