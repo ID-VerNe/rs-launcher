@@ -2368,9 +2368,11 @@ mod tests {
         s.handle_key(Key::Enter);
         assert_eq!(s.settings.confirm_sys_commands, before_confirm);
 
-        // Row 5: Everything status (informational, no-op)
+        // Row 5: Everything action when offline, no-op when running
         s.handle_key(Key::Down);
         assert_eq!(s.settings_focus, 5);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::EverythingAction);
+        s.everything_status = EverythingStatus::Running;
         assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
 
         // Row 6: Admin restart when not elevated, no-op when elevated
