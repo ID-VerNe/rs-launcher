@@ -65,7 +65,8 @@ mod tests {
 
     #[test]
     fn state_roundtrip_and_throttle() {
-        let tmp = std::env::temp_dir().join(format!("rs_launcher_upd_state_{}.json", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("rs_launcher_upd_state_{}.json", std::process::id()));
         let _ = fs::remove_file(&tmp);
         assert!(should_auto_check(&tmp));
         save_last_check_secs(&tmp, unix_now());

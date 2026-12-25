@@ -13,22 +13,51 @@ pub const WIN_SETTINGS: &[WinSettingItem] = &[
     WinSettingItem {
         name: "显示",
         uri: "ms-settings:display",
-        keywords: &["display", "screen", "resolution", "xianshi", "pingmu", "显示器", "分辨率", "缩放"],
+        keywords: &[
+            "display",
+            "screen",
+            "resolution",
+            "xianshi",
+            "pingmu",
+            "显示器",
+            "分辨率",
+            "缩放",
+        ],
     },
     WinSettingItem {
         name: "多显示器 / 投影",
         uri: "ms-settings:project",
-        keywords: &["monitor", "dual", "multi", "project", "duoxianshiqi", "touying", "外接", "扩展屏"],
+        keywords: &[
+            "monitor",
+            "dual",
+            "multi",
+            "project",
+            "duoxianshiqi",
+            "touying",
+            "外接",
+            "扩展屏",
+        ],
     },
     WinSettingItem {
         name: "声音",
         uri: "ms-settings:sound",
-        keywords: &["sound", "audio", "volume", "speaker", "mic", "shengyin", "yinliang", "音量", "音频"],
+        keywords: &[
+            "sound", "audio", "volume", "speaker", "mic", "shengyin", "yinliang", "音量", "音频",
+        ],
     },
     WinSettingItem {
         name: "网络",
         uri: "ms-settings:network",
-        keywords: &["network", "internet", "ethernet", "proxy", "vpn", "wangluo", "以太网", "代理"],
+        keywords: &[
+            "network",
+            "internet",
+            "ethernet",
+            "proxy",
+            "vpn",
+            "wangluo",
+            "以太网",
+            "代理",
+        ],
     },
     WinSettingItem {
         name: "WLAN",
@@ -43,22 +72,47 @@ pub const WIN_SETTINGS: &[WinSettingItem] = &[
     WinSettingItem {
         name: "应用",
         uri: "ms-settings:appsfeatures",
-        keywords: &["apps", "features", "uninstall", "programs", "yingyong", "xiezai", "卸载"],
+        keywords: &[
+            "apps",
+            "features",
+            "uninstall",
+            "programs",
+            "yingyong",
+            "xiezai",
+            "卸载",
+        ],
     },
     WinSettingItem {
         name: "存储",
         uri: "ms-settings:storagesense",
-        keywords: &["storage", "disk", "space", "cleanup", "cunchu", "cipan", "磁盘", "空间"],
+        keywords: &[
+            "storage", "disk", "space", "cleanup", "cunchu", "cipan", "磁盘", "空间",
+        ],
     },
     WinSettingItem {
         name: "Windows 更新",
         uri: "ms-settings:windowsupdate",
-        keywords: &["update", "windows update", "patch", "gengxin", "系统更新", "补丁"],
+        keywords: &[
+            "update",
+            "windows update",
+            "patch",
+            "gengxin",
+            "系统更新",
+            "补丁",
+        ],
     },
     WinSettingItem {
         name: "个性化",
         uri: "ms-settings:personalization",
-        keywords: &["personalization", "wallpaper", "background", "gexinghua", "bizhi", "壁纸", "背景"],
+        keywords: &[
+            "personalization",
+            "wallpaper",
+            "background",
+            "gexinghua",
+            "bizhi",
+            "壁纸",
+            "背景",
+        ],
     },
     WinSettingItem {
         name: "主题",
@@ -73,12 +127,16 @@ pub const WIN_SETTINGS: &[WinSettingItem] = &[
     WinSettingItem {
         name: "时间与语言",
         uri: "ms-settings:dateandtime",
-        keywords: &["time", "date", "clock", "language", "region", "shijian", "yuyan", "日期", "时区"],
+        keywords: &[
+            "time", "date", "clock", "language", "region", "shijian", "yuyan", "日期", "时区",
+        ],
     },
     WinSettingItem {
         name: "电源",
         uri: "ms-settings:powersleep",
-        keywords: &["power", "sleep", "battery", "dianyuan", "xiumian", "睡眠", "电池"],
+        keywords: &[
+            "power", "sleep", "battery", "dianyuan", "xiumian", "睡眠", "电池",
+        ],
     },
     WinSettingItem {
         name: "辅助功能",
@@ -93,7 +151,16 @@ pub const WIN_SETTINGS: &[WinSettingItem] = &[
     WinSettingItem {
         name: "系统信息",
         uri: "ms-settings:about",
-        keywords: &["about", "system info", "specs", "version", "guanyu", "xitongxinxi", "关于", "配置"],
+        keywords: &[
+            "about",
+            "system info",
+            "specs",
+            "version",
+            "guanyu",
+            "xitongxinxi",
+            "关于",
+            "配置",
+        ],
     },
     WinSettingItem {
         name: "默认应用",
@@ -136,7 +203,10 @@ pub fn matching_settings(query: &str) -> Vec<SearchResult> {
                 item.keywords.join(" ").to_lowercase()
             );
             if terms.iter().all(|t| haystack.contains(t)) {
-                let exact_kw = item.keywords.iter().any(|k| k.eq_ignore_ascii_case(&q_lower));
+                let exact_kw = item
+                    .keywords
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(&q_lower));
                 let prefix_kw = item
                     .keywords
                     .iter()

@@ -78,7 +78,13 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     }
 
     let theme_right = ui_state::settings_theme_btn_rect_w(ThemeMode::Light, win_w).left - 12;
-    row_card(1, "界面主题", "浅色、深色或自动匹配系统外观", theme_right, ctx.pal.dim);
+    row_card(
+        1,
+        "界面主题",
+        "浅色、深色或自动匹配系统外观",
+        theme_right,
+        ctx.pal.dim,
+    );
     for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
         draw_button(
             dc,
@@ -92,41 +98,119 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     }
 
     let tg = ui_state::settings_autostart_toggle_rect_w(win_w);
-    row_card(2, "开机自启动", "登录后自动在后台运行", tg.left - 12, ctx.pal.dim);
+    row_card(
+        2,
+        "开机自启动",
+        "登录后自动在后台运行",
+        tg.left - 12,
+        ctx.pal.dim,
+    );
     let on = ctx.state.settings.autostart;
-    fill_round(g, ctx, tg, tg.height() / 2, if on { ctx.pal.accent } else { ctx.pal.field_border });
-    let knob_x = if on { ctx.pf(tg.right - 25) } else { ctx.pf(tg.left + 3) };
-    fill_circle(g, knob_x, ctx.pf(tg.top + 3), ctx.pf(22), ctx.pal.accent_text);
+    fill_round(
+        g,
+        ctx,
+        tg,
+        tg.height() / 2,
+        if on {
+            ctx.pal.accent
+        } else {
+            ctx.pal.field_border
+        },
+    );
+    let knob_x = if on {
+        ctx.pf(tg.right - 25)
+    } else {
+        ctx.pf(tg.left + 3)
+    };
+    fill_circle(
+        g,
+        knob_x,
+        ctx.pf(tg.top + 3),
+        ctx.pf(22),
+        ctx.pal.accent_text,
+    );
 
     let (cols_minus, _, _) = ui_state::settings_grid_stepper_rects_w(false, win_w);
-    row_card(3, "网格面板尺寸", "列 × 行，扩充时保留左上角位置", cols_minus.left - 30, ctx.pal.dim);
+    row_card(
+        3,
+        "网格面板尺寸",
+        "列 × 行，扩充时保留左上角位置",
+        cols_minus.left - 30,
+        ctx.pal.dim,
+    );
     let draw_stepper = |is_rows: bool, label: &str, value: usize, min_v: usize, max_v: usize| {
         let (minus_r, val_r, plus_r) = ui_state::settings_grid_stepper_rects_w(is_rows, win_w);
-        let lbl_r = Rect::new(minus_r.left - 24, minus_r.top, minus_r.left - 4, minus_r.bottom);
-        draw_text(dc, ctx.fonts[F_SMALL], ctx.pal.dim, ctx.rect(lbl_r), label, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        let lbl_r = Rect::new(
+            minus_r.left - 24,
+            minus_r.top,
+            minus_r.left - 4,
+            minus_r.bottom,
+        );
+        draw_text(
+            dc,
+            ctx.fonts[F_SMALL],
+            ctx.pal.dim,
+            ctx.rect(lbl_r),
+            label,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
         draw_glyph_button(dc, g, ctx, minus_r, GLYPH_MINUS, value > min_v);
-        draw_text(dc, ctx.fonts[F_NAME], ctx.pal.text, ctx.rect(val_r), &value.to_string(), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        draw_text(
+            dc,
+            ctx.fonts[F_NAME],
+            ctx.pal.text,
+            ctx.rect(val_r),
+            &value.to_string(),
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
         draw_glyph_button(dc, g, ctx, plus_r, GLYPH_PLUS, value < max_v);
     };
-    draw_stepper(false, "列", ctx.state.grid_cols(), crate::model::MIN_GRID_COLS, crate::model::MAX_GRID_COLS);
-    draw_stepper(true, "行", ctx.state.grid_rows(), crate::model::MIN_GRID_ROWS, crate::model::MAX_GRID_ROWS);
+    draw_stepper(
+        false,
+        "列",
+        ctx.state.grid_cols(),
+        crate::model::MIN_GRID_COLS,
+        crate::model::MAX_GRID_COLS,
+    );
+    draw_stepper(
+        true,
+        "行",
+        ctx.state.grid_rows(),
+        crate::model::MIN_GRID_ROWS,
+        crate::model::MAX_GRID_ROWS,
+    );
 
     let ev_sub = ui_state::everything_settings_subtitle(&ctx.state.everything_status);
-    let ev_sub_color =
-        if matches!(ctx.state.everything_status, EverythingStatus::StartFailed { .. }) {
-            ctx.pal.danger
-        } else {
-            ctx.pal.dim
-        };
-    if let Some(btn_label) = ui_state::everything_settings_button_label(&ctx.state.everything_status)
+    let ev_sub_color = if matches!(
+        ctx.state.everything_status,
+        EverythingStatus::StartFailed { .. }
+    ) {
+        ctx.pal.danger
+    } else {
+        ctx.pal.dim
+    };
+    if let Some(btn_label) =
+        ui_state::everything_settings_button_label(&ctx.state.everything_status)
     {
         let btn_r = ui_state::settings_everything_btn_rect_w(win_w);
-        row_card(4, "Everything 搜索加速", ev_sub, btn_r.left - 12, ev_sub_color);
+        row_card(
+            4,
+            "Everything 搜索加速",
+            ev_sub,
+            btn_r.left - 12,
+            ev_sub_color,
+        );
         let enabled = !matches!(ctx.state.everything_status, EverythingStatus::Starting(_));
         draw_button_ex(dc, g, ctx, btn_r, btn_label, enabled, false, enabled);
     } else {
         let badge_r = ui_state::settings_status_badge_rect_w(4, win_w);
-        row_card(4, "Everything 搜索加速", ev_sub, badge_r.left - 12, ev_sub_color);
+        row_card(
+            4,
+            "Everything 搜索加速",
+            ev_sub,
+            badge_r.left - 12,
+            ev_sub_color,
+        );
         fill_round(g, ctx, badge_r, RADIUS_ITEM, ctx.pal.success);
         draw_text(
             dc,
@@ -148,7 +232,13 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     } else {
         ui_state::settings_admin_btn_rect_w(win_w)
     };
-    row_card(5, "管理员权限", admin_sub, admin_ctrl_r.left - 12, ctx.pal.dim);
+    row_card(
+        5,
+        "管理员权限",
+        admin_sub,
+        admin_ctrl_r.left - 12,
+        ctx.pal.dim,
+    );
     if ctx.state.is_admin {
         fill_round(g, ctx, admin_ctrl_r, RADIUS_ITEM, ctx.pal.success);
         draw_text(
@@ -168,7 +258,10 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         .update_status
         .subtitle(crate::updater::current_version());
     let upd_btn_r = ui_state::settings_update_btn_rect_w(win_w);
-    let upd_color = if matches!(ctx.state.update_status, crate::updater::UpdateStatus::Failed(_)) {
+    let upd_color = if matches!(
+        ctx.state.update_status,
+        crate::updater::UpdateStatus::Failed(_)
+    ) {
         ctx.pal.danger
     } else {
         ctx.pal.dim

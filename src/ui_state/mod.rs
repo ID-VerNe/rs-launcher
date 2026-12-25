@@ -314,7 +314,12 @@ impl UiState {
 
     pub fn ensure_list_visible(&mut self) {
         let vis = self.list_visible_rows();
-        clamp_scroll_window(self.list_sel, &mut self.list_scroll, vis, self.results.len());
+        clamp_scroll_window(
+            self.list_sel,
+            &mut self.list_scroll,
+            vis,
+            self.results.len(),
+        );
     }
 
     pub fn ensure_add_sw_visible(&mut self) {
@@ -400,8 +405,7 @@ impl UiState {
             ViewMode::AddView(AddTab::Software) => {
                 let cols = self.grid_cols();
                 let total_rows = self.installed_apps.len().div_ceil(cols);
-                let max_scroll =
-                    total_rows.saturating_sub(self.add_sw_visible_rows()) as isize;
+                let max_scroll = total_rows.saturating_sub(self.add_sw_visible_rows()) as isize;
                 self.add_sw_scroll_row =
                     (self.add_sw_scroll_row as isize + row_delta).clamp(0, max_scroll) as usize;
             }
@@ -723,9 +727,15 @@ mod tests {
         s.set_shortcuts(vec![mk_shortcut(1, "VS Code", r"C:\Code.exe")]);
 
         let c0 = grid_cell_rect(0, 0);
-        assert_eq!(s.hit_test_grid(c0.left + 10, c0.top + 10), Some(GridHit::Shortcut(0)));
+        assert_eq!(
+            s.hit_test_grid(c0.left + 10, c0.top + 10),
+            Some(GridHit::Shortcut(0))
+        );
         let c1 = grid_cell_rect(s.grid_rows() - 1, s.grid_cols() - 1);
-        assert_eq!(s.hit_test_grid(c1.left + 10, c1.top + 10), Some(GridHit::AddTile));
+        assert_eq!(
+            s.hit_test_grid(c1.left + 10, c1.top + 10),
+            Some(GridHit::AddTile)
+        );
         let gear = gear_btn_rect_for_size(WIN_W, WIN_H);
         s.handle_click(gear.left + 5, gear.top + 5);
         assert_eq!(s.view, ViewMode::Settings);
@@ -744,26 +754,42 @@ mod tests {
         assert!(s.settings.autostart);
         assert!(matches!(
             cmd,
-            UiCommand::UpdateSettings { prev_autostart: false, .. }
+            UiCommand::UpdateSettings {
+                prev_autostart: false,
+                ..
+            }
         ));
 
         s.handle_click(BACK_BTN_RECT.left + 5, BACK_BTN_RECT.top + 5);
         assert_eq!(s.view, ViewMode::Grid);
 
         s.view = ViewMode::SearchList;
-        s.set_results(vec![mk_result("Notes", r"C:\Notes.txt", ResultSource::Everything)]);
+        s.set_results(vec![mk_result(
+            "Notes",
+            r"C:\Notes.txt",
+            ResultSource::Everything,
+        )]);
         let (pin, reveal) = list_quick_btn_rects_w(0, WIN_W);
-        assert_eq!(s.hit_test_list_quick_btn(pin.left + 5, pin.top + 5), Some((0, ListQuickBtn::Pin)));
+        assert_eq!(
+            s.hit_test_list_quick_btn(pin.left + 5, pin.top + 5),
+            Some((0, ListQuickBtn::Pin))
+        );
         assert_eq!(
             s.hit_test_list_quick_btn(reveal.left + 5, reveal.top + 5),
             Some((0, ListQuickBtn::Reveal))
         );
 
         let ar = action_row_rect(4);
-        assert_eq!(s.hit_test_action(ar.left + 10, ar.top + 10), Some(ActionItem::CopyPath));
+        assert_eq!(
+            s.hit_test_action(ar.left + 10, ar.top + 10),
+            Some(ActionItem::CopyPath)
+        );
 
         let tr = add_tab_rect(AddTab::Url);
-        assert_eq!(s.hit_test_add_tab(tr.left + 10, tr.top + 10), Some(AddTab::Url));
+        assert_eq!(
+            s.hit_test_add_tab(tr.left + 10, tr.top + 10),
+            Some(AddTab::Url)
+        );
     }
 
     #[test]
@@ -801,7 +827,10 @@ mod tests {
         s.url_value = "notadomain".into();
         assert!(s.validate_url_form().is_err());
         s.url_value = "localhost".into();
-        assert_eq!(s.validate_url_form().unwrap(), ("localhost".into(), "https://localhost".into()));
+        assert_eq!(
+            s.validate_url_form().unwrap(),
+            ("localhost".into(), "https://localhost".into())
+        );
 
         s.url_title.clear();
         s.url_value = "https://docs.rs/rusqlite".into();
@@ -816,7 +845,13 @@ mod tests {
         s.view = ViewMode::SearchList;
         s.set_results(
             (0..15)
-                .map(|i| mk_result(&format!("F{i}"), &format!(r"C:\f{i}"), ResultSource::Everything))
+                .map(|i| {
+                    mk_result(
+                        &format!("F{i}"),
+                        &format!(r"C:\f{i}"),
+                        ResultSource::Everything,
+                    )
+                })
                 .collect(),
         );
         for _ in 0..8 {
@@ -909,7 +944,11 @@ mod tests {
         let mut s = UiState::default();
         s.handle_key(Key::Char('r'));
         s.handle_key(Key::Char('e'));
-        s.set_results(vec![mk_result("readme", r"C:\readme.txt", ResultSource::Everything)]);
+        s.set_results(vec![mk_result(
+            "readme",
+            r"C:\readme.txt",
+            ResultSource::Everything,
+        )]);
         let clear = s.search_clear_btn_rect();
         assert!(clear.right <= s.window_size().0 - OUTER_PAD);
         let cmd = s.handle_click(clear.left + 4, clear.top + 4);
@@ -933,7 +972,12 @@ mod tests {
         ]);
         assert_eq!(
             s.visible_recent_searches(),
-            &["readme".to_string(), "?gg rust".to_string(), "notepad".to_string(), "a".to_string()]
+            &[
+                "readme".to_string(),
+                "?gg rust".to_string(),
+                "notepad".to_string(),
+                "a".to_string()
+            ]
         );
         assert_eq!(s.visible_recent_count(), 4);
         assert!(s.recent_chips_visible());
@@ -942,7 +986,11 @@ mod tests {
         s.search_pending = true;
         assert!(!s.recent_chips_visible());
         s.search_pending = false;
-        s.results = vec![mk_result("readme", r"C:\readme.txt", ResultSource::Everything)];
+        s.results = vec![mk_result(
+            "readme",
+            r"C:\readme.txt",
+            ResultSource::Everything,
+        )];
         assert!(!s.recent_chips_visible());
         s.results.clear();
         assert!(s.recent_chips_visible());

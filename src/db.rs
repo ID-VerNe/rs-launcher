@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::{AppSettings, HotkeyMode, Shortcut, ShortcutKind, ThemeMode};
 pub use crate::model::normalize_target_key as normalize_target;
+use crate::model::{AppSettings, HotkeyMode, Shortcut, ShortcutKind, ThemeMode};
 
 const SCHEMA_VERSION: i64 = 2;
 
@@ -199,9 +199,7 @@ impl Database {
     }
 
     pub fn list_shortcuts(&self) -> DbResult<Vec<Shortcut>> {
-        let sql = format!(
-            "SELECT {SHORTCUT_COLS} FROM shortcuts ORDER BY sort_order ASC, id ASC"
-        );
+        let sql = format!("SELECT {SHORTCUT_COLS} FROM shortcuts ORDER BY sort_order ASC, id ASC");
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], row_to_shortcut)?;
         let mut out = Vec::new();
@@ -393,18 +391,14 @@ impl Database {
                 }
                 SETTING_GRID_COLS => {
                     if let Ok(n) = v.parse::<usize>() {
-                        settings.grid_cols = n.clamp(
-                            crate::model::MIN_GRID_COLS,
-                            crate::model::MAX_GRID_COLS,
-                        );
+                        settings.grid_cols =
+                            n.clamp(crate::model::MIN_GRID_COLS, crate::model::MAX_GRID_COLS);
                     }
                 }
                 SETTING_GRID_ROWS => {
                     if let Ok(n) = v.parse::<usize>() {
-                        settings.grid_rows = n.clamp(
-                            crate::model::MIN_GRID_ROWS,
-                            crate::model::MAX_GRID_ROWS,
-                        );
+                        settings.grid_rows =
+                            n.clamp(crate::model::MIN_GRID_ROWS, crate::model::MAX_GRID_ROWS);
                     }
                 }
                 _ => {}
@@ -668,13 +662,7 @@ mod tests {
         assert_eq!(b.sort_order, 1);
 
         let updated = db
-            .update_shortcut(
-                b.id,
-                "My Docs",
-                "D:\\MyDocs",
-                ShortcutKind::Folder,
-                None,
-            )
+            .update_shortcut(b.id, "My Docs", "D:\\MyDocs", ShortcutKind::Folder, None)
             .unwrap();
         assert_eq!(updated.name, "My Docs");
         assert_eq!(updated.target, "D:\\MyDocs");
@@ -791,9 +779,18 @@ mod tests {
         std::fs::write(legacy.join("icon_cache").join("abc.ic32"), b"icon-bytes").unwrap();
 
         assert!(migrate_data_dir(&legacy, &new_dir));
-        assert_eq!(std::fs::read(new_dir.join("launcher.db")).unwrap(), b"db-bytes");
-        assert_eq!(std::fs::read(new_dir.join("launcher.db-wal")).unwrap(), b"wal-bytes");
-        assert_eq!(std::fs::read(new_dir.join("launcher.db-shm")).unwrap(), b"shm-bytes");
+        assert_eq!(
+            std::fs::read(new_dir.join("launcher.db")).unwrap(),
+            b"db-bytes"
+        );
+        assert_eq!(
+            std::fs::read(new_dir.join("launcher.db-wal")).unwrap(),
+            b"wal-bytes"
+        );
+        assert_eq!(
+            std::fs::read(new_dir.join("launcher.db-shm")).unwrap(),
+            b"shm-bytes"
+        );
         assert_eq!(
             std::fs::read(new_dir.join("icon_cache").join("abc.ic32")).unwrap(),
             b"icon-bytes"

@@ -239,12 +239,19 @@ mod tests {
         let (half, skip_half) = search_instant("? rust launcher", &[], &[], 10);
         assert!(skip_half);
         assert_eq!(half.len(), 1);
-        assert_eq!(half[0].target, "https://www.google.com/search?udm=50&q=rust%20launcher");
+        assert_eq!(
+            half[0].target,
+            "https://www.google.com/search?udm=50&q=rust%20launcher"
+        );
 
         let (full, skip_full) = search_instant("？你好", &[], &[], 10);
         assert!(skip_full);
         assert_eq!(full.len(), 1);
-        assert!(full[0].target.starts_with("https://www.google.com/search?udm=50&q="));
+        assert!(
+            full[0]
+                .target
+                .starts_with("https://www.google.com/search?udm=50&q=")
+        );
 
         let (url_rows, skip_url) = search_instant("github.com/rust-lang/rust", &[], &[], 10);
         assert!(!skip_url);

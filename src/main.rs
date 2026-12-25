@@ -32,8 +32,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_TAB, VK_UP,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB,
+    VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -215,7 +215,11 @@ impl App {
         else {
             return;
         };
-        let cache = if large { &mut self.icons_large } else { &mut self.icons_small };
+        let cache = if large {
+            &mut self.icons_large
+        } else {
+            &mut self.icons_small
+        };
         if cache.contains_key(&key) {
             return;
         }
@@ -522,7 +526,8 @@ pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
     let (w, h, r) = App::with(|app| {
         app.apply_dpi_scale(mon_scale);
         app.ui.reset_for_show();
-        app.ui.sync_everything_running(search::is_everything_running());
+        app.ui
+            .sync_everything_running(search::is_everything_running());
         app.reload_shortcuts();
         app.ui.set_recent_searches(
             app.db
@@ -929,18 +934,14 @@ fn apply_update_status(
     // (draw_footer, gated by UiState::update_pending) keeps a pending update
     // visible even when this toast is missed or the window was hidden.
     let toast = match &status {
-        launcher::updater::UpdateStatus::Available(info) => Some(format!(
-            "发现新版本 v{}，可在设置中更新",
-            info.version
-        )),
-        launcher::updater::UpdateStatus::UpToDate if manual => Some("已是最新版本".to_string()),
-        launcher::updater::UpdateStatus::Ready { info, .. } => Some(format!(
-            "v{} 已下载校验，可在设置中重启安装",
-            info.version
-        )),
-        launcher::updater::UpdateStatus::Failed(msg) if manual => {
-            Some(format!("更新失败：{msg}"))
+        launcher::updater::UpdateStatus::Available(info) => {
+            Some(format!("发现新版本 v{}，可在设置中更新", info.version))
         }
+        launcher::updater::UpdateStatus::UpToDate if manual => Some("已是最新版本".to_string()),
+        launcher::updater::UpdateStatus::Ready { info, .. } => {
+            Some(format!("v{} 已下载校验，可在设置中重启安装", info.version))
+        }
+        launcher::updater::UpdateStatus::Failed(msg) if manual => Some(format!("更新失败：{msg}")),
         _ => None,
     };
     ui.update_status = status;
@@ -1001,7 +1002,11 @@ fn apply_launch_done(
 }
 
 fn apply_meta_done(ui: &mut UiState, target: &str, meta: FileMeta) -> bool {
-    if ui.action_target.as_ref().is_some_and(|t| t.target == target) {
+    if ui
+        .action_target
+        .as_ref()
+        .is_some_and(|t| t.target == target)
+    {
         ui.action_meta = Some(meta);
         true
     } else {
@@ -1041,14 +1046,17 @@ unsafe fn on_lbutton_up(hwnd: HWND) {
             App::with(|app| {
                 let selected_id = app.ui.shortcuts.get(src).map(|s| s.id);
                 let positions = app.ui.resolve_grid_positions();
-                let Some(plan) =
-                    compute_grid_drop_updates(&app.ui.shortcuts, &positions, src, dst)
+                let Some(plan) = compute_grid_drop_updates(&app.ui.shortcuts, &positions, src, dst)
                 else {
                     return;
                 };
                 let _ = app.db.set_shortcut_positions(&plan.updates);
                 app.reload_shortcuts_preserving_id(selected_id);
-                app.show_toast(if plan.swapped { "已交换位置" } else { "已移动" });
+                app.show_toast(if plan.swapped {
+                    "已交换位置"
+                } else {
+                    "已移动"
+                });
             });
         }
         App::with(|app| app.invalidate());
@@ -1138,8 +1146,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if lparam == 0 {
                 return 0;
             }
-            let status =
-                *Box::from_raw(lparam as *mut launcher::everything_mgr::EverythingStatus);
+            let status = *Box::from_raw(lparam as *mut launcher::everything_mgr::EverythingStatus);
             App::with(|app| {
                 app.ui.everything_status = status;
                 app.invalidate();
@@ -1364,9 +1371,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 *Box::from_raw(lparam as *mut (u64, Vec<SearchResult>, bool, bool));
             let current_seq = SEARCH_SEQ.load(Ordering::Relaxed);
             App::with(|app| {
-                if let Some(toast) =
-                    apply_search_done(&mut app.ui, seq, current_seq, hits, ev_running, ev_timed_out)
-                {
+                if let Some(toast) = apply_search_done(
+                    &mut app.ui,
+                    seq,
+                    current_seq,
+                    hits,
+                    ev_running,
+                    ev_timed_out,
+                ) {
                     app.ensure_visible_icons();
                     if let Some(msg) = toast {
                         app.show_toast(msg);
@@ -1570,16 +1582,13 @@ mod tests {
         );
 
         // Available and Ready toast even on automatic checks (`manual = false`).
-        let avail = apply_update_status(
-            &mut ui,
-            3,
-            3,
-            UpdateStatus::Available(info.clone()),
-            false,
-        );
+        let avail =
+            apply_update_status(&mut ui, 3, 3, UpdateStatus::Available(info.clone()), false);
         assert_eq!(
             avail,
-            Some(Some("发现新版本 v2026.1224.120000，可在设置中更新".to_string()))
+            Some(Some(
+                "发现新版本 v2026.1224.120000，可在设置中更新".to_string()
+            ))
         );
         let ready = apply_update_status(
             &mut ui,
@@ -1613,10 +1622,7 @@ mod tests {
 
         // Matching seq updates results and reports timeout toast.
         let timed_out = apply_search_done(&mut ui, 2, 2, vec![hit.clone()], true, true);
-        assert_eq!(
-            timed_out,
-            Some(Some("Everything 响应超时，仅显示本地结果"))
-        );
+        assert_eq!(timed_out, Some(Some("Everything 响应超时，仅显示本地结果")));
         assert!(ui.everything_running());
         assert_eq!(ui.results.len(), 1);
 
@@ -1797,13 +1803,34 @@ mod tests {
 
     #[test]
     fn classify_dropped_path_classifies_dirs_apps_and_files() {
-        assert_eq!(classify_dropped_path(r"C:\Users\Docs", true), ShortcutKind::Folder);
+        assert_eq!(
+            classify_dropped_path(r"C:\Users\Docs", true),
+            ShortcutKind::Folder
+        );
         // Directory wins even if the folder name ends with ".exe".
-        assert_eq!(classify_dropped_path(r"C:\weird.exe", true), ShortcutKind::Folder);
-        assert_eq!(classify_dropped_path(r"C:\App\tool.exe", false), ShortcutKind::App);
-        assert_eq!(classify_dropped_path(r"C:\App\TOOL.EXE", false), ShortcutKind::App);
-        assert_eq!(classify_dropped_path(r"C:\Desktop\App.lnk", false), ShortcutKind::App);
-        assert_eq!(classify_dropped_path(r"C:\Docs\readme.txt", false), ShortcutKind::File);
-        assert_eq!(classify_dropped_path(r"C:\Docs\Makefile", false), ShortcutKind::File);
+        assert_eq!(
+            classify_dropped_path(r"C:\weird.exe", true),
+            ShortcutKind::Folder
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\App\tool.exe", false),
+            ShortcutKind::App
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\App\TOOL.EXE", false),
+            ShortcutKind::App
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\Desktop\App.lnk", false),
+            ShortcutKind::App
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\Docs\readme.txt", false),
+            ShortcutKind::File
+        );
+        assert_eq!(
+            classify_dropped_path(r"C:\Docs\Makefile", false),
+            ShortcutKind::File
+        );
     }
 }

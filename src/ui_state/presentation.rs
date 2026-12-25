@@ -5,8 +5,8 @@
 
 use crate::model::{SearchResult, ShortcutKind};
 
-use super::layout::RECENT_MAX;
 use super::UiState;
+use super::layout::RECENT_MAX;
 
 /// Targets synthesized by the launcher itself (calculator, command mode, Windows Settings).
 /// They have no filesystem location and must never leak their internal scheme into the UI.
@@ -199,7 +199,7 @@ impl UiState {
 mod tests {
     use super::*;
     use crate::model::{ResultSource, ShortcutKind};
-    use crate::ui_state::{list_quick_btn_rects_w, Key, UiCommand, ViewMode};
+    use crate::ui_state::{Key, UiCommand, ViewMode, list_quick_btn_rects_w};
 
     fn row(name: &str, target: &str, kind: ShortcutKind, source: ResultSource) -> SearchResult {
         SearchResult {
@@ -227,7 +227,12 @@ mod tests {
     }
 
     fn file_row() -> SearchResult {
-        row("notes.txt", r"C:\notes.txt", ShortcutKind::File, ResultSource::Everything)
+        row(
+            "notes.txt",
+            r"C:\notes.txt",
+            ShortcutKind::File,
+            ResultSource::Everything,
+        )
     }
 
     #[test]
@@ -239,16 +244,31 @@ mod tests {
         assert!(!result_supports_action_panel(&calc));
         assert!(!result_subtitle(&calc).contains("calc:"));
 
-        let cmd_empty = row("命令模式：输入命令或路径后回车", "cmd:", ShortcutKind::App, ResultSource::Shortcut);
+        let cmd_empty = row(
+            "命令模式：输入命令或路径后回车",
+            "cmd:",
+            ShortcutKind::App,
+            ResultSource::Shortcut,
+        );
         assert_eq!(result_subtitle(&cmd_empty), "输入命令后回车");
         assert!(!result_can_pin(&cmd_empty));
 
-        let cmd = row("运行命令：ipconfig /all", "cmd:ipconfig /all", ShortcutKind::App, ResultSource::Shortcut);
+        let cmd = row(
+            "运行命令：ipconfig /all",
+            "cmd:ipconfig /all",
+            ShortcutKind::App,
+            ResultSource::Shortcut,
+        );
         assert_eq!(result_subtitle(&cmd), "回车运行命令");
         assert!(!result_subtitle(&cmd).contains("cmd:"));
         assert!(!result_supports_action_panel(&cmd));
 
-        let settings = row("显示设置", "ms-settings:display", ShortcutKind::App, ResultSource::InstalledApp);
+        let settings = row(
+            "显示设置",
+            "ms-settings:display",
+            ShortcutKind::App,
+            ResultSource::InstalledApp,
+        );
         assert_eq!(result_subtitle(&settings), "Windows 设置");
         assert!(!result_subtitle(&settings).contains("ms-settings:"));
         assert!(!result_can_pin(&settings));
@@ -260,11 +280,21 @@ mod tests {
         assert!(!result_can_reveal(&web));
         assert!(!result_supports_action_panel(&web));
 
-        let direct = row("打开网址：github.com", "https://github.com", ShortcutKind::Url, ResultSource::Shortcut);
+        let direct = row(
+            "打开网址：github.com",
+            "https://github.com",
+            ShortcutKind::Url,
+            ResultSource::Shortcut,
+        );
         assert_eq!(result_subtitle(&direct), "回车在浏览器中打开");
 
         // A user-pinned bookmark keeps its URL visible as the subtitle.
-        let bookmark = row("GitHub", "https://github.com", ShortcutKind::Url, ResultSource::Shortcut);
+        let bookmark = row(
+            "GitHub",
+            "https://github.com",
+            ShortcutKind::Url,
+            ResultSource::Shortcut,
+        );
         assert_eq!(result_subtitle(&bookmark), "https://github.com");
 
         let file = file_row();
@@ -337,9 +367,15 @@ mod tests {
         assert!(subs[3].contains("未安装"));
 
         assert_eq!(everything_settings_button_label(&running), None);
-        assert_eq!(everything_settings_button_label(&starting), Some("正在启动…"));
+        assert_eq!(
+            everything_settings_button_label(&starting),
+            Some("正在启动…")
+        );
         assert_eq!(everything_settings_button_label(&failed), Some("重新启动"));
-        assert_eq!(everything_settings_button_label(&not_installed), Some("下载安装"));
+        assert_eq!(
+            everything_settings_button_label(&not_installed),
+            Some("下载安装")
+        );
     }
 
     #[test]
@@ -418,16 +454,34 @@ mod tests {
         assert_eq!(search_list_footer_hint(&s), "↵ 复制计算结果   Esc 返回");
 
         s.query = "> ipconfig".into();
-        s.results = vec![row("运行命令：ipconfig", "cmd:ipconfig", ShortcutKind::App, ResultSource::Shortcut)];
+        s.results = vec![row(
+            "运行命令：ipconfig",
+            "cmd:ipconfig",
+            ShortcutKind::App,
+            ResultSource::Shortcut,
+        )];
         assert_eq!(search_list_footer_hint(&s), "↵ 运行命令   Esc 返回");
 
         s.query = ">".into();
-        s.results = vec![row("命令模式：输入命令或路径后回车", "cmd:", ShortcutKind::App, ResultSource::Shortcut)];
+        s.results = vec![row(
+            "命令模式：输入命令或路径后回车",
+            "cmd:",
+            ShortcutKind::App,
+            ResultSource::Shortcut,
+        )];
         assert_eq!(search_list_footer_hint(&s), "输入命令后回车   Esc 返回");
 
         s.query = "display".into();
-        s.results = vec![row("显示设置", "ms-settings:display", ShortcutKind::App, ResultSource::InstalledApp)];
-        assert_eq!(search_list_footer_hint(&s), "↑↓ 选择   ↵ 打开设置   Esc 返回");
+        s.results = vec![row(
+            "显示设置",
+            "ms-settings:display",
+            ShortcutKind::App,
+            ResultSource::InstalledApp,
+        )];
+        assert_eq!(
+            search_list_footer_hint(&s),
+            "↑↓ 选择   ↵ 打开设置   Esc 返回"
+        );
 
         // URL rows have no meaningful Tab action panel, so the hint drops it.
         s.query = "?gg rust".into();
@@ -440,7 +494,12 @@ mod tests {
         assert!(!web_hint.contains("Tab"));
 
         s.query = "github.com".into();
-        s.results = vec![row("打开网址：github.com", "https://github.com", ShortcutKind::Url, ResultSource::Shortcut)];
+        s.results = vec![row(
+            "打开网址：github.com",
+            "https://github.com",
+            ShortcutKind::Url,
+            ResultSource::Shortcut,
+        )];
         assert_eq!(search_list_footer_hint(&s), "↑↓ 选择   ↵ 打开   Esc 返回");
 
         // Empty list always falls back to the exit hint.
@@ -458,14 +517,23 @@ mod tests {
         assert_eq!(s.view, ViewMode::SearchList);
         let (pin, reveal) = list_quick_btn_rects_w(0, s.window_size().0);
         assert_eq!(s.hit_test_list_quick_btn(pin.left + 2, pin.top + 2), None);
-        assert_eq!(s.hit_test_list_quick_btn(reveal.left + 2, reveal.top + 2), None);
+        assert_eq!(
+            s.hit_test_list_quick_btn(reveal.left + 2, reveal.top + 2),
+            None
+        );
         assert_eq!(s.selected_visible_row(), Some(0));
 
         s.query = "?gg rust".into();
         s.results = vec![web_row()];
         assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
-        assert_eq!(s.hit_test_list_quick_btn(pin.left + 2, pin.top + 2), Some((0, crate::ui_state::ListQuickBtn::Pin)));
-        assert_eq!(s.hit_test_list_quick_btn(reveal.left + 2, reveal.top + 2), None);
+        assert_eq!(
+            s.hit_test_list_quick_btn(pin.left + 2, pin.top + 2),
+            Some((0, crate::ui_state::ListQuickBtn::Pin))
+        );
+        assert_eq!(
+            s.hit_test_list_quick_btn(reveal.left + 2, reveal.top + 2),
+            None
+        );
 
         // Off-screen selection has no visible row.
         s.list_scroll = 1;

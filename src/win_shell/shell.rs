@@ -24,9 +24,9 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 use windows_sys::Win32::UI::Shell::{
     BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, ILCreateFromPathW, ILFree,
     OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO, SEE_MASK_INVOKEIDLIST, SHBrowseForFolderW,
-    SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES,
-    SHGetFileInfoW, SHGetPathFromIDListW, SHOpenFolderAndSelectItems, SHOpenWithDialog,
-    SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
+    SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON,
+    SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetPathFromIDListW, SHOpenFolderAndSelectItems,
+    SHOpenWithDialog, ShellExecuteExW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON, SW_SHOWNORMAL};
 
@@ -166,10 +166,7 @@ pub fn show_properties(hwnd: isize, target: &str) {
 #[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn FileTimeToSystemTime(
-        lp_file_time: *const FILETIME,
-        lp_system_time: *mut SYSTEMTIME,
-    ) -> i32;
+    fn FileTimeToSystemTime(lp_file_time: *const FILETIME, lp_system_time: *mut SYSTEMTIME) -> i32;
 }
 
 fn filetime_to_string(ft: FILETIME) -> String {

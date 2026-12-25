@@ -23,7 +23,9 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = file.read(&mut buf).map_err(|e| format!("读取文件失败: {e}"))?;
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("读取文件失败: {e}"))?;
         if n == 0 {
             break;
         }
@@ -35,8 +37,8 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 /// Downloads `info.installer_url` to `%LOCALAPPDATA%\rs-launcher\updates\`, verifies SHA-256
 /// when present in the manifest, and atomically renames `.part` to the final `.exe`.
 pub fn download_and_verify(info: &UpdateInfo) -> Result<PathBuf, String> {
-    let installer_name =
-        sanitize_asset_name(&info.installer_name).ok_or_else(|| "无效的安装包文件名".to_string())?;
+    let installer_name = sanitize_asset_name(&info.installer_name)
+        .ok_or_else(|| "无效的安装包文件名".to_string())?;
     if !is_allowed_release_url(&info.installer_url) {
         return Err("安装包下载地址不在允许的域名白名单内".to_string());
     }
@@ -100,7 +102,8 @@ mod tests {
 
     #[test]
     fn sha256_file_matches_known_digest() {
-        let p = std::env::temp_dir().join(format!("rs_launcher_sha_test_{}.bin", std::process::id()));
+        let p =
+            std::env::temp_dir().join(format!("rs_launcher_sha_test_{}.bin", std::process::id()));
         fs::write(&p, b"abc").unwrap();
         let digest = sha256_file(&p).unwrap();
         let _ = fs::remove_file(&p);
@@ -117,8 +120,9 @@ mod tests {
             version: "1.0.0".to_string(),
             html_url: "https://github.com/ID-VerNe/rs-launcher/releases/tag/v1.0.0".to_string(),
             installer_name: r"..\evil.exe".to_string(),
-            installer_url: "https://github.com/ID-VerNe/rs-launcher/releases/download/v1.0.0/setup.exe"
-                .to_string(),
+            installer_url:
+                "https://github.com/ID-VerNe/rs-launcher/releases/download/v1.0.0/setup.exe"
+                    .to_string(),
             installer_sha256: Some(valid_sha.clone()),
             notes: String::new(),
         };

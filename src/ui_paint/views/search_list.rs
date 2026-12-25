@@ -69,12 +69,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
 }
 
 /// Empty SearchList: a title + guidance line, followed by clickable recent-search chips.
-unsafe fn draw_empty_state(
-    dc: HDC,
-    g: *mut GpGraphics,
-    ctx: &PaintCtx<'_>,
-    win_w: i32,
-) {
+unsafe fn draw_empty_state(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>, win_w: i32) {
     let copy = ui_state::search_empty_copy(ctx.state);
     let title_r = Rect::new(
         ui_state::OUTER_PAD,
@@ -133,7 +128,11 @@ unsafe fn draw_empty_state(
             ctx,
             r,
             RADIUS_ITEM,
-            if hovered { ctx.pal.control_hover } else { ctx.pal.panel_bg },
+            if hovered {
+                ctx.pal.control_hover
+            } else {
+                ctx.pal.panel_bg
+            },
         );
         stroke_round(g, ctx, r, RADIUS_ITEM, ctx.pal.btn_border, 1.0, false);
         draw_text(
@@ -179,7 +178,11 @@ unsafe fn draw_row(
     let show_pin = ui_state::result_can_pin(r);
     let show_reveal = ui_state::result_can_reveal(r);
     let has_quick = is_sel && (show_pin || show_reveal);
-    let text_right = if has_quick { row.right - 84 } else { row.right - 16 };
+    let text_right = if has_quick {
+        row.right - 84
+    } else {
+        row.right - 16
+    };
     // Ink of the two-line block (title + path) is balanced against the 52px row: with the
     // 22px / 18px boxes starting at 6 / 28 the block sat 10–12px from the top and only 8–9px
     // from the bottom, so both boxes move up 1px (5 / 27, bottom inset 7).
@@ -222,13 +225,21 @@ unsafe fn draw_row(
                     ctx,
                     br,
                     concentric_radius(RADIUS_ITEM, 2),
-                    if active { ctx.pal.accent } else { ctx.pal.row_btn_hover },
+                    if active {
+                        ctx.pal.accent
+                    } else {
+                        ctx.pal.row_btn_hover
+                    },
                 );
             }
             draw_text(
                 dc,
                 ctx.fonts[F_ICON],
-                if active { ctx.pal.accent_text } else { ctx.pal.icon_muted },
+                if active {
+                    ctx.pal.accent_text
+                } else {
+                    ctx.pal.icon_muted
+                },
                 ctx.rect(br),
                 glyph,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,

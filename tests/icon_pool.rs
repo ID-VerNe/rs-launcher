@@ -192,9 +192,12 @@ fn scroll_cancellation_prunes_offscreen_retains_visible_and_allows_rerequest() {
     }
 
     // Scroll so only `local_2` and `local_5` remain visible.
-    let visible: HashSet<IconKey> = [("local_2".to_string(), false), ("local_5".to_string(), false)]
-        .into_iter()
-        .collect();
+    let visible: HashSet<IconKey> = [
+        ("local_2".to_string(), false),
+        ("local_5".to_string(), false),
+    ]
+    .into_iter()
+    .collect();
     let stats = pool.sync_pending_and_prune(&visible, &mut pending);
     assert_eq!(stats.view_gen, 1);
     assert_eq!(stats.pruned_local, 5);
@@ -327,5 +330,9 @@ fn graceful_shutdown_rejects_new_enqueues_and_exits_cleanly() {
     pool.shutdown_and_join();
     assert!(pool.is_shutdown());
     assert!(!pool.enqueue(IconPoolKind::Local, ("k".to_string(), true), 1));
-    assert!(!pool.enqueue(IconPoolKind::Http, ("favicon://a.com".to_string(), false), 2));
+    assert!(!pool.enqueue(
+        IconPoolKind::Http,
+        ("favicon://a.com".to_string(), false),
+        2
+    ));
 }

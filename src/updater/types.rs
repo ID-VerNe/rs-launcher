@@ -108,7 +108,14 @@ mod tests {
         assert!(is_newer_version("2026.1224.102501", "2026.1224.102500"));
         assert!(!is_newer_version("v2026.1224.102500", "2026.1224.102500"));
         assert!(!is_newer_version("0.1.0", "2026.1224.102500"));
-        assert_eq!(parse_version("1.2-beta"), Some(Version { major: 1, minor: 2, patch: 0 }));
+        assert_eq!(
+            parse_version("1.2-beta"),
+            Some(Version {
+                major: 1,
+                minor: 2,
+                patch: 0
+            })
+        );
         assert_eq!(parse_version("invalid"), None);
     }
 }

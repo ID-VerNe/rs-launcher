@@ -55,7 +55,12 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>, activ
 unsafe fn draw_software_tab(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     let (win_w, win_h) = ctx.state.window_size();
     if ctx.state.installed_apps_loading && ctx.state.installed_apps.is_empty() {
-        let r = Rect::new(ui_state::OUTER_PAD, ui_state::ADD_SW_ORIGIN_Y, win_w - ui_state::OUTER_PAD, win_h - 62);
+        let r = Rect::new(
+            ui_state::OUTER_PAD,
+            ui_state::ADD_SW_ORIGIN_Y,
+            win_w - ui_state::OUTER_PAD,
+            win_h - 62,
+        );
         draw_text(
             dc,
             ctx.fonts[F_NAME],
@@ -65,7 +70,12 @@ unsafe fn draw_software_tab(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     } else if ctx.state.installed_apps.is_empty() {
-        let r = Rect::new(ui_state::OUTER_PAD, ui_state::ADD_SW_ORIGIN_Y, win_w - ui_state::OUTER_PAD, win_h - 62);
+        let r = Rect::new(
+            ui_state::OUTER_PAD,
+            ui_state::ADD_SW_ORIGIN_Y,
+            win_w - ui_state::OUTER_PAD,
+            win_h - 62,
+        );
         draw_text(
             dc,
             ctx.fonts[F_NAME],
@@ -116,17 +126,41 @@ unsafe fn draw_software_grid(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             let cell = ui_state::add_sw_cell_rect(vr, col).inset(GRID_PAD, GRID_PAD);
             if idx == ctx.state.add_sw_sel {
                 fill_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.grid_sel);
-                stroke_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.grid_sel_border, 1.0, false);
+                stroke_round(
+                    g,
+                    ctx,
+                    cell,
+                    RADIUS_ITEM,
+                    ctx.pal.grid_sel_border,
+                    1.0,
+                    false,
+                );
             } else if ctx.hovered(cell) {
                 fill_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.hover);
             }
 
             let icon_r = centered_square_rect(cell, 10, 34);
-            draw_item_icon(dc, g, ctx, icon_r, &app.target, ShortcutKind::App, &app.name, true);
+            draw_item_icon(
+                dc,
+                g,
+                ctx,
+                icon_r,
+                &app.target,
+                ShortcutKind::App,
+                &app.name,
+                true,
+            );
 
             if ctx.state.is_target_pinned(&app.target) {
-                fill_circle(g, ctx.pf(cell.right - 24), ctx.pf(cell.top + 6), ctx.pf(18), ctx.pal.success);
-                let badge_rc = Rect::new(cell.right - 24, cell.top + 6, cell.right - 6, cell.top + 24);
+                fill_circle(
+                    g,
+                    ctx.pf(cell.right - 24),
+                    ctx.pf(cell.top + 6),
+                    ctx.pf(18),
+                    ctx.pal.success,
+                );
+                let badge_rc =
+                    Rect::new(cell.right - 24, cell.top + 6, cell.right - 6, cell.top + 24);
                 draw_text(
                     dc,
                     ctx.fonts[F_SMALL],
@@ -137,7 +171,12 @@ unsafe fn draw_software_grid(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
                 );
             }
 
-            let label_r = Rect::new(cell.left + 4, cell.top + 50, cell.right - 4, cell.bottom - 6);
+            let label_r = Rect::new(
+                cell.left + 4,
+                cell.top + 50,
+                cell.right - 4,
+                cell.bottom - 6,
+            );
             draw_text(
                 dc,
                 ctx.fonts[F_SUB],
@@ -166,7 +205,11 @@ unsafe fn draw_input_field(
         ctx,
         r,
         RADIUS_ITEM,
-        if focused { ctx.pal.accent } else { ctx.pal.field_border },
+        if focused {
+            ctx.pal.accent
+        } else {
+            ctx.pal.field_border
+        },
         if focused { 1.6 } else { 1.0 },
         false,
     );
@@ -194,8 +237,22 @@ unsafe fn draw_url_tab(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     let value_input = ui_state::url_value_input_w(win_w);
     let lbl_title = Rect::new(32, title_input.top, 102, title_input.bottom);
     let lbl_url = Rect::new(32, value_input.top, 102, value_input.bottom);
-    draw_text(dc, ctx.fonts[F_NAME], ctx.pal.text, ctx.rect(lbl_title), "名称", DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-    draw_text(dc, ctx.fonts[F_NAME], ctx.pal.text, ctx.rect(lbl_url), "网址", DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    draw_text(
+        dc,
+        ctx.fonts[F_NAME],
+        ctx.pal.text,
+        ctx.rect(lbl_title),
+        "名称",
+        DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+    );
+    draw_text(
+        dc,
+        ctx.fonts[F_NAME],
+        ctx.pal.text,
+        ctx.rect(lbl_url),
+        "网址",
+        DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+    );
 
     draw_input_field(
         dc,

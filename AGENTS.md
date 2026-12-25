@@ -56,6 +56,7 @@ Engineering guide for AI coding agents working in `d:\projects\launcher`.
 
 ```powershell
 $env:RUSTC_WRAPPER=""
+cargo fmt --all -- --check
 cargo test --all-targets
 cargo clippy --all-targets
 cargo check --features embed-everything

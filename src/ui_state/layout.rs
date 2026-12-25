@@ -63,8 +63,12 @@ pub const ACTION_PREVIEW_X: i32 = ACTION_LEFT_X + ACTION_LEFT_W + 14;
 // Header used by AddView and Settings
 pub const SUB_HEADER_Y: i32 = 16;
 pub const SUB_HEADER_H: i32 = 38;
-pub const BACK_BTN_RECT: Rect =
-    Rect::new(OUTER_PAD, SUB_HEADER_Y + 2, OUTER_PAD + 76, SUB_HEADER_Y + SUB_HEADER_H - 2);
+pub const BACK_BTN_RECT: Rect = Rect::new(
+    OUTER_PAD,
+    SUB_HEADER_Y + 2,
+    OUTER_PAD + 76,
+    SUB_HEADER_Y + SUB_HEADER_H - 2,
+);
 
 // AddView tabs (width fits the longest label 「添加文件/文件夹」 with ~10px side padding)
 pub const ADD_TAB_START_X: i32 = OUTER_PAD + 92;
@@ -129,7 +133,12 @@ pub struct Rect {
 
 impl Rect {
     pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
-        Self { left, top, right, bottom }
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
     }
 
     pub const fn width(&self) -> i32 {
@@ -180,7 +189,12 @@ pub const fn recent_chip_rect(index: usize, count: usize, win_w: i32) -> Rect {
     let total = count as i32 * RECENT_CHIP_W + (count as i32 - 1) * RECENT_CHIP_GAP;
     let x0 = (win_w - total) / 2;
     let x = x0 + index as i32 * (RECENT_CHIP_W + RECENT_CHIP_GAP);
-    Rect::new(x, RECENT_CHIPS_Y, x + RECENT_CHIP_W, RECENT_CHIPS_Y + RECENT_CHIP_H)
+    Rect::new(
+        x,
+        RECENT_CHIPS_Y,
+        x + RECENT_CHIP_W,
+        RECENT_CHIPS_Y + RECENT_CHIP_H,
+    )
 }
 
 pub const fn grid_cell_rect(visible_row: usize, col: usize) -> Rect {
@@ -205,19 +219,39 @@ pub const fn list_quick_btn_rects_w(visible_row: usize, win_w: i32) -> (Rect, Re
     let row = list_row_rect_w(visible_row, win_w);
     let cy = row.top + (row.height() - QUICK_BTN_SIZE) / 2;
     let reveal_right = row.right - QUICK_BTN_MARGIN_R;
-    let reveal = Rect::new(reveal_right - QUICK_BTN_SIZE, cy, reveal_right, cy + QUICK_BTN_SIZE);
+    let reveal = Rect::new(
+        reveal_right - QUICK_BTN_SIZE,
+        cy,
+        reveal_right,
+        cy + QUICK_BTN_SIZE,
+    );
     let pin_right = reveal.left - QUICK_BTN_GAP;
-    let pin = Rect::new(pin_right - QUICK_BTN_SIZE, cy, pin_right, cy + QUICK_BTN_SIZE);
+    let pin = Rect::new(
+        pin_right - QUICK_BTN_SIZE,
+        cy,
+        pin_right,
+        cy + QUICK_BTN_SIZE,
+    );
     (pin, reveal)
 }
 
 pub const fn action_row_rect(index: usize) -> Rect {
     let y = ACTION_LEFT_Y + index as i32 * ACTION_ROW_H;
-    Rect::new(ACTION_LEFT_X, y, ACTION_LEFT_X + ACTION_LEFT_W, y + ACTION_ROW_H)
+    Rect::new(
+        ACTION_LEFT_X,
+        y,
+        ACTION_LEFT_X + ACTION_LEFT_W,
+        y + ACTION_ROW_H,
+    )
 }
 
 pub const fn action_preview_rect_sz(win_w: i32, win_h: i32) -> Rect {
-    Rect::new(ACTION_PREVIEW_X, ACTION_LEFT_Y, win_w - OUTER_PAD, win_h - FOOTER_H - 8)
+    Rect::new(
+        ACTION_PREVIEW_X,
+        ACTION_LEFT_Y,
+        win_w - OUTER_PAD,
+        win_h - FOOTER_H - 8,
+    )
 }
 
 pub const fn add_portable_btn_h(win_h: i32) -> Rect {
@@ -268,7 +302,12 @@ pub const fn settings_theme_btn_rect_w(mode: ThemeMode, win_w: i32) -> Rect {
     match mode {
         ThemeMode::System => Rect::new(right - w, cy, right, cy + 32),
         ThemeMode::Dark => Rect::new(right - w * 2 - gap, cy, right - w - gap, cy + 32),
-        ThemeMode::Light => Rect::new(right - w * 3 - gap * 2, cy, right - w * 2 - gap * 2, cy + 32),
+        ThemeMode::Light => Rect::new(
+            right - w * 3 - gap * 2,
+            cy,
+            right - w * 2 - gap * 2,
+            cy + 32,
+        ),
     }
 }
 

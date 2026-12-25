@@ -1,0 +1,5 @@
+# Baseline cargo fmt reformat across repository
+802c939c1dd0dd50545eebfd84d4c9c29e437e47
+
+# Follow-up cargo fmt after merging master (icon worker pools)
+6abcc285befd8069bb765243353a09d5e3d4b7fc

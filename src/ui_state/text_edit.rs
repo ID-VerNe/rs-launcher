@@ -182,7 +182,11 @@ impl TextEdit {
             return;
         }
         let allowed = max_chars - cur_len;
-        let clean: String = text.chars().filter(|c| !c.is_control()).take(allowed).collect();
+        let clean: String = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(allowed)
+            .collect();
         if clean.is_empty() {
             return;
         }

@@ -15,5 +15,7 @@ pub use state::{
     AUTO_CHECK_INTERVAL_SECS, cleanup_old_downloads, record_check_now, should_auto_check,
     state_path, updates_dir,
 };
-pub use types::{UpdateInfo, UpdateStatus, Version, current_version, is_newer_version, parse_version};
+pub use types::{
+    UpdateInfo, UpdateStatus, Version, current_version, is_newer_version, parse_version,
+};
 pub use verify::{RELEASE_SIGNING_PUBLIC_KEY, verify_ed25519, verify_manifest_signature};
