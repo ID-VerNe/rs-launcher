@@ -1,15 +1,15 @@
-//! Quick online web-search prefix parser matching the user's bookmark omnibox conventions.
+//! Quick online web-search prefix parser and omnibox URL detector.
 //!
-//! Supports both half-width `?` and full-width `？` triggers:
+//! Supports both half-width `?` and full-width `？` triggers backed by customizable SQLite
+//! `web_engines` entries. The 5 built-in defaults are:
 //! - `?gg <query>` / `？gg <query>` -> Google Search
 //! - `?bd <query>` / `？bd <query>` -> Baidu
 //! - `?gh <query>` / `？gh <query>` -> GitHub
 //! - `?fy <query>` / `？fy <query>` -> Baidu Translate (en2zh)
-//! - `? <query>` / `？ <query>`     -> Google AI Search (`udm=50`, default!)
+//! - `? <query>` / `？ <query>`     -> Google AI Search (`udm=50`, default)
 //!
-//! Keyword prefixes (`gg`/`bd`/`gh`/`fy`) must be followed by whitespace or end of input, so
-//! words such as `?ghost` fall through to the default Google AI search instead of being
-//! misread as `?gh ost`.
+//! Keyword prefixes must be followed by whitespace or end of input, so words such as `?ghost`
+//! fall through to the active default engine instead of being misread as `?gh ost`.
 
 use crate::model::{ResultSource, SearchResult, ShortcutKind, WebEngine};
 

@@ -29,8 +29,9 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Downloads `info.installer_url` to `%LOCALAPPDATA%\rs-launcher\updates\`, verifies SHA-256
-/// when present in the manifest, and atomically renames `.part` to the final `.exe`.
+/// Downloads `info.installer_url` to `%LOCALAPPDATA%\rs-launcher\updates\`, validates the
+/// release host allowlist and mandatory 64-hex SHA-256 digest from the manifest, and atomically
+/// renames `.part` to the final `.exe`.
 pub fn download_and_verify(info: &UpdateInfo) -> Result<PathBuf, String> {
     let installer_name = sanitize_asset_name(&info.installer_name)
         .ok_or_else(|| "无效的安装包文件名".to_string())?;

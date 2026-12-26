@@ -1,3 +1,6 @@
+//! Win32 `WM_COPYDATA` IPC client for voidtools Everything (`EVERYTHING_TASKBAR_NOTIFICATION`)
+//! with a `3000 ms` timeout budget and bounded LRU+TTL query cache.
+
 use std::collections::VecDeque;
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};

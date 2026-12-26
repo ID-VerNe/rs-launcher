@@ -1,3 +1,5 @@
+//! Command-mode prefix parser (`>` / `$`) producing pinned `cmd:<command>` rows.
+
 use crate::model::{ResultSource, SearchResult, ShortcutKind};
 
 /// Parses a `>` or `$` prefixed command-mode query into a pinned `SearchResult`.

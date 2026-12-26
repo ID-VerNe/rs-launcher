@@ -1,3 +1,6 @@
+//! Shared domain models, settings types, hotkey definitions, UWP target helpers, and unified
+//! target normalization (`normalize_target_key`).
+
 use std::borrow::Cow;
 use std::fmt;
 

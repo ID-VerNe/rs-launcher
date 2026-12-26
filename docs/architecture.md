@@ -8,18 +8,19 @@
 
 | 模块 | 文件 | 核心职责 |
 | --- | --- | --- |
-| `model` | `src/model.rs` | 共享类型：`ShortcutKind`、`Shortcut`、`ResultSource`（定义 `Shortcut < InstalledApp < Everything` 排序）、`SearchResult`、`FileMeta`、`HotkeyMode`（默认 `AltSpace`）、`ThemeMode`（默认 `Light`）、`AppSettings`（默认 `max_results = 50`，`grid_cols = 7`、`grid_rows = 4`），网格常量 `MIN/MAX_GRID_COLS = 4..12`、`MIN/MAX_GRID_ROWS = 2..8`，以及统一的目标归一化 `normalize_target_key()`。 |
-| `db` | `src/db.rs` | SQLite 持久化层 `Database`：打开/内存库、WAL 配置、Schema 迁移（v1→v2 追加 `grid_col`/`grid_row`）、快捷方式 CRUD、归一化重复目标检查、使用次数递增、网格坐标批量持久化 `set_shortcut_positions`（`[(id, col, row)]`）、设置读写（`grid_cols`/`grid_rows` 按上下界钳制）、搜索历史记录与查询。默认数据目录 `default_data_dir()` 为 `%LOCALAPPDATA%\rs-launcher\`，`default_db_path()` 为其下 `launcher.db`；`migrate_legacy_data_dir_if_needed()` 在启动时做一次性、非破坏性的 `%APPDATA%\rs-launcher\` → `%LOCALAPPDATA%\rs-launcher\` 迁移（含 WAL/SHM 与图标缓存目录）。 |
-| `search` | `src/search/`（`mod.rs`、`everything_ipc.rs`、`scanner.rs`、`ranking.rs`、`web.rs`、`calc.rs`、`win_settings.rs`、`run_cmd.rs`） | 搜索与发现后端：`search_instant` 纯内存即时阶段（`?`/`？` 网络搜索、命令模式、算术表达式、Windows 设置项、固定快捷方式、已安装应用）与防抖后的 Everything IPC 阶段两段式组合；开始菜单/桌面递归扫描（`scanner`）、垃圾路径过滤与对数 `usage_bonus` + 14 天半衰期 `recency_bonus` 分级排序（`ranking`）、`?` 快捷网络搜索与裸域名/URL 识别（`web`，`?gg`/`?bd`/`?gh`/`?fy` 关键词前缀须后接空白或串尾，`?ghost` 之类回落到默认 Google AI）、递归下降算术求值（`calc`）、`ms-settings:` 快捷项（`win_settings`）、`>`/`$` 命令模式（`run_cmd`）。 |
-| `updater` | `src/updater/`（`mod.rs`、`types.rs`、`feed.rs`、`state.rs`、`download.rs`） | GitHub Releases 自动更新：`update.json` 清单拉取与解析、三段式版本号比较、系统 `curl.exe` 下载安装包并做 SHA-256 校验后原子改名、6 小时节流状态持久化与残留安装包清理（`cleanup_old_downloads` 删除除保留文件外的全部 `rs-launcher-setup-*.exe` 与 `.part`）（详见第 5 节）。 |
-| `win_shell` | `src/win_shell/`（`mod.rs`、`format.rs`、`shell.rs`、`clipboard.rs`、`autostart.rs`） | Win32 Shell 与系统集成：宽字符串与格式化辅助（`format_size`、`format_systemtime`、`file_type_label`、`normalize_url`、`display_name_from_path`）、Shell 动作调用、文件元数据读取、COM STA（`COINIT_APARTMENTTHREADED` + RAII guard）图标提取/销毁、文件/文件夹选择对话框、剪贴板文本与 `CF_HDROP`、当前用户 `HKCU\...\Run` 自启管理。 |
-| `everything_mgr` | `src/everything_mgr.rs` | Everything 可执行文件发现、静默生成 `Everything.ini`（`run_as_admin=1`、`ipc=1`、`check_for_updates_on_startup=0`）、`is_process_elevated()` 判断、可选 `embed-everything` 特性解包，以及静默启动（随主进程提权，否则回退 `runas`）。 |
+| `model` | `src/model.rs` | 共享类型：`ShortcutKind`、`Shortcut`、`WebEngine`、`ResultSource`（定义 `Shortcut < InstalledApp < Everything` 排序）、`SearchResult`、`FileMeta`、`HotkeyMode`（默认 `AltSpace`，支持 `DoubleCtrl` 与 `Custom { modifiers, vk }`）、`ThemeMode`（默认 `Light`）、`AppSettings`（默认 `confirm_sys_commands = true`、`max_results = 50`、`grid_cols = 7`、`grid_rows = 4`），网格常量 `MIN/MAX_GRID_COLS = 4..12`、`MIN/MAX_GRID_ROWS = 2..8`，UWP 目标判定 `APPS_FOLDER_PREFIX` / `is_uwp_target()`，以及统一的目标归一化 `normalize_target_key()`。 |
+| `db` | `src/db.rs` | SQLite 持久化层 `Database`：打开/内存库、WAL 与 `busy_timeout = 3000` 配置、Schema 迁移（v1→v2 追加 `grid_col`/`grid_row`，v2→v3 新增 `web_engines` 表并写入 5 个默认搜索引擎）、快捷方式与搜索引擎 CRUD、归一化重复目标检查、使用次数递增、网格坐标批量持久化 `set_shortcut_positions`（`[(id, col, row)]`）、设置读写（`grid_cols`/`grid_rows` 按上下界钳制，`confirm_sys_commands` 开关）、搜索历史记录与查询、面向用户的中文错误映射 `DbError::user_message()` / `web_engine_user_message()`。默认数据目录 `default_data_dir()` 为 `%LOCALAPPDATA%\rs-launcher\`，`default_db_path()` 为其下 `launcher.db`；`migrate_legacy_data_dir_if_needed()` 在启动时做一次性、非破坏性的 `%APPDATA%\rs-launcher\` → `%LOCALAPPDATA%\rs-launcher\` 迁移（含 WAL/SHM 与图标缓存目录）。 |
+| `search` | `src/search/`（`mod.rs`、`everything_ipc.rs`、`scanner.rs`、`ranking.rs`、`web.rs`、`calc.rs`、`win_settings.rs`、`run_cmd.rs`、`sys_cmd.rs`） | 搜索与发现后端：`search_instant` 纯内存即时阶段（`?`/`？` 网络搜索、命令模式、算术表达式、内置系统命令、Windows 设置项、固定快捷方式、已安装应用）与防抖后的 Everything IPC 阶段两段式组合；开始菜单/桌面递归扫描与 Windows Shell `FOLDERID_AppsFolder` UWP/MSIX 应用枚举（`scanner`）；垃圾路径过滤（25 类单段 + 6 类双段）、原生拼音（`pinyin` crate）、ASCII 首字母缩写（550/480）、模糊子序列（260–380）与对数 `usage_bonus` + 14 天半衰期 `recency_bonus` 分级排序（`ranking`）；SQLite 驱动的 `?` 快捷网络搜索与裸域名/URL 识别（`web`，关键词前缀须后接空白或串尾，`?ghost` 之类回落到默认引擎）；递归下降算术求值（`calc`，最大嵌套深度 64）；`sys:` 内置系统命令（`sys_cmd`）；`ms-settings:` 快捷项（`win_settings`）；`>`/`$` 命令模式（`run_cmd`）。 |
+| `updater` | `src/updater/`（`mod.rs`、`types.rs`、`feed.rs`、`state.rs`、`download.rs`、`verify.rs`） | GitHub Releases 自动更新：`update.json` 清单拉取与解析、三段式/时间戳版本号比较、强制 64 位 SHA-256 与官方 GitHub 域名白名单校验（`is_allowed_release_url`）、经 `%SystemRoot%\System32\curl.exe` 下载安装包并原子改名、纯 Rust RFC 8032 Ed25519 签名验证（`verify.rs`，配置公钥后启用）、6 小时节流状态持久化与残留安装包清理（`cleanup_old_downloads`）（详见第 5 节）。 |
+| `win_shell` | `src/win_shell/`（`mod.rs`、`format.rs`、`shell.rs`、`clipboard.rs`、`autostart.rs`、`sys_cmd.rs`） | Win32 Shell 与系统集成：宽字符串与格式化辅助（`format_size`、`format_systemtime`、`file_type_label`、`normalize_url`、`display_name_from_path`、`write_atomic`、`move_file_replace`）、Shell 动作与系统电源/会话/回收站命令调用（`sys_cmd.rs`）、文件元数据读取、COM STA（`COINIT_APARTMENTTHREADED` + RAII guard）图标提取/销毁（含 UWP `AppsFolder` 图标解析）、文件/文件夹选择对话框、剪贴板文本与 `CF_HDROP`、当前用户 `HKCU\...\Run` 自启管理。 |
+| `everything_mgr` | `src/everything_mgr.rs` | Everything 1.5 可执行文件发现、静默生成 `Everything.ini`（`alpha_instance=0`、`run_as_admin=1`、`ipc=1`、`check_for_updates_on_startup=0` 与 `DEFAULT_EXCLUDE_FOLDERS`）和 `Plugins.ini`（启用 `IbEverythingExt.dll`）、持久化 `Everything.db` 目录（`%LOCALAPPDATA%\rs-launcher\everything\Everything.db`，经 `-db` 传入）、`is_process_elevated()` 判断、可选 `embed-everything` 特性解包，以及静默启动（随主进程提权，否则回退 `runas`）。 |
 | `icon_cache` | `src/icon_cache.rs` | 磁盘持久化的 32 位 BGRA（`IC32`）图标缓存，位于 `%LOCALAPPDATA%\rs-launcher\icon_cache\`；跳过 alpha 全零的旧式遮罩图标以避免白框渲染。 |
+| `icon_pool` | `src/icon_pool.rs` | 零额外依赖的分池有界图标工作线程池（`LOCAL_ICON_WORKERS = 4` 本地 COM STA 线程 + `HTTP_ICON_WORKERS = 2` 远端 favicon 线程），支持按 `view_gen` 视图代号自动剪枝取消过期图标任务与优雅关闭。 |
 | `favicon` | `src/favicon.rs` | 内置 64×64 PNG favicon（Google/Google AI、百度、百度翻译、GitHub，来自 `assets/favicons/`），GDI+ 流解码为 `HICON`，以及对自定义域名经系统 `curl.exe` 的异步抓取。 |
 | `theme` | `src/theme.rs` | 配色系统 `Palette`（`LIGHT`、`DARK`），按表面语义区分 `hover` / `control_hover` / `row_btn_hover` 与 `border` / `btn_border` / `field_border` / `dashed` / `scrollbar`（见 §7.1），`to_colorref` / `to_argb` 转换、`resolve(ThemeMode)` 及读取 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme` 的系统主题检测。 |
-| `ui_state` | `src/ui_state/`（`mod.rs`、`layout.rs`、`types.rs`、`grid.rs`、`input.rs`、`text_edit.rs`、`presentation.rs`） | 无 Win32 窗口依赖的状态机与几何模块：`layout.rs` 集中维护圆角常量（`WIN_RADIUS = 14`、`RADIUS_PANEL = 10`、`RADIUS_ITEM = 8`、`RADIUS_BADGE = 6`、`concentric_radius`）与矩形计算（含搜索框清除按钮 `search_clear_btn_rect_for`、最近搜索 chip `recent_chip_rect`、`RECENT_MAX = 4`），窗口尺寸由 `grid_cols × grid_rows` 推导（`window_size()`），可见行数由 `list_visible_rows()` / `add_sw_visible_rows()` 决定；另含命中测试、滚动/分页、键盘导航、文本编辑与 URL 输入就地校验。`presentation.rs` 以纯函数承载 SearchList 的全部面向用户文案：结果副标题 `result_subtitle()`（虚拟项描述回车动作而非泄露 `calc:`/`cmd:`/`ms-settings:` 内部协议）、空态 `search_empty_copy()`、随选中行/悬停/`?` 模式变化的页脚提示 `search_list_footer_hint()`，以及快捷按钮与动作面板可用性判定 `result_can_pin()` / `result_can_reveal()` / `result_supports_action_panel()`（虚拟项与 URL 行不提供文件类操作）。`UiState::recent_searches` 由宿主在启动与每次 `show_window_at_grid` 时从 `db.recent_searches(RECENT_MAX)` 回填，在空态渲染为可点击回填的最近搜索 chip（`recent_chips_visible()` / `apply_query()`）。 |
-| `ui_paint` | `src/ui_paint/`（`mod.rs`、`primitives.rs`、`views/{grid,search_list,action_panel,add_view,settings}.rs`） | 纯 `windows-sys` GDI/GDI+ 双缓冲渲染器：`primitives.rs` 提供 `create_fonts`/`destroy_fonts`（逻辑像素字号、DPI 缩放 ClearType 字体）、`button_colors` 统一按钮状态解析、`draw_button` / `draw_button_ex` / `draw_glyph_button`、`DrawIconEx` 图标绘制、圆角矩形/虚线格/徽章绘制与 6px 滚动条，`views/` 渲染全部 5 个视图（网格、搜索结果列表、动作面板、添加视图、设置）。 |
-| `app` | `src/app/`（`mod.rs`、`commands.rs`、`hotkey.rs`、`tray_menu.rs`、`win_util.rs`） | 宿主逻辑：`commands.rs` 处理 `UiCommand`（含更新动作 `UpdateAction` / `UpdateSettings` 与启动时更新检查），`hotkey.rs` 全局热键与双击 `Ctrl`，`tray_menu.rs` 系统托盘菜单，`win_util.rs` Win32 辅助。 |
+| `ui_state` | `src/ui_state/`（`mod.rs`、`layout.rs`、`types.rs`、`grid.rs`、`input.rs`、`text_edit.rs`、`presentation.rs`） | 无 Win32 窗口依赖的状态机与几何模块：管理 7 个 `ViewMode`（`Grid` / `SearchList` / `ActionPanel` / `AddView` / `Settings` / `EditShortcut` / `WebEngines`）；`layout.rs` 集中维护圆角常量与动态矩形计算（含窄网格自适应 recent chips 与页脚）；`input.rs` 承载命中测试、滚动、全视图键盘导航、SearchList 快捷热键（`Alt+1..9`、`Shift+Enter`、`Ctrl+Shift+Enter`、`Ctrl+Shift+C`）、自定义热键录制、系统命令与搜索引擎二次确认；`presentation.rs` 以纯函数承载各视图面向用户的中文文案与动作可用性门控（虚拟项、URL 与 UWP 行的动作差异化）。 |
+| `ui_paint` | `src/ui_paint/`（`mod.rs`、`primitives.rs`、`views/{grid,search_list,action_panel,add_view,settings,edit_shortcut,web_engines}.rs`） | 纯 `windows-sys` GDI/GDI+ 双缓冲渲染器：`primitives.rs` 提供 `create_fonts`/`destroy_fonts`（逻辑像素字号、DPI 缩放 ClearType 字体）、`button_colors` 统一按钮状态解析、`draw_button` / `draw_button_ex` / `draw_glyph_button`、`DrawIconEx` 图标绘制、圆角矩形/虚线格/徽章绘制与 6px 滚动条，`views/` 渲染全部 7 个视图。 |
+| `app` | `src/app/`（`mod.rs`、`commands.rs`、`hotkey.rs`、`tray_menu.rs`、`win_util.rs`） | 宿主逻辑：`commands.rs` 处理 `UiCommand`（含搜索引擎 CRUD、系统命令执行、更新动作与启动检查），`hotkey.rs` 全局热键（含自定义组合键与双击 `Ctrl`），`tray_menu.rs` 系统托盘与网格右键菜单（含编辑与更换图标），`win_util.rs` Win32/DPI/IME 辅助。 |
 | `main` | `src/main.rs` | `#![windows_subsystem = "windows"]` 宿主进程：单实例（`CreateMutexW` + `FindWindowW` 找到旧窗口后 `PostMessageW(WM_SHOW_EXISTING)` 唤起）、无边框圆角弹窗、DPI 计算、系统托盘、拖放、消息分发循环。 |
 
 ## 2. 线程模型与 `WM_APP + N` 消息流
@@ -28,19 +29,23 @@
 
 搜索分两段执行：`search_instant`（命令模式、算术、设置项、快捷方式、已安装应用）在 UI 线程按键时同步执行，即时命令与表达式不会被 `30 ms` 防抖或 Everything IPC 超时阻塞；其余查询同时把 `UiState::search_pending` 置真（渲染「正在搜索…」/「正在搜索更多结果…」进度提示），Everything IPC 阶段经防抖后派发到专门的搜索工作线程（合并连续击键；已被新击键取代的槽位作业直接跳过不发 IPC），完成后经 `PostMessageW(WM_SEARCH_DONE)` 回投 UI 线程。`SEARCH_SEQ` 在每次 `QueryChanged` 与 `show_window_at_grid` 时递增，工作线程发出的作业携带当时的代号：序号过期的回复在 `WM_SEARCH_DONE` 被丢弃，命中的才调用 `UiState::refresh_results()` 就地替换列表并保留当前选中目标（目标不在新列表中时收敛到合法范围）并清除 `search_pending`。
 
-耗时操作派发到后台 `std::thread::spawn` 线程，完成后通过 `PostMessageW` 向主窗口发送自定义消息：
+耗时操作派发到后台线程（其中图标提取由常驻 `IconWorkerPool` 的 4 个本地 COM STA 线程 + 2 个 HTTP 线程执行，其余短任务用 `std::thread::spawn`），完成后通过 `PostMessageW` 向主窗口发送自定义消息：
 
 | 常量 | 消息值 | 用途 |
 | --- | --- | --- |
 | `WM_TRAY` | `WM_APP + 1` | 系统托盘回调（左键切换显示、右键弹出托盘菜单） |
 | `WM_SEARCH_DONE` | `WM_APP + 2` | 后台 Everything 搜索任务完成；携带 `SEARCH_SEQ` 序号，UI 线程丢弃过期搜索结果 |
-| `WM_APPS_DONE` | `WM_APP + 3` | 开始菜单/桌面已安装应用扫描完成，回填「添加 → 软件」网格并清除加载态 |
+| `WM_APPS_DONE` | `WM_APP + 3` | 开始菜单/桌面及 UWP `AppsFolder` 已安装应用扫描完成，回填「添加 → 软件」网格并清除加载态 |
 | `WM_META_DONE` | `WM_APP + 4` | 动作面板选中目标的文件元数据读取完成，刷新右侧预览栏 |
-| `WM_ICON_DONE` | `WM_APP + 5` | 目标大/小 `HICON` 异步提取完成，写入 `icons_large` / `icons_small` 缓存并重绘 |
+| `WM_ICON_DONE` | `WM_APP + 5` | 图标线程池大/小 `HICON` 或 favicon 异步提取完成，写入 `icons_large` / `icons_small` 缓存并重绘 |
 | `WM_TOGGLE_SHOW` | `WM_APP + 6` | 全局热键或双击 `Ctrl` 钩子触发的窗口显隐切换（确保钩子回调本身快速返回） |
 | `WM_EV_STATUS` | `WM_APP + 7` | Everything 存活状态变化回调 |
 | `WM_SHOW_EXISTING` | `WM_APP + 8` | 重复启动实例向已运行窗口发送的唤起消息（单实例唤醒） |
 | `WM_UPDATE_STATUS` | `WM_APP + 9` | 后台更新检查/下载线程完成，回填设置页「软件更新」行状态 |
+| `WM_LAUNCH_DONE` | `WM_APP + 10` | 异步目标启动/打开结果回传（成功时按需隐藏窗口并递增 `use_count`，失败时弹 Toast） |
+| `WM_DROP_DONE` | `WM_APP + 11` | `WM_DROPFILES` 拖入文件/文件夹的后台校验与批量添加结果回传 |
+| `WM_SHELL_ACTION_DONE` | `WM_APP + 12` | 动作面板（打开方式、管理员运行、定位、属性等）后台 Shell 操作完成回传 |
+| `WM_SYS_CMD_DONE` | `WM_APP + 13` | 内置系统命令（锁屏、睡眠、休眠、重启、关机、注销、回收站）后台执行结果回传 |
 
 定时器 ID：
 
@@ -62,17 +67,10 @@
 
 ### 垃圾路径过滤
 
-对 Everything 返回的命中项，`src/search/ranking.rs` 使用大小写不敏感子串过滤以下 7 类目录片段：
+对 Everything 返回的命中项，`src/search/ranking.rs` 以单趟零堆分配方式按路径段大小写不敏感过滤 25 类单段目录与 6 类双段目录（并与 `everything_mgr::DEFAULT_EXCLUDE_FOLDERS` 保持同步）：
 
-```text
-\winsxs\
-\windowsapps\
-\windows\recent\
-\windows\prefetch\
-\crashdumps\
-\wer\reportarchive\
-\$recycle.bin\
-```
+- **单段目录（25 类）**：`winsxs`、`windowsapps`、`crashdumps`、`$recycle.bin`、`node_modules`、`.pnpm`、`.pnpm-store`、`.npm`、`.yarn`、`bower_components`、`.venv`、`venv`、`.virtualenv`、`__pycache__`、`site-packages`、`.conda`、`miniconda3`、`anaconda3`、`.cargo`、`.rustup`、`.gradle`、`.m2`、`.nuget`、`.git`、`.cache`。
+- **双段目录（6 类）**：`\windows\recent\`、`\windows\prefetch\`、`\wer\reportarchive\`、`\target\debug\`、`\target\release\`、`\go\pkg\`。
 
 ## 4. SQLite Schema
 
@@ -82,9 +80,10 @@
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 3000;
 ```
 
-当前版本 `SCHEMA_VERSION`：`PRAGMA user_version = 2`，包含 3 张表与 2 个索引。v1→v2 迁移通过 `ALTER TABLE shortcuts ADD COLUMN grid_col / grid_row INTEGER` 完成，保留全部既有行。
+当前版本 `SCHEMA_VERSION`：`PRAGMA user_version = 3`，包含 4 张表与 4 个索引。v1→v2 迁移通过 `PRAGMA table_info` 检查后按需追加 `shortcuts.grid_col` / `grid_row`；v2→v3 迁移新建 `web_engines` 表并在空表时写入 5 个默认搜索引擎，保留全部既有行。
 
 ### `shortcuts`
 
@@ -109,7 +108,7 @@ PRAGMA foreign_keys = ON;
 
 | 列 | 类型 / 约束 | 说明 |
 | --- | --- | --- |
-| `key` | `TEXT PRIMARY KEY` | 键名：`hotkey` / `theme` / `autostart` / `max_results` / `grid_cols` / `grid_rows` |
+| `key` | `TEXT PRIMARY KEY` | 键名：`hotkey` / `theme` / `autostart` / `confirm_sys_commands` / `max_results` / `grid_cols` / `grid_rows` |
 | `value` | `TEXT NOT NULL` | 序列化后的字符串值（网格尺寸读取时按 `MIN/MAX` 常量钳制） |
 
 ### `search_history`
@@ -122,15 +121,31 @@ PRAGMA foreign_keys = ON;
 
 索引：`idx_search_history_time ON search_history(created_at DESC, id DESC)`。表内最多保留 `MAX_SEARCH_HISTORY = 200` 条记录；最近 4 条通过 `recent_searches()` 回填到 `UiState::recent_searches`，在搜索列表空态（空查询提示页或「没有找到」页）显示为可点击回填的最近搜索 chip，并在 `show_window_at_grid` 时刷新。
 
+### `web_engines`（v3 新增）
+
+| 列 | 类型 / 约束 | 说明 |
+| --- | --- | --- |
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | 主键 |
+| `keyword` | `TEXT NOT NULL DEFAULT ''` | 触发关键词（如 `gg`、`bd`，默认引擎可为空串） |
+| `label` | `TEXT NOT NULL` | 展示名称（如 `Google AI`、`百度`） |
+| `url_template` | `TEXT NOT NULL` | 含 `{q}` 占位符的搜索 URL 模板 |
+| `home_url` | `TEXT NOT NULL` | 空关键词时直接打开的首页 URL |
+| `is_default` | `INTEGER NOT NULL DEFAULT 0` | 是否为默认搜索引擎（`0` / `1`） |
+| `enabled` | `INTEGER NOT NULL DEFAULT 1` | 是否启用（`0` / `1`） |
+| `sort_order` | `INTEGER NOT NULL DEFAULT 0` | 显示与匹配优先级顺序 |
+
+索引：唯一部分索引 `idx_web_engines_keyword ON web_engines(LOWER(keyword)) WHERE keyword != ''` 与 `idx_web_engines_sort ON web_engines(sort_order, id)`。
+
 ## 5. 自动更新（`src/updater/`）
 
 基于 GitHub Releases 的轻量更新器，仿 `abdm-rs` 设计，纯逻辑与 Win32 依赖分离：
 
-- **`types.rs`**：`Version`（三段式，兼容 `v2026.1224.102000` 时间戳 tag 与 `major.minor.patch`）的解析与比较 `is_newer_version`；`UpdateInfo`（版本、页面 URL、安装包名/下载 URL、可选 SHA-256、发布说明）；`UpdateStatus` 状态机（`Idle` / `Checking` / `UpToDate` / `Available` / `Downloading` / `Ready` / `Failed`），并提供设置页副标题与按钮文案。`current_version()` 优先取编译期注入的 `option_env!("RS_LAUNCHER_RELEASE_VERSION")`（Release CI 写入），否则回退 `CARGO_PKG_VERSION`。
-- **`feed.rs`**：从 `MANIFEST_URL`（`https://github.com/ID-VerNe/rs-launcher/releases/latest/download/update.json`）经系统 `curl.exe`（`CREATE_NO_WINDOW`）拉取清单，`parse_manifest` 解析出 `UpdateInfo` 并与当前版本比较；`sanitize_asset_name` 防路径注入。清单由 `scripts/generate_update_manifest.py` 在 Release CI 中生成（同时产出 `SHA256SUMS` 与可选 Ed25519 签名）。
-- **`download.rs`**：`download_and_verify` 用 `curl.exe` 下载 `.exe` 安装包到 `%LOCALAPPDATA%\rs-launcher\updates\`（先写 `.part` 临时文件），`sha256_file` 校验通过后原子改名；校验失败即丢弃。
+- **`types.rs`**：`Version`（三段式，兼容 `v2026.1224.102000` 时间戳 tag 与 `major.minor.patch`）的解析与比较 `is_newer_version`；`UpdateInfo`（版本、页面 URL、安装包名/下载 URL、SHA-256、发布说明）；`UpdateStatus` 状态机（`Idle` / `Checking` / `UpToDate` / `Available` / `Downloading` / `Ready` / `Failed`），并提供设置页副标题与按钮文案。`current_version()` 优先取编译期注入的 `option_env!("RS_LAUNCHER_RELEASE_VERSION")`（Release CI 写入），否则回退 `CARGO_PKG_VERSION`。
+- **`feed.rs`**：从 `MANIFEST_URL`（`https://github.com/ID-VerNe/rs-launcher/releases/latest/download/update.json`）经 `%SystemRoot%\System32\curl.exe`（`CREATE_NO_WINDOW`、`--proto =https --proto-redir =https --`）拉取清单，`parse_manifest` / `parse_manifest_with_key` 解析出 `UpdateInfo` 并强制校验 64 位 SHA-256 与官方 GitHub 域名白名单（`is_allowed_release_url`）；`sanitize_asset_name` 防路径注入。清单由 `scripts/generate_update_manifest.py` 在 Release CI 中生成（同时产出 `SHA256SUMS` 与可选 Ed25519 签名）。
+- **`download.rs`**：`download_and_verify` 再次校验文件名、域名白名单与必填 64 位 SHA-256，用系统 `curl.exe` 下载 `.exe` 安装包到 `%LOCALAPPDATA%\rs-launcher\updates\`（先写 `.part` 临时文件），`sha256_file` 校验通过后经 `move_file_replace` 原子改名；校验失败即删除临时文件。
+- **`verify.rs`**：基于 `sha2::Sha512` 的纯 Rust RFC 8032 Ed25519 签名验证（`verify_ed25519` / `verify_manifest_signature`），当 `RELEASE_SIGNING_PUBLIC_KEY` 配置为 `Some([u8; 32])` 时校验 `update.json` 的 `signed` 块。
 - **`state.rs`**：`update-state.json` 持久化 `last_check_secs`，启动时自动检查按 `AUTO_CHECK_INTERVAL_SECS = 6 * 3600`（6 小时）节流（`should_auto_check` / `record_check_now`）；`cleanup_old_downloads` 清理残留 `.part` 文件与旧的 `rs-launcher-setup-*.exe` 安装包（除显式保留的文件外全部删除，不按时间判断）。
-- **宿主接线**：`src/app/commands.rs` 在启动时按节流条件触发后台检查，设置页「软件更新」行经 `UiCommand::UpdateAction` 手动检查/下载，结果经 `WM_UPDATE_STATUS` 回投 UI 线程刷新。下载完成的安装包以静默参数启动：`/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /SP- /AUTORELAUNCH`（`installer/rs-launcher.iss` 相应配置 `DirExistsWarning=no` 与 `[Run]` 段的 `shellexec` 标志，非提权安装器经 `shellexec` 触发 UAC；`PrivilegesRequired=admin` 保证安装前能 `taskkill` 正在运行的提权 `launcher.exe`）。
+- **宿主接线**：`src/app/commands.rs` 在启动时按节流条件触发后台检查，设置页「软件更新」行经 `UiCommand::UpdateAction` 手动检查/下载，结果经 `WM_UPDATE_STATUS` 回投 UI 线程刷新；检测到 `Available`/`Ready` 时在网格页脚常驻「新版本」chip。下载完成的安装包以静默参数启动：`/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /SP- /AUTORELAUNCH`（`installer/rs-launcher.iss` 相应配置 `DirExistsWarning=no`、`PrivilegesRequired=admin`、`PrepareToInstall` 结束运行中的 `launcher.exe` 并优雅退出/轮询终止捆绑 `Everything.exe`，以及 `[Run]` 段的 `shellexec` 标志）。
 
 ## 6. 与 WinRust `rs.exe` 的安全与权限对比
 
@@ -150,7 +165,7 @@ PRAGMA foreign_keys = ON;
 
 ## 7. UI 几何、圆角与配色规范
 
-`src/ui_state/layout.rs` 集中维护逻辑像素常量，窗口尺寸由 `UiState::window_size()` 从 `grid_cols × grid_rows` 推导（`Settings` / `ActionPanel` / `AddView` 以 `(WIN_W, WIN_H)` 为最小尺寸），`src/ui_paint/` 按监视器 DPI 缩放绘制，避免硬编码分散数值：
+`src/ui_state/layout.rs` 集中维护逻辑像素常量，窗口尺寸由 `UiState::window_size()` 从 `grid_cols × grid_rows` 推导（`Settings` / `ActionPanel` / `AddView` / `EditShortcut` / `WebEngines` 以 `(WIN_W, WIN_H)` 为最小尺寸），`src/ui_paint/` 按监视器 DPI 缩放绘制，避免硬编码分散数值：
 
 - `WIN_RADIUS = 14`：外框圆角
 - `RADIUS_PANEL = 10`：顶部搜索框与二级面板圆角（`SEARCH_RADIUS` 复用此常量）

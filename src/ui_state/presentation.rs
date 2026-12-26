@@ -127,7 +127,7 @@ pub fn search_empty_copy(state: &UiState) -> SearchEmptyCopy {
     }
 }
 
-/// Plain Chinese subtitle for Settings row 4 describing each `EverythingStatus` state.
+/// Plain Chinese subtitle for Settings row 5 describing each `EverythingStatus` state.
 pub fn everything_settings_subtitle(
     status: &crate::everything_mgr::EverythingStatus,
 ) -> &'static str {
@@ -140,7 +140,7 @@ pub fn everything_settings_subtitle(
     }
 }
 
-/// Button label for Settings row 4, or `None` when Everything is `Running` (badge shown instead).
+/// Button label for Settings row 5, or `None` when Everything is `Running` (badge shown instead).
 pub fn everything_settings_button_label(
     status: &crate::everything_mgr::EverythingStatus,
 ) -> Option<&'static str> {

@@ -1,6 +1,6 @@
 # 待办 Issue 清单（Backlog）
 
-第 1–6 条为早期迭代已落地项，第 7–9 条为近期迭代（截至 2026-12-24 已核对代码）新完成项。全部条目保留作为变更记录与后续调优索引。文末「候选调优项」为当前代码中可指认的待改进点，均未开工。
+第 1–9 条为早期迭代已落地项，后续已继续落地强制 SHA-256 校验与 Ed25519 验签模块、自定义全局热键、系统命令与二次确认、UWP `AppsFolder` 应用扫描、SQLite 驱动的自定义网页搜索引擎、拼音/首字母缩写/模糊子序列排序、SearchList 快捷热键等特性。全部条目保留作为变更记录与后续调优索引。文末「候选调优项」为当前代码中可指认的待改进点，均未开工。
 
 ---
 
@@ -64,7 +64,7 @@
 - **说明**：
   - 启动时静默检查：`spawn_update_check(hwnd, false)` 经 `should_auto_check` 按 6 小时节流（`AUTO_CHECK_INTERVAL_SECS`），状态持久化于 `%LOCALAPPDATA%\rs-launcher\update-state.json`。
   - `feed.rs` 用系统 `curl.exe` 拉取 latest release 的 `update.json`（手写最小 JSON 解析），校验版本号新旧、要求 https URL、`sanitize_asset_name` 拒绝路径穿越与非 `.exe` 文件名。
-  - `download.rs` 下载至 `updates\` 目录，清单含 `sha256` 时校验（不符即删除），`.part` → 最终 `.exe` 原子改名，`cleanup_old_downloads` 清理残留。
+  - `download.rs` 下载至 `updates\` 目录，强制校验清单中的 64 位 `sha256` 与 GitHub 官方域名白名单（缺失或不符即拒绝并删除临时文件），`.part` → 最终 `.exe` 原子改名，`cleanup_old_downloads` 清理残留。
   - 状态机 `UpdateStatus`（Idle/Checking/UpToDate/Available/Downloading/Ready/Failed）经 `WM_UPDATE_STATUS` 回主线程；`Ready` 后提示重启安装；CI 由 `generate_update_manifest.py` 生成并发布 `update.json` 与 `SHA256SUMS`。
 
 ## 8. 数据目录迁移至 LocalAppData — 已完成
@@ -88,6 +88,6 @@
 
 ## 候选调优项（未开工，均可在代码中指认）
 
-- **清单缺失 sha256 时跳过校验**：`feed.rs::parse_manifest` 将 `installer_sha256` 解析为 `Option`，`download.rs::download_and_verify` 仅在 `Some` 时校验。若 Release 的 `update.json` 漏写 sha256，安装包将不经校验直接落盘。可考虑将 sha256 设为必填，或在缺失时于 UI 明示「未校验」。
-- **硬依赖系统 `curl.exe`**：`feed.rs` 与 `download.rs` 均通过 `curl.exe` 子进程取回清单与安装包，依赖 Windows 10 1803+ 自带的 curl；旧系统或 curl 缺失时更新静默失败（仅 `UpdateStatus::Failed`）。
+- **硬依赖系统 `curl.exe`**：`feed.rs` 与 `download.rs` 均通过 `%SystemRoot%\System32\curl.exe` 子进程取回清单与安装包，依赖 Windows 10 1803+ 自带的 curl；旧系统或 curl 缺失时更新失败（`UpdateStatus::Failed`）。
 - **手写 JSON 解析器较脆弱**：`feed.rs` 的 `extract_json_str`/`extract_object_slice` 仅处理有限转义与扁平结构，manifest 字段嵌套或转义扩展时可能解析失败；当前有单测覆盖样例，但格式变更时需同步维护。
+- **启用正式 Ed25519 发布签名**：`src/updater/verify.rs` 已内置零依赖纯 Rust Ed25519 验签逻辑，目前 `RELEASE_SIGNING_PUBLIC_KEY` 为 `None`；待在 GitHub Actions 配置 `UPDATE_SIGNING_KEY` 密钥并将对应 32 字节公钥写入 `RELEASE_SIGNING_PUBLIC_KEY` 后即可启用强制签名校验。
