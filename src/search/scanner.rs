@@ -1,3 +1,6 @@
+//! Installed application discovery across Start Menu, Desktop (skipping directory reparse
+//! points/junctions), and Windows Shell `FOLDERID_AppsFolder` packaged UWP/MSIX apps.
+
 use std::collections::HashSet;
 use std::env;
 use std::fs;

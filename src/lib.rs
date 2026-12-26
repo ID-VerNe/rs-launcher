@@ -1,3 +1,10 @@
+//! Core library for `rs-launcher`, a lightweight pure-Win32 Windows desktop launcher and file
+//! search utility.
+//!
+//! Pure logic modules (`model`, `db`, `search`, `theme`, `ui_state`, `updater`, `icon_pool`) are
+//! kept decoupled from Win32 window handles so they remain deterministically unit-testable, while
+//! `ui_paint` is conditionally compiled on Windows (`#[cfg(windows)]`).
+
 pub mod db;
 pub mod everything_mgr;
 pub mod favicon;

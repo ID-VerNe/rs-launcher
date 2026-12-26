@@ -1,3 +1,7 @@
+//! SQLite persistence layer (`PRAGMA user_version = 3`, WAL mode) for shortcuts, settings,
+//! search history, and customizable web search engines, plus `%LOCALAPPDATA%\rs-launcher\`
+//! data directory management and legacy `%APPDATA%` migration.
+
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 

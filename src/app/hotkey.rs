@@ -1,4 +1,5 @@
-//! Global hotkey registration (`Alt+Space`) and `WH_KEYBOARD_LL` double-tap `Ctrl` hook.
+//! Global hotkey registration (`Alt+Space` and custom modifier+key combos) and `WH_KEYBOARD_LL`
+//! double-tap `Ctrl` hook.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
