@@ -1,4 +1,5 @@
-//! Settings view renderer (hotkey, theme, autostart, grid size, Everything status).
+//! Settings view renderer (9 rows: hotkey, theme, autostart, grid size, confirm system commands,
+//! Everything status, admin privileges, software updates, and web search engines).
 
 #![allow(unsafe_op_in_unsafe_fn)]
 

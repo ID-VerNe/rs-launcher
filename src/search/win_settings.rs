@@ -1,3 +1,6 @@
+//! Curated Windows Settings (`ms-settings:`) quick entries with Chinese, English, and pinyin
+//! keyword matching.
+
 use crate::model::{ResultSource, SearchResult, ShortcutKind};
 
 use super::ranking::match_score;

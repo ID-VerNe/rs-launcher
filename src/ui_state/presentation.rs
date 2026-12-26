@@ -155,7 +155,7 @@ fn localize_everything_error(error: &str) -> Cow<'_, str> {
     }
 }
 
-/// Plain Chinese subtitle for the Settings Everything row describing each `EverythingStatus` state.
+/// Plain Chinese subtitle for Settings row 5 describing each `EverythingStatus` state.
 pub fn everything_settings_subtitle(
     status: &crate::everything_mgr::EverythingStatus,
 ) -> Cow<'static, str> {
@@ -176,7 +176,7 @@ pub fn everything_settings_subtitle(
     }
 }
 
-/// Button label for the Settings Everything row, or `None` when `Running` (badge shown instead).
+/// Button label for Settings row 5, or `None` when Everything is `Running` (badge shown instead).
 pub fn everything_settings_button_label(
     status: &crate::everything_mgr::EverythingStatus,
 ) -> Option<&'static str> {

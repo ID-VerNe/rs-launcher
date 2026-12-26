@@ -1,3 +1,6 @@
+//! Pure-Rust recursive-descent inline arithmetic evaluator (`calc:<result>`) with bounded
+//! nesting depth (`MAX_PARSE_DEPTH = 64`).
+
 use crate::model::{ResultSource, SearchResult, ShortcutKind};
 
 /// Maximum nesting depth for parenthesized expressions and unary chains.
