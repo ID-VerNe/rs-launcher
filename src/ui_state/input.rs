@@ -1648,7 +1648,7 @@ impl UiState {
     /// Processes a raw key press `(modifiers, vk)` while custom hotkey capture is active in Settings.
     ///
     /// - `Escape` (`0x1B`) cancels recording without leaving Settings and emits
-    ///   [`UiCommand::SetHotkeyRecording(false)`].
+    ///   [`UiCommand::SetHotkeyRecording`]`(false)`.
     /// - Modifier-only keys and invalid combinations (e.g. missing modifiers) keep recording active
     ///   and return [`UiCommand::None`].
     /// - Valid combinations stop recording, update `self.settings.hotkey`, and emit

@@ -1,3 +1,5 @@
+//! Per-view GDI/GDI+ renderers for all 7 `ViewMode` screens.
+
 pub(super) mod action_panel;
 pub(super) mod add_view;
 pub(super) mod edit_shortcut;

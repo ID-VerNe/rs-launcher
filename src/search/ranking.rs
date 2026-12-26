@@ -1,3 +1,6 @@
+//! Search result scoring, junk-path filtering, native pinyin & ASCII acronym indexing,
+//! fuzzy subsequence matching, usage/recency weighting, and tier-ordered ranking.
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
