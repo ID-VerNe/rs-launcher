@@ -569,8 +569,8 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
         UiCommand::ExecuteAction {
             action,
             target,
-            kind: _,
-        } => execute_action(hwnd, action, target),
+            kind,
+        } => execute_action(hwnd, action, target, kind),
         UiCommand::RequestFileMeta { target, kind } => {
             let hw = hwnd as isize;
             std::thread::spawn(move || {
@@ -830,7 +830,22 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
     }
 }
 
-unsafe fn execute_action(hwnd: HWND, action: ActionItem, target: String) {
+fn action_allowed_for_target(action: ActionItem, kind: ShortcutKind, target: &str) -> bool {
+    match action {
+        ActionItem::Open | ActionItem::CopyPath => true,
+        ActionItem::OpenWith
+        | ActionItem::RunAsAdmin
+        | ActionItem::Reveal
+        | ActionItem::Copy
+        | ActionItem::Cut
+        | ActionItem::Properties => launcher::ui_state::target_supports_file_actions(kind, target),
+    }
+}
+
+unsafe fn execute_action(hwnd: HWND, action: ActionItem, target: String, kind: ShortcutKind) {
+    if !action_allowed_for_target(action, kind, &target) {
+        return;
+    }
     match action {
         ActionItem::Open => {
             spawn_open_target(hwnd, target, None, false);
@@ -1710,5 +1725,53 @@ mod tests {
             plan_shell_action_outcome(false, "无法打开文件属性"),
             ShellActionOutcome::ShowToast("无法打开文件属性")
         );
+    }
+
+    #[test]
+    fn action_allowed_for_target_blocks_file_actions_for_non_file_targets() {
+        let file_only = [
+            ActionItem::OpenWith,
+            ActionItem::RunAsAdmin,
+            ActionItem::Reveal,
+            ActionItem::Copy,
+            ActionItem::Cut,
+            ActionItem::Properties,
+        ];
+        let non_files = [
+            (ShortcutKind::Url, "https://github.com"),
+            (
+                ShortcutKind::App,
+                r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+            ),
+            (ShortcutKind::App, "sys:shutdown"),
+            (ShortcutKind::App, "calc:42"),
+            (ShortcutKind::App, "cmd:ipconfig"),
+            (ShortcutKind::App, "ms-settings:display"),
+        ];
+
+        for action in file_only {
+            assert!(action_allowed_for_target(
+                action,
+                ShortcutKind::File,
+                r"C:\Notes.txt"
+            ));
+            assert!(action_allowed_for_target(
+                action,
+                ShortcutKind::Folder,
+                r"C:\Users\Demo"
+            ));
+            for (kind, target) in non_files {
+                assert!(!action_allowed_for_target(action, kind, target));
+            }
+        }
+
+        for (kind, target) in non_files {
+            assert!(action_allowed_for_target(ActionItem::Open, kind, target));
+            assert!(action_allowed_for_target(
+                ActionItem::CopyPath,
+                kind,
+                target
+            ));
+        }
     }
 }

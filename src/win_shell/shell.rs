@@ -227,6 +227,18 @@ pub fn get_file_meta(target: &str, kind: ShortcutKind) -> FileMeta {
         };
     }
 
+    if is_uwp_target(target) {
+        return FileMeta {
+            name: display_name_from_path(target),
+            file_type: "Windows 应用".to_string(),
+            location: "Windows 应用".to_string(),
+            size_bytes: 0,
+            size_text: "-".to_string(),
+            modified_text: "-".to_string(),
+            is_dir: false,
+        };
+    }
+
     let path = Path::new(target);
     let name = display_name_from_path(target);
     let location = path
@@ -744,5 +756,17 @@ mod tests {
             resolve_open_command("https://github.com"),
             ("https://github.com", None)
         );
+    }
+
+    #[test]
+    fn get_file_meta_returns_windows_app_metadata_for_uwp_targets() {
+        let uwp = r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+        let meta = get_file_meta(uwp, ShortcutKind::App);
+        assert_eq!(meta.file_type, "Windows 应用");
+        assert_eq!(meta.location, "Windows 应用");
+        assert_eq!(meta.size_bytes, 0);
+        assert_eq!(meta.size_text, "-");
+        assert_eq!(meta.modified_text, "-");
+        assert!(!meta.is_dir);
     }
 }

@@ -17,7 +17,9 @@ use super::layout::{
     web_engine_cancel_btn_rect, web_engine_field_rect_w, web_engine_reset_btn_rect_w,
     web_engine_row_rect_w, web_engine_row_toggle_rect_w, web_engine_save_btn_rect,
 };
-use super::presentation::{result_can_pin, result_can_reveal, result_supports_action_panel};
+use super::presentation::{
+    result_can_pin, result_can_reveal, result_supports_action_panel, shortcut_supports_action_panel,
+};
 use super::types::{
     ActionItem, AddTab, EditField, FilesBtn, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand,
     UrlField, ViewMode, WebEngineAction, WebEngineConfirm, WebEngineField, WebEngineForm,
@@ -1066,8 +1068,9 @@ impl UiState {
                 }
             }
             Key::Tab => {
-                if self.grid_sel < self.shortcuts.len() {
-                    let s = &self.shortcuts[self.grid_sel];
+                if let Some(s) = self.shortcuts.get(self.grid_sel)
+                    && shortcut_supports_action_panel(s)
+                {
                     let target = SearchResult {
                         id: Some(s.id),
                         name: s.name.clone(),
@@ -1116,6 +1119,7 @@ impl UiState {
                 };
             }
             self.pending_confirm_target = Some(r.target.clone());
+            self.ensure_list_visible();
             return UiCommand::None;
         }
         self.pending_confirm_target = None;
@@ -1166,7 +1170,7 @@ impl UiState {
             }
             Key::Enter => self.activate_list_item(self.list_sel),
             Key::QuickLaunch(offset) => {
-                if offset >= 9 {
+                if offset >= self.quick_launch_limit() {
                     return UiCommand::None;
                 }
                 let idx = self.list_scroll.saturating_add(offset);
@@ -1972,6 +1976,206 @@ mod tests {
             }
         );
         assert!(!s.is_confirming_target("sys:shutdown"));
+    }
+
+    #[test]
+    fn quick_launch_is_restricted_to_visible_rows_across_grid_heights() {
+        let mk_results = |n: usize| -> Vec<SearchResult> {
+            (0..n)
+                .map(|i| mk_file_result(&format!("Row{i}"), &format!(r"C:\row{i}.txt")))
+                .collect()
+        };
+
+        // Compact 4x2 -> 3 visible rows: Alt+1..3 active, Alt+4..9 ignored.
+        let mut compact = UiState {
+            view: ViewMode::SearchList,
+            results: mk_results(10),
+            list_sel: 0,
+            list_scroll: 0,
+            ..Default::default()
+        };
+        compact.settings.grid_cols = 4;
+        compact.settings.grid_rows = 2;
+        assert_eq!(compact.list_visible_rows(), 3);
+        assert_eq!(compact.quick_launch_limit(), 3);
+        assert_eq!(
+            compact.handle_key(Key::QuickLaunch(2)),
+            UiCommand::Launch {
+                target: r"C:\row2.txt".to_string(),
+                kind: ShortcutKind::File,
+                shortcut_id: None,
+            }
+        );
+        assert_eq!(compact.list_sel, 2);
+        for off in 3..=9 {
+            assert_eq!(compact.handle_key(Key::QuickLaunch(off)), UiCommand::None);
+            assert_eq!(compact.list_sel, 2);
+            assert_eq!(compact.list_scroll, 0);
+            assert_eq!(compact.pending_confirm_target, None);
+        }
+
+        // Default 7x4 -> 6 visible rows: Alt+1..6 active, Alt+7..9 ignored.
+        let mut default_grid = UiState {
+            view: ViewMode::SearchList,
+            results: mk_results(10),
+            list_sel: 0,
+            list_scroll: 0,
+            ..Default::default()
+        };
+        assert_eq!(default_grid.list_visible_rows(), 6);
+        assert_eq!(default_grid.quick_launch_limit(), 6);
+        assert_eq!(
+            default_grid.handle_key(Key::QuickLaunch(5)),
+            UiCommand::Launch {
+                target: r"C:\row5.txt".to_string(),
+                kind: ShortcutKind::File,
+                shortcut_id: None,
+            }
+        );
+        assert_eq!(default_grid.list_sel, 5);
+        for off in 6..=9 {
+            assert_eq!(
+                default_grid.handle_key(Key::QuickLaunch(off)),
+                UiCommand::None
+            );
+            assert_eq!(default_grid.list_sel, 5);
+            assert_eq!(default_grid.list_scroll, 0);
+            assert_eq!(default_grid.pending_confirm_target, None);
+        }
+
+        // Tall 7x6 -> 9 visible rows: Alt+1..9 all active, offset 9 ignored.
+        let mut tall = UiState {
+            view: ViewMode::SearchList,
+            results: mk_results(12),
+            list_sel: 0,
+            list_scroll: 0,
+            ..Default::default()
+        };
+        tall.settings.grid_cols = 7;
+        tall.settings.grid_rows = 6;
+        assert_eq!(tall.list_visible_rows(), 9);
+        assert_eq!(tall.quick_launch_limit(), 9);
+        assert_eq!(
+            tall.handle_key(Key::QuickLaunch(8)),
+            UiCommand::Launch {
+                target: r"C:\row8.txt".to_string(),
+                kind: ShortcutKind::File,
+                shortcut_id: None,
+            }
+        );
+        assert_eq!(tall.list_sel, 8);
+        assert_eq!(tall.handle_key(Key::QuickLaunch(9)), UiCommand::None);
+        assert_eq!(tall.list_sel, 8);
+    }
+
+    #[test]
+    fn offscreen_destructive_sys_command_is_not_armed_by_quick_launch_and_enter_scrolls_into_view()
+    {
+        let shutdown = SearchResult {
+            id: None,
+            name: "关机".to_string(),
+            target: "sys:shutdown".to_string(),
+            kind: ShortcutKind::App,
+            source: ResultSource::Everything,
+            score: 100,
+            use_count: 0,
+        };
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            results: vec![
+                mk_file_result("Row0", r"C:\row0.txt"),
+                mk_file_result("Row1", r"C:\row1.txt"),
+                mk_file_result("Row2", r"C:\row2.txt"),
+                shutdown,
+            ],
+            list_sel: 0,
+            list_scroll: 0,
+            ..Default::default()
+        };
+        s.settings.grid_cols = 4;
+        s.settings.grid_rows = 2; // 3 visible rows (indices 0..=2)
+        s.settings.confirm_sys_commands = true;
+
+        // Alt+4 targets offscreen row 3 (sys:shutdown): must be ignored without arming confirmation.
+        assert_eq!(s.handle_key(Key::QuickLaunch(3)), UiCommand::None);
+        assert_eq!(s.list_sel, 0);
+        assert_eq!(s.list_scroll, 0);
+        assert_eq!(s.pending_confirm_target, None);
+
+        // Once scrolled into view (list_scroll = 1 -> visible rows 1..=3), Alt+3 arms confirmation.
+        s.list_scroll = 1;
+        assert_eq!(s.handle_key(Key::QuickLaunch(2)), UiCommand::None);
+        assert_eq!(s.list_sel, 3);
+        assert!(s.is_confirming_target("sys:shutdown"));
+        assert!(s.selected_visible_row().is_some());
+
+        // If selection is offscreen when Enter arms confirmation, ensure_list_visible brings it back.
+        s.pending_confirm_target = None;
+        s.list_sel = 3;
+        s.list_scroll = 0;
+        assert_eq!(s.selected_visible_row(), None);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.is_confirming_target("sys:shutdown"));
+        assert!(s.selected_visible_row().is_some());
+    }
+
+    #[test]
+    fn grid_tab_opens_action_panel_only_for_file_shortcuts() {
+        let mk_shortcut =
+            |id: i64, name: &str, target: &str, kind: ShortcutKind| crate::model::Shortcut {
+                id,
+                name: name.to_string(),
+                target: target.to_string(),
+                kind,
+                icon_path: None,
+                sort_order: id,
+                use_count: 0,
+                last_used: None,
+                created_at: 0,
+                grid_col: None,
+                grid_row: None,
+            };
+
+        let mut s = UiState {
+            view: ViewMode::Grid,
+            shortcuts: vec![
+                mk_shortcut(1, "Notes", r"C:\Notes.txt", ShortcutKind::File),
+                mk_shortcut(2, "GitHub", "https://github.com", ShortcutKind::Url),
+                mk_shortcut(
+                    3,
+                    "计算器",
+                    r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+                    ShortcutKind::App,
+                ),
+            ],
+            ..Default::default()
+        };
+
+        // URL shortcut: Tab is inert.
+        s.grid_sel = 1;
+        assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Grid);
+
+        // UWP shortcut: Tab is inert.
+        s.grid_sel = 2;
+        assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Grid);
+
+        // Add tile: Tab is inert.
+        s.grid_sel = 3;
+        assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Grid);
+
+        // Local file shortcut: Tab opens ActionPanel and requests file metadata.
+        s.grid_sel = 0;
+        assert_eq!(
+            s.handle_key(Key::Tab),
+            UiCommand::RequestFileMeta {
+                target: r"C:\Notes.txt".to_string(),
+                kind: ShortcutKind::File,
+            }
+        );
+        assert_eq!(s.view, ViewMode::ActionPanel);
     }
 
     #[test]

@@ -200,7 +200,7 @@ unsafe fn draw_row(
     let show_pin = ui_state::result_can_pin(r);
     let show_reveal = ui_state::result_can_reveal(r);
     let has_quick = is_sel && (show_pin || show_reveal);
-    let show_hotkey = !is_sel && vr < 9;
+    let show_hotkey = !is_sel && vr < ctx.state.quick_launch_limit();
     let text_right = if has_quick {
         row.right - 84
     } else if show_hotkey {
