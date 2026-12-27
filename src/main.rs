@@ -147,6 +147,7 @@ pub(crate) struct App {
     pub pending_surrogate: Option<u16>,
     pub visible: bool,
     pub shown_at: Option<Instant>,
+    pub last_ev_probe: Option<Instant>,
     pub busy_dialog: bool,
     pub drag_grid: Option<(usize, i32, i32, bool)>,
     pub hook: HHOOK,
@@ -474,6 +475,7 @@ fn main() {
                 pending_surrogate: None,
                 visible: false,
                 shown_at: None,
+                last_ev_probe: None,
                 busy_dialog: false,
                 drag_grid: None,
                 hook: null_mut(),
@@ -533,8 +535,6 @@ pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
     let (w, h, r) = App::with(|app| {
         app.apply_dpi_scale(mon_scale);
         app.ui.reset_for_show();
-        app.ui
-            .sync_everything_running(search::is_everything_running());
         app.reload_shortcuts();
         if let Ok(engines) = app.db.list_web_engines() {
             app.ui.set_web_engines(engines);
@@ -564,6 +564,7 @@ pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
     SetFocus(hwnd);
     SetTimer(hwnd, TIMER_CARET, 530, None);
     InvalidateRect(hwnd, null(), 0);
+    app::commands::spawn_everything_reconnect_probe(hwnd);
 }
 
 pub(crate) unsafe fn hide_window(hwnd: HWND) {
@@ -1128,6 +1129,37 @@ fn apply_update_status(
     Some(toast)
 }
 
+/// Applies a `WM_EV_STATUS` update to `UiState`.
+/// Returns `(should_invalidate, optional_toast)`.
+fn apply_everything_status_update(
+    ui: &mut UiState,
+    update: app::commands::EverythingStatusUpdate,
+) -> (bool, Option<String>) {
+    match update {
+        app::commands::EverythingStatusUpdate::Bootstrap {
+            status,
+            notify_on_failure,
+        } => {
+            let toast = if notify_on_failure
+                && matches!(
+                    status,
+                    launcher::everything_mgr::EverythingStatus::StartFailed { .. }
+                ) {
+                Some(ui_state::everything_settings_subtitle(&status).into_owned())
+            } else {
+                None
+            };
+            ui.everything_status = status;
+            (true, toast)
+        }
+        app::commands::EverythingStatusUpdate::Probe { running } => {
+            let prev = ui.everything_status.clone();
+            ui.sync_everything_running(running);
+            (ui.everything_status != prev, None)
+        }
+    }
+}
+
 /// Applies `WM_SEARCH_DONE` if `seq == current_seq`.
 /// Returns `None` when stale, or `Some(toast)` when applied.
 fn apply_search_done(
@@ -1344,12 +1376,17 @@ unsafe fn on_lbutton_up(hwnd: HWND) {
             });
         }
         App::with(|app| app.invalidate());
-    } else if let Some(cmd) = App::with(|app| {
+    } else if let Some((cmd, entered_settings)) = App::with(|app| {
+        let prev_view = app.ui.view;
         let c = app.ui.handle_click(sx, sy);
+        let entered = prev_view != ViewMode::Settings && app.ui.view == ViewMode::Settings;
         app.ensure_visible_icons();
         app.invalidate();
-        c
+        (c, entered)
     }) {
+        if entered_settings {
+            app::commands::spawn_everything_reconnect_probe(hwnd);
+        }
         app::commands::handle_command(hwnd, cmd);
         sync_window_size(hwnd);
     }
@@ -1430,10 +1467,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if lparam == 0 {
                 return 0;
             }
-            let status = *Box::from_raw(lparam as *mut launcher::everything_mgr::EverythingStatus);
+            let update = *Box::from_raw(lparam as *mut app::commands::EverythingStatusUpdate);
             App::with(|app| {
-                app.ui.everything_status = status;
-                app.invalidate();
+                let (changed, toast) = apply_everything_status_update(&mut app.ui, update);
+                if let Some(msg) = toast {
+                    app.show_toast_for(msg, 3000);
+                } else if changed {
+                    app.invalidate();
+                }
             });
             0
         }
@@ -1612,13 +1653,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 SetCapture(hwnd);
                 return 0;
             }
-            if let Some(cmd) = App::with(|app| {
+            if let Some((cmd, entered_settings)) = App::with(|app| {
+                let prev_view = app.ui.view;
                 let (lx, ly) = app.to_logical(x, y);
                 let c = app.ui.handle_click(lx, ly);
+                let entered = prev_view != ViewMode::Settings && app.ui.view == ViewMode::Settings;
                 app.ensure_visible_icons();
                 app.invalidate();
-                c
+                (c, entered)
             }) {
+                if entered_settings {
+                    app::commands::spawn_everything_reconnect_probe(hwnd);
+                }
                 app::commands::handle_command(hwnd, cmd);
                 sync_window_size(hwnd);
             }
@@ -2021,6 +2067,86 @@ mod tests {
             ui.everything_status,
             launcher::everything_mgr::EverythingStatus::Running
         );
+    }
+
+    #[test]
+    fn apply_everything_status_update_handles_probe_downgrade_and_bootstrap_toasts() {
+        use app::commands::EverythingStatusUpdate;
+        use launcher::everything_mgr::EverythingStatus;
+
+        let mut ui = UiState::new(AppSettings::default());
+        ui.everything_status = EverythingStatus::Running;
+
+        // Probe confirming Everything is still running is a no-op (no repaint needed).
+        assert_eq!(
+            apply_everything_status_update(
+                &mut ui,
+                EverythingStatusUpdate::Probe { running: true }
+            ),
+            (false, None)
+        );
+        assert_eq!(ui.everything_status, EverythingStatus::Running);
+
+        // Probe detecting Everything exited downgrades stale Running -> StartFailed and repaints.
+        assert_eq!(
+            apply_everything_status_update(
+                &mut ui,
+                EverythingStatusUpdate::Probe { running: false }
+            ),
+            (true, None)
+        );
+        assert!(matches!(
+            ui.everything_status,
+            EverythingStatus::StartFailed { .. }
+        ));
+
+        // Probe returning false while NotInstalled or Starting does not clobber those states.
+        ui.everything_status = EverythingStatus::NotInstalled;
+        assert_eq!(
+            apply_everything_status_update(
+                &mut ui,
+                EverythingStatusUpdate::Probe { running: false }
+            ),
+            (false, None)
+        );
+        assert_eq!(ui.everything_status, EverythingStatus::NotInstalled);
+
+        let starting = EverythingStatus::Starting(std::path::PathBuf::from(r"C:\Everything.exe"));
+        ui.everything_status = starting.clone();
+        assert_eq!(
+            apply_everything_status_update(
+                &mut ui,
+                EverythingStatusUpdate::Probe { running: false }
+            ),
+            (false, None)
+        );
+        assert_eq!(ui.everything_status, starting);
+
+        // Probe detecting Everything came back upgrades offline state to Running.
+        assert_eq!(
+            apply_everything_status_update(
+                &mut ui,
+                EverythingStatusUpdate::Probe { running: true }
+            ),
+            (true, None)
+        );
+        assert_eq!(ui.everything_status, EverythingStatus::Running);
+
+        // Bootstrap failure with notify_on_failure=true emits a localized toast.
+        let failed = EverythingStatus::StartFailed {
+            path: std::path::PathBuf::from(r"C:\Everything.exe"),
+            error: "timeout".into(),
+        };
+        let (changed, toast) = apply_everything_status_update(
+            &mut ui,
+            EverythingStatusUpdate::Bootstrap {
+                status: failed.clone(),
+                notify_on_failure: true,
+            },
+        );
+        assert!(changed);
+        assert!(toast.as_deref().is_some_and(|m| m.contains("启动失败")));
+        assert_eq!(ui.everything_status, failed);
     }
 
     #[test]

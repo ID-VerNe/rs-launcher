@@ -101,6 +101,7 @@ pub unsafe fn show_tray_menu(hwnd: HWND) {
                 app.ui.open_settings();
                 app.invalidate();
             });
+            super::commands::spawn_everything_reconnect_probe(hwnd);
         }
         MENU_QUIT => {
             DestroyWindow(hwnd);
