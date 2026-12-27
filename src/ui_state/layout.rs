@@ -2,7 +2,7 @@
 //!
 //! All dimensions are in logical pixels (at 100% DPI).
 
-use crate::model::{HotkeyMode, ThemeMode};
+use crate::model::{CommandShell, HotkeyMode, ThemeMode};
 use crate::ui_state::types::{AddTab, WebEngineAction, WebEngineField};
 
 pub const WIN_W: i32 = 720;
@@ -100,8 +100,8 @@ pub const EDIT_CANCEL_BTN: Rect = Rect::new(260, 268, 360, 308);
 pub const PICK_FILE_BTN: Rect = Rect::new(112, 130, 312, 180);
 pub const PICK_FOLDER_BTN: Rect = Rect::new(340, 130, 540, 180);
 
-// Settings rows (9 rows: hotkey, theme, autostart, grid size, sys confirm, everything status, admin, updater, web engines)
-pub const SETTINGS_ROW_COUNT: usize = 9;
+// Settings rows (11 rows: hotkey, theme, autostart, grid size, sys confirm, everything status, admin, updater, web engines, command shell, keep shell open)
+pub const SETTINGS_ROW_COUNT: usize = 11;
 pub const SETTINGS_ROW_Y0: i32 = 52;
 pub const SETTINGS_ROW_H: i32 = 36;
 pub const SETTINGS_ROW_GAP: i32 = 3;
@@ -534,6 +534,33 @@ pub const fn settings_web_engine_default_btn_rect_w(win_w: i32) -> Rect {
     let manage = settings_web_engines_btn_rect_w(win_w);
     let right = manage.left - 8;
     Rect::new(right - 120, manage.top, right, manage.bottom)
+}
+
+pub const fn settings_command_shell_btn_rect_w(shell: CommandShell, win_w: i32) -> Rect {
+    let row = settings_row_rect_w(9, win_w);
+    let cy = row.top + (row.height() - 28) / 2;
+    let right = row.right - 16;
+    let gap = 8;
+    let wt_w = 136;
+    let ps_w = 96;
+    let cmd_w = 60;
+    let wt_left = right - wt_w;
+    let ps_right = wt_left - gap;
+    let ps_left = ps_right - ps_w;
+    let cmd_right = ps_left - gap;
+    let cmd_left = cmd_right - cmd_w;
+    match shell {
+        CommandShell::WindowsTerminal => Rect::new(wt_left, cy, right, cy + 28),
+        CommandShell::PowerShell => Rect::new(ps_left, cy, ps_right, cy + 28),
+        CommandShell::Cmd => Rect::new(cmd_left, cy, cmd_right, cy + 28),
+    }
+}
+
+pub const fn settings_keep_cmd_shell_open_toggle_rect_w(win_w: i32) -> Rect {
+    let row = settings_row_rect_w(10, win_w);
+    let cy = row.top + (row.height() - 26) / 2;
+    let right = row.right - 18;
+    Rect::new(right - 50, cy, right, cy + 26)
 }
 
 /// Shifts a rect vertically by `dy` logical pixels (used for scrolled Settings rows).

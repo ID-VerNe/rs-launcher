@@ -1,7 +1,7 @@
 //! Hit-testing, URL form validation, mouse click handling, and keyboard navigation for `UiState`.
 
 use crate::everything_mgr::EverythingStatus;
-use crate::model::{HotkeyMode, ResultSource, SearchResult, ShortcutKind, ThemeMode};
+use crate::model::{CommandShell, HotkeyMode, ResultSource, SearchResult, ShortcutKind, ThemeMode};
 
 use super::UiState;
 use super::layout::{
@@ -9,9 +9,10 @@ use super::layout::{
     SETTINGS_ROW_GAP, SETTINGS_ROW_H, URL_SUBMIT_BTN, action_row_rect, add_portable_btn_h,
     add_sw_cell_rect, add_tab_rect, gear_btn_rect_for_size, list_quick_btn_rects_w,
     list_row_rect_w, offset_rect_y, recent_chip_rect, search_bar_rect_w, settings_admin_btn_rect_w,
-    settings_autostart_toggle_rect_w, settings_confirm_sys_toggle_rect_w,
-    settings_everything_btn_rect_w, settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w,
-    settings_hotkey_custom_btn_rect_w, settings_row_rect_w, settings_theme_btn_rect_w,
+    settings_autostart_toggle_rect_w, settings_command_shell_btn_rect_w,
+    settings_confirm_sys_toggle_rect_w, settings_everything_btn_rect_w,
+    settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_hotkey_custom_btn_rect_w,
+    settings_keep_cmd_shell_open_toggle_rect_w, settings_row_rect_w, settings_theme_btn_rect_w,
     settings_update_btn_rect_w, settings_web_engine_default_btn_rect_w,
     settings_web_engines_btn_rect_w, url_title_input_w, url_value_input_w,
     web_engine_action_btn_rect_w, web_engine_add_btn_rect_w, web_engine_cancel_btn_rect,
@@ -191,6 +192,23 @@ impl UiState {
             if offset_rect_y(settings_web_engines_btn_rect_w(win_w), dy).contains(x, y) {
                 return Some(SettingsHit::OpenWebEngines);
             }
+        }
+        if row_vis(9) {
+            for shell in [
+                CommandShell::Cmd,
+                CommandShell::PowerShell,
+                CommandShell::WindowsTerminal,
+            ] {
+                if offset_rect_y(settings_command_shell_btn_rect_w(shell, win_w), dy).contains(x, y)
+                {
+                    return Some(SettingsHit::CommandShell(shell));
+                }
+            }
+        }
+        if row_vis(10)
+            && offset_rect_y(settings_keep_cmd_shell_open_toggle_rect_w(win_w), dy).contains(x, y)
+        {
+            return Some(SettingsHit::KeepCmdShellOpenToggle);
         }
         None
     }
@@ -751,6 +769,14 @@ impl UiState {
             Some(SettingsHit::OpenWebEngines) => {
                 self.open_web_engines();
                 return UiCommand::None;
+            }
+            Some(SettingsHit::CommandShell(shell)) => {
+                self.settings.command_shell = shell;
+                true
+            }
+            Some(SettingsHit::KeepCmdShellOpenToggle) => {
+                self.settings.keep_cmd_shell_open = !self.settings.keep_cmd_shell_open;
+                true
             }
             None => false,
         };
@@ -1493,6 +1519,7 @@ impl UiState {
         if let Some(row) = nav {
             self.settings_focus = Some(row);
             self.settings_focus_visible = true;
+            self.ensure_settings_visible();
             return UiCommand::None;
         }
 
@@ -1503,6 +1530,7 @@ impl UiState {
         };
         // Touching the anchored row with the keyboard reveals the ring on that row too.
         self.settings_focus_visible = true;
+        self.ensure_settings_visible();
 
         let prev_autostart = self.settings.autostart;
         let changed = match focus {
@@ -1622,6 +1650,32 @@ impl UiState {
                 Key::Enter => {
                     self.open_web_engines();
                     return UiCommand::None;
+                }
+                _ => false,
+            },
+            9 => match key {
+                Key::Left => {
+                    self.settings.command_shell = match self.settings.command_shell {
+                        CommandShell::Cmd => CommandShell::WindowsTerminal,
+                        CommandShell::PowerShell => CommandShell::Cmd,
+                        CommandShell::WindowsTerminal => CommandShell::PowerShell,
+                    };
+                    true
+                }
+                Key::Right | Key::Enter => {
+                    self.settings.command_shell = match self.settings.command_shell {
+                        CommandShell::Cmd => CommandShell::PowerShell,
+                        CommandShell::PowerShell => CommandShell::WindowsTerminal,
+                        CommandShell::WindowsTerminal => CommandShell::Cmd,
+                    };
+                    true
+                }
+                _ => false,
+            },
+            10 => match key {
+                Key::Left | Key::Right | Key::Enter => {
+                    self.settings.keep_cmd_shell_open = !self.settings.keep_cmd_shell_open;
+                    true
                 }
                 _ => false,
             },
@@ -3269,8 +3323,8 @@ mod tests {
             s.window_size(),
             (crate::ui_state::WIN_W, crate::ui_state::WIN_H)
         );
-        // All 9 settings rows fit at the minimum window height.
-        assert_eq!(s.settings_visible_rows(), SETTINGS_ROW_COUNT);
+        // Minimum window height fits 9 visible rows; additional rows scroll into view.
+        assert_eq!(s.settings_visible_rows(), 9);
 
         let (win_w, _) = s.window_size();
         let btn = settings_web_engines_btn_rect_w(win_w);
@@ -3692,5 +3746,114 @@ mod tests {
         s.set_web_engines(single);
         assert_eq!(s.hit_test_settings(def_btn.left + 4, def_btn.top + 4), None);
         assert_eq!(s.handle_key(Key::Right), UiCommand::None);
+    }
+
+    #[test]
+    fn settings_command_shell_and_keep_open_rows_hit_test_click_scroll_and_keyboard() {
+        let mut s = UiState::default();
+        s.open_settings();
+        let (win_w, _) = s.window_size();
+
+        // Geometry sanity: row 9 buttons sit cleanly left-to-right without overlap.
+        let row9 = settings_row_rect_w(9, win_w);
+        let cmd_btn = settings_command_shell_btn_rect_w(CommandShell::Cmd, win_w);
+        let ps_btn = settings_command_shell_btn_rect_w(CommandShell::PowerShell, win_w);
+        let wt_btn = settings_command_shell_btn_rect_w(CommandShell::WindowsTerminal, win_w);
+        assert!(cmd_btn.left - (row9.left + 16) >= 320);
+        assert_eq!(cmd_btn.right + 8, ps_btn.left);
+        assert_eq!(ps_btn.right + 8, wt_btn.left);
+        assert!(wt_btn.right <= row9.right - 16);
+
+        // At default scroll=0 (9 visible rows), rows 9 and 10 are scrolled out of view.
+        assert_eq!(s.settings_scroll, 0);
+        assert_eq!(s.hit_test_settings(cmd_btn.left + 4, cmd_btn.top + 4), None);
+
+        // Scroll down by 2 rows so rows 9 and 10 are visible.
+        s.scroll(2);
+        assert_eq!(s.settings_scroll, 2);
+        let dy = -(s.settings_scroll as i32) * (SETTINGS_ROW_H + SETTINGS_ROW_GAP);
+
+        for (shell, raw_rect) in [
+            (CommandShell::PowerShell, ps_btn),
+            (CommandShell::WindowsTerminal, wt_btn),
+            (CommandShell::Cmd, cmd_btn),
+        ] {
+            let r = offset_rect_y(raw_rect, dy);
+            assert_eq!(
+                s.hit_test_settings(r.left + 4, r.top + 4),
+                Some(SettingsHit::CommandShell(shell))
+            );
+            let cmd = s.handle_click(r.left + 4, r.top + 4);
+            assert!(matches!(cmd, UiCommand::UpdateSettings { .. }));
+            assert_eq!(s.settings.command_shell, shell);
+            assert_eq!(s.settings_focus, Some(9));
+            assert!(!s.settings_focus_visible);
+        }
+
+        // Row 10 toggle click flips keep_cmd_shell_open (default true -> false -> true).
+        let keep_tg = offset_rect_y(settings_keep_cmd_shell_open_toggle_rect_w(win_w), dy);
+        assert_eq!(
+            s.hit_test_settings(keep_tg.left + 4, keep_tg.top + 4),
+            Some(SettingsHit::KeepCmdShellOpenToggle)
+        );
+        assert!(s.settings.keep_cmd_shell_open);
+        assert!(matches!(
+            s.handle_click(keep_tg.left + 4, keep_tg.top + 4),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert!(!s.settings.keep_cmd_shell_open);
+        assert_eq!(s.settings_focus, Some(10));
+        assert!(!s.settings_focus_visible);
+
+        // Keyboard navigation: End jumps to row 10 and keeps it scrolled into view; Left/Right/Enter toggle.
+        s.open_settings();
+        assert_eq!(s.settings_scroll, 0);
+        assert_eq!(s.handle_key(Key::End), UiCommand::None);
+        assert_eq!(s.settings_focus, Some(10));
+        assert!(s.settings_row_focused(10));
+        assert_eq!(s.settings_scroll, 2);
+
+        assert!(matches!(
+            s.handle_key(Key::Enter),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert!(s.settings.keep_cmd_shell_open);
+        assert!(matches!(
+            s.handle_key(Key::Left),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert!(!s.settings.keep_cmd_shell_open);
+        assert!(matches!(
+            s.handle_key(Key::Right),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert!(s.settings.keep_cmd_shell_open);
+
+        // Up moves to row 9; Right/Enter cycle forward, Left cycles backward.
+        assert_eq!(s.handle_key(Key::Up), UiCommand::None);
+        assert_eq!(s.settings_focus, Some(9));
+        assert!(s.settings_row_focused(9));
+        assert_eq!(s.settings.command_shell, CommandShell::Cmd);
+
+        assert!(matches!(
+            s.handle_key(Key::Right),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings.command_shell, CommandShell::PowerShell);
+        assert!(matches!(
+            s.handle_key(Key::Enter),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings.command_shell, CommandShell::WindowsTerminal);
+        assert!(matches!(
+            s.handle_key(Key::Right),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings.command_shell, CommandShell::Cmd);
+        assert!(matches!(
+            s.handle_key(Key::Left),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings.command_shell, CommandShell::WindowsTerminal);
     }
 }
