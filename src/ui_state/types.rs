@@ -81,6 +81,7 @@ pub enum GridHit {
 pub enum ListQuickBtn {
     Pin,
     Reveal,
+    CloseWindow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,6 +301,7 @@ pub enum UiCommand {
         kind: ShortcutKind,
     },
     RevealTarget(String),
+    CloseWindow(isize),
     AddShortcut {
         name: String,
         target: String,

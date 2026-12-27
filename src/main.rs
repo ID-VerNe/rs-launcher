@@ -285,7 +285,7 @@ impl App {
                 .iter()
                 .skip(self.ui.list_scroll)
                 .take(self.ui.list_visible_rows())
-                .map(|r| (r.target.clone(), false))
+                .map(|r| (self.ui.result_icon_target(r).to_string(), false))
                 .collect(),
             ViewMode::ActionPanel => self
                 .ui
@@ -532,9 +532,11 @@ pub(crate) unsafe fn sync_window_size(hwnd: HWND) {
 
 pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
     let mon_scale = app::win_util::cursor_monitor_scale();
+    let open_windows = win_shell::enumerate_open_windows(hwnd as isize);
     let (w, h, r) = App::with(|app| {
         app.apply_dpi_scale(mon_scale);
         app.ui.reset_for_show();
+        app.ui.set_open_windows(open_windows);
         app.reload_shortcuts();
         if let Ok(engines) = app.db.list_web_engines() {
             app.ui.set_web_engines(engines);

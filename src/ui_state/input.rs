@@ -19,7 +19,8 @@ use super::layout::{
     web_engine_row_toggle_rect_w, web_engine_save_btn_rect,
 };
 use super::presentation::{
-    result_can_pin, result_can_reveal, result_supports_action_panel, shortcut_supports_action_panel,
+    result_can_close_window, result_can_pin, result_can_reveal, result_supports_action_panel,
+    shortcut_supports_action_panel,
 };
 use super::types::{
     ActionItem, AddTab, EditField, FilesBtn, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand,
@@ -60,6 +61,8 @@ impl UiState {
             Some((self.list_sel, ListQuickBtn::Pin))
         } else if reveal.contains(x, y) && result_can_reveal(r) {
             Some((self.list_sel, ListQuickBtn::Reveal))
+        } else if reveal.contains(x, y) && result_can_close_window(r) {
+            Some((self.list_sel, ListQuickBtn::CloseWindow))
         } else {
             None
         }
@@ -569,6 +572,8 @@ impl UiState {
                     kind: r.kind,
                 },
                 ListQuickBtn::Reveal => UiCommand::RevealTarget(r.target.clone()),
+                ListQuickBtn::CloseWindow => crate::model::parse_win_target(&r.target)
+                    .map_or(UiCommand::None, UiCommand::CloseWindow),
             };
         }
         if let Some(idx) = self.hit_test_list(x, y) {

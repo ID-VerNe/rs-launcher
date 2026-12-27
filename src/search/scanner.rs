@@ -559,13 +559,13 @@ mod tests {
         );
 
         // Verify English, Chinese, and pinyin initials all match via search_instant.
-        let (en_hits, _) = crate::search::search_instant("terminal", &[], &out, &[], 10);
+        let (en_hits, _) = crate::search::search_instant("terminal", &[], &[], &out, &[], 10);
         assert!(en_hits.iter().any(|r| r.target == wt.target));
 
-        let (zh_hits, _) = crate::search::search_instant("计算器", &[], &out, &[], 10);
+        let (zh_hits, _) = crate::search::search_instant("计算器", &[], &[], &out, &[], 10);
         assert!(zh_hits.iter().any(|r| r.target == calc.target));
 
-        let (py_hits, _) = crate::search::search_instant("jsq", &[], &out, &[], 10);
+        let (py_hits, _) = crate::search::search_instant("jsq", &[], &[], &out, &[], 10);
         assert!(py_hits.iter().any(|r| r.target == calc.target));
     }
 }
