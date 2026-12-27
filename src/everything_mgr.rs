@@ -93,31 +93,291 @@ pub fn embedded_everything_dir() -> PathBuf {
     everything_db_dir()
 }
 
-/// Returns candidate paths for `Everything.exe` in discovery priority order.
-pub fn candidate_paths(exe_dir: Option<&Path>, appdata_dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(dir) = exe_dir {
-        out.push(dir.join("Everything.exe"));
-        out.push(dir.join("everything").join("Everything.exe"));
-    }
-    out.push(appdata_dir.join("Everything.exe"));
-    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
-        if let Some(base) = env::var_os(var) {
-            out.push(
-                PathBuf::from(base)
-                    .join("Everything")
-                    .join("Everything.exe"),
-            );
+#[derive(Debug, Clone)]
+struct DiscoveryEnv {
+    program_files: Option<PathBuf>,
+    program_files_x86: Option<PathBuf>,
+    local_appdata: Option<PathBuf>,
+    appdata: Option<PathBuf>,
+    user_profile: Option<PathBuf>,
+    temp: Option<PathBuf>,
+    tmp: Option<PathBuf>,
+    default_data_dir: PathBuf,
+}
+
+impl DiscoveryEnv {
+    fn from_system() -> Self {
+        let env_path = |var: &str| {
+            env::var_os(var)
+                .map(PathBuf::from)
+                .filter(|p| !p.as_os_str().is_empty())
+        };
+        Self {
+            program_files: env_path("ProgramFiles"),
+            program_files_x86: env_path("ProgramFiles(x86)"),
+            local_appdata: env_path("LOCALAPPDATA"),
+            appdata: env_path("APPDATA"),
+            user_profile: env_path("USERPROFILE"),
+            temp: env_path("TEMP"),
+            tmp: env_path("TMP"),
+            default_data_dir: crate::db::default_data_dir(),
         }
     }
-    if let Some(local) = env::var_os("LOCALAPPDATA") {
-        out.push(
-            PathBuf::from(local)
-                .join("Everything")
-                .join("Everything.exe"),
-        );
+
+    fn is_user_writable_path(&self, path: &Path) -> bool {
+        let bases = [
+            self.local_appdata.as_deref(),
+            self.appdata.as_deref(),
+            self.user_profile.as_deref(),
+            self.temp.as_deref(),
+            self.tmp.as_deref(),
+            Some(self.default_data_dir.as_path()),
+        ];
+        bases
+            .into_iter()
+            .flatten()
+            .any(|base| path_is_within(path, base))
+    }
+}
+
+fn normalize_windows_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+fn path_is_within(path: &Path, base: &Path) -> bool {
+    let norm_base = normalize_windows_path(base);
+    if norm_base.is_empty() {
+        return false;
+    }
+    let norm_path = normalize_windows_path(path);
+    norm_path == norm_base
+        || norm_path
+            .strip_prefix(&norm_base)
+            .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+fn is_bundled_everything_in_dir(exe_path: &Path, exe_dir: Option<&Path>) -> bool {
+    let (Some(parent), Some(dir)) = (exe_path.parent(), exe_dir) else {
+        return false;
+    };
+    let norm_parent = normalize_windows_path(parent);
+    norm_parent == normalize_windows_path(dir)
+        || norm_parent == normalize_windows_path(&dir.join("everything"))
+}
+
+/// Verifies via Windows ACLs that `dir` exists, is owned by `Administrators`, `SYSTEM`, or
+/// `TrustedInstaller`, and has a non-null DACL that grants no write/modify/delete/ownership
+/// rights to non-privileged principals (such as `Users`, `Everyone`, or `Authenticated Users`).
+/// Fails closed (`false`) if ACL inspection fails or on non-Windows platforms.
+#[cfg(windows)]
+pub fn is_dir_admin_protected(dir: &Path) -> bool {
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GENERIC_ALL, GENERIC_WRITE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSidToSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+        CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
+        INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+        SECURITY_MAX_SID_SIZE, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+        FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
+    };
+    use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+
+    const WRITE_RIGHTS_MASK: u32 = FILE_WRITE_DATA
+        | FILE_APPEND_DATA
+        | FILE_WRITE_EA
+        | FILE_DELETE_CHILD
+        | FILE_WRITE_ATTRIBUTES
+        | DELETE
+        | WRITE_DAC
+        | WRITE_OWNER
+        | GENERIC_WRITE
+        | GENERIC_ALL;
+
+    // NT SERVICE\TrustedInstaller well-known service SID.
+    const TRUSTED_INSTALLER_SID: &str =
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+    if !dir.is_dir() {
+        return false;
+    }
+
+    fn build_well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> Option<Vec<u8>> {
+        let mut buf = vec![0u8; SECURITY_MAX_SID_SIZE as usize];
+        let mut size = buf.len() as u32;
+        let ok =
+            unsafe { CreateWellKnownSid(kind, null_mut(), buf.as_mut_ptr() as PSID, &mut size) };
+        if ok != 0 {
+            buf.truncate(size as usize);
+            Some(buf)
+        } else {
+            None
+        }
+    }
+
+    struct LocalMemGuard(*mut c_void);
+    impl Drop for LocalMemGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
+    }
+
+    let Some(admin_sid) = build_well_known_sid(WinBuiltinAdministratorsSid) else {
+        return false;
+    };
+    let Some(system_sid) = build_well_known_sid(WinLocalSystemSid) else {
+        return false;
+    };
+
+    let ti_sid_w = crate::win_shell::to_wide(TRUSTED_INSTALLER_SID);
+    let mut ti_sid: PSID = null_mut();
+    let ti_ok = unsafe { ConvertStringSidToSidW(ti_sid_w.as_ptr(), &mut ti_sid) };
+    let ti_sid_ptr: PSID = if ti_ok != 0 { ti_sid } else { null_mut() };
+    let _ti_guard = LocalMemGuard(ti_sid_ptr);
+
+    let is_privileged_sid = |sid: PSID| -> bool {
+        if sid.is_null() {
+            return false;
+        }
+        unsafe {
+            EqualSid(sid, admin_sid.as_ptr() as PSID) != 0
+                || EqualSid(sid, system_sid.as_ptr() as PSID) != 0
+                || (!ti_sid_ptr.is_null() && EqualSid(sid, ti_sid_ptr) != 0)
+        }
+    };
+
+    let path_w = crate::win_shell::to_wide(&dir.to_string_lossy());
+    let mut owner_sid: PSID = null_mut();
+    let mut dacl: *mut ACL = null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            path_w.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner_sid,
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut sd,
+        )
+    };
+    let _sd_guard = LocalMemGuard(sd);
+
+    if status != ERROR_SUCCESS || owner_sid.is_null() || dacl.is_null() {
+        return false;
+    }
+
+    if !is_privileged_sid(owner_sid) {
+        return false;
+    }
+
+    let mut size_info = ACL_SIZE_INFORMATION {
+        AceCount: 0,
+        AclBytesInUse: 0,
+        AclBytesFree: 0,
+    };
+    let info_ok = unsafe {
+        GetAclInformation(
+            dacl as *const ACL,
+            &mut size_info as *mut _ as *mut c_void,
+            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+    };
+    if info_ok == 0 {
+        return false;
+    }
+
+    for i in 0..size_info.AceCount {
+        let mut ace_ptr: *mut c_void = null_mut();
+        if unsafe { GetAce(dacl as *const ACL, i, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
+            return false;
+        }
+        let header = unsafe { &*(ace_ptr as *const ACE_HEADER) };
+        if u32::from(header.AceType) == ACCESS_ALLOWED_ACE_TYPE
+            && (u32::from(header.AceFlags) & INHERIT_ONLY_ACE) == 0
+        {
+            let ace = unsafe { &*(ace_ptr as *const ACCESS_ALLOWED_ACE) };
+            if (ace.Mask & WRITE_RIGHTS_MASK) != 0 {
+                let sid_ptr = std::ptr::addr_of!(ace.SidStart) as PSID;
+                if !is_privileged_sid(sid_ptr) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    true
+}
+
+#[cfg(not(windows))]
+pub fn is_dir_admin_protected(_dir: &Path) -> bool {
+    false
+}
+
+fn candidate_paths_with_policy(
+    exe_dir: Option<&Path>,
+    appdata_dir: &Path,
+    elevated: bool,
+    env_dirs: &DiscoveryEnv,
+    is_dir_trusted: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(dir) = exe_dir {
+        if !elevated || (!env_dirs.is_user_writable_path(dir) && is_dir_trusted(dir)) {
+            out.push(dir.join("Everything.exe"));
+        }
+        let bundled_dir = dir.join("everything");
+        if !elevated
+            || (!env_dirs.is_user_writable_path(&bundled_dir) && is_dir_trusted(&bundled_dir))
+        {
+            out.push(bundled_dir.join("Everything.exe"));
+        }
+    }
+    if !elevated {
+        out.push(appdata_dir.join("Everything.exe"));
+    }
+    for base in [&env_dirs.program_files, &env_dirs.program_files_x86]
+        .into_iter()
+        .flatten()
+    {
+        if !elevated || !env_dirs.is_user_writable_path(base) {
+            out.push(base.join("Everything").join("Everything.exe"));
+        }
+    }
+    if !elevated && let Some(local) = env_dirs.local_appdata.as_ref() {
+        out.push(local.join("Everything").join("Everything.exe"));
     }
     out
+}
+
+/// Returns candidate paths for `Everything.exe` in discovery priority order.
+/// When running elevated, excludes user-writable locations (`%LOCALAPPDATA%`, `%APPDATA%`,
+/// and any `exe_dir` that is not Administrator-protected).
+pub fn candidate_paths(exe_dir: Option<&Path>, appdata_dir: &Path) -> Vec<PathBuf> {
+    let env_dirs = DiscoveryEnv::from_system();
+    candidate_paths_with_policy(
+        exe_dir,
+        appdata_dir,
+        is_process_elevated(),
+        &env_dirs,
+        is_dir_admin_protected,
+    )
 }
 
 /// Validates a user-selected `Everything.exe` path before persisting or launching it.
@@ -138,6 +398,31 @@ pub fn validate_everything_exe_path(path: &Path) -> Result<PathBuf, &'static str
     Ok(path.to_path_buf())
 }
 
+fn resolve_everything_exe_with_policy(
+    custom_path: Option<&Path>,
+    exe_dir: Option<&Path>,
+    appdata_dir: &Path,
+    elevated: bool,
+    env_dirs: &DiscoveryEnv,
+    is_dir_trusted: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let path_allowed = |p: &Path| {
+        !elevated
+            || p.parent()
+                .is_some_and(|dir| !env_dirs.is_user_writable_path(dir) && is_dir_trusted(dir))
+    };
+
+    if let Some(custom) = custom_path
+        && let Ok(valid) = validate_everything_exe_path(custom)
+        && path_allowed(&valid)
+    {
+        return Some(valid);
+    }
+    candidate_paths_with_policy(exe_dir, appdata_dir, elevated, env_dirs, &is_dir_trusted)
+        .into_iter()
+        .find(|p| p.is_file() && path_allowed(p))
+}
+
 /// Resolves the highest-priority existing `Everything.exe`, checking `custom_path` before
 /// `candidate_paths`.
 pub fn resolve_everything_exe(
@@ -145,14 +430,15 @@ pub fn resolve_everything_exe(
     exe_dir: Option<&Path>,
     appdata_dir: &Path,
 ) -> Option<PathBuf> {
-    if let Some(custom) = custom_path
-        && let Ok(valid) = validate_everything_exe_path(custom)
-    {
-        return Some(valid);
-    }
-    candidate_paths(exe_dir, appdata_dir)
-        .into_iter()
-        .find(|p| p.is_file())
+    let env_dirs = DiscoveryEnv::from_system();
+    resolve_everything_exe_with_policy(
+        custom_path,
+        exe_dir,
+        appdata_dir,
+        is_process_elevated(),
+        &env_dirs,
+        is_dir_admin_protected,
+    )
 }
 
 /// Finds the highest-priority existing `Everything.exe` on disk, checking `custom_path` first.
@@ -222,10 +508,34 @@ fn patch_empty_exclude_folders(content: &str) -> Option<String> {
     Some(out)
 }
 
+#[cfg_attr(not(feature = "embed-everything"), allow(dead_code))]
+fn ensure_extract_allowed(
+    target_dir: &Path,
+    elevated: bool,
+    env_dirs: &DiscoveryEnv,
+    is_dir_trusted: impl Fn(&Path) -> bool,
+) -> io::Result<()> {
+    if elevated && (env_dirs.is_user_writable_path(target_dir) || !is_dir_trusted(target_dir)) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "管理员模式下禁止向用户可写目录释放 Everything.exe",
+        ));
+    }
+    Ok(())
+}
+
 /// Extracts the embedded `Everything.exe` (only compiled when `--features embed-everything` is
 /// enabled) into `target_dir` if absent, along with `License.txt` and default `Everything.ini`.
+/// Disallowed when running elevated against a user-writable or non-admin-protected directory.
 #[cfg(feature = "embed-everything")]
 pub fn extract_embedded_to(target_dir: &Path) -> io::Result<PathBuf> {
+    let env_dirs = DiscoveryEnv::from_system();
+    ensure_extract_allowed(
+        target_dir,
+        is_process_elevated(),
+        &env_dirs,
+        is_dir_admin_protected,
+    )?;
     fs::create_dir_all(target_dir)?;
     let exe_path = target_dir.join("Everything.exe");
     if !exe_path.is_file() {
@@ -272,27 +582,61 @@ pub fn is_process_elevated() -> bool {
     false
 }
 
+fn ensure_spawn_allowed(
+    exe_path: &Path,
+    elevated: bool,
+    env_dirs: &DiscoveryEnv,
+    is_dir_trusted: impl Fn(&Path) -> bool,
+) -> io::Result<()> {
+    if !elevated {
+        return Ok(());
+    }
+    let Some(parent) = exe_path.parent() else {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "拒绝在管理员模式下启动路径无效的 Everything.exe",
+        ));
+    };
+    if env_dirs.is_user_writable_path(parent) || !is_dir_trusted(parent) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "拒绝在管理员模式下从非受保护目录启动 Everything.exe",
+        ));
+    }
+    Ok(())
+}
+
 /// Launches `Everything.exe -startup` silently without opening a window.
-/// If this process is already elevated (the default via `requireAdministrator` manifest), spawns
+/// If this process is already elevated (the default via `requireAdministrator` manifest),
+/// verifies that `exe_path`'s parent directory is Administrator-protected before spawning
 /// `Everything.exe` directly inheriting admin privileges with no second UAC prompt.
 /// Otherwise, falls back to `ShellExecuteW("runas", ...)` for bundled copies.
 pub fn start_everything_silent(exe_path: &Path) -> io::Result<()> {
-    let in_system = exe_path.parent().is_some_and(|dir| {
-        dir.to_string_lossy()
-            .to_lowercase()
-            .contains("\\program files")
-    });
+    let elevated = is_process_elevated();
+    let env_dirs = DiscoveryEnv::from_system();
+    ensure_spawn_allowed(exe_path, elevated, &env_dirs, is_dir_admin_protected)?;
+
+    let current_exe_dir = env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let is_bundled = is_bundled_everything_in_dir(exe_path, current_exe_dir.as_deref());
+    let in_standalone_system = !is_bundled
+        && exe_path.parent().is_some_and(|dir| {
+            dir.to_string_lossy()
+                .to_lowercase()
+                .contains("\\program files")
+        });
     if let Some(dir) = exe_path.parent()
-        && !in_system
+        && !in_standalone_system
     {
         let _ = ensure_everything_config(dir);
     }
     let db_path = everything_db_path();
-    if !in_system && let Some(db_dir) = db_path.parent() {
+    if !in_standalone_system && let Some(db_dir) = db_path.parent() {
         let _ = fs::create_dir_all(db_dir);
     }
     #[cfg(windows)]
-    if !in_system && !is_process_elevated() {
+    if !in_standalone_system && !elevated {
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
         let file = exe_path.to_string_lossy();
         let dir = exe_path.parent().map(|d| d.to_string_lossy());
@@ -315,7 +659,7 @@ pub fn start_everything_silent(exe_path: &Path) -> io::Result<()> {
     }
     let mut cmd = Command::new(exe_path);
     cmd.arg("-startup");
-    if !in_system {
+    if !in_standalone_system {
         cmd.arg("-db").arg(&db_path);
     }
     #[cfg(windows)]
@@ -339,12 +683,14 @@ pub fn ensure_running_with_custom_path(custom_path: Option<&Path>) -> Everything
 
     #[cfg(feature = "embed-everything")]
     {
-        let dir = embedded_everything_dir();
-        if let Err(err) = extract_embedded_to(&dir) {
-            return EverythingStatus::StartFailed {
-                path: dir.join("Everything.exe"),
-                error: err.to_string(),
-            };
+        if !is_process_elevated() {
+            let dir = embedded_everything_dir();
+            if let Err(err) = extract_embedded_to(&dir) {
+                return EverythingStatus::StartFailed {
+                    path: dir.join("Everything.exe"),
+                    error: err.to_string(),
+                };
+            }
         }
     }
 
@@ -365,21 +711,194 @@ pub fn ensure_running_with_custom_path(custom_path: Option<&Path>) -> Everything
 mod tests {
     use super::*;
 
+    fn sample_env() -> DiscoveryEnv {
+        DiscoveryEnv {
+            program_files: Some(PathBuf::from(r"C:\Program Files")),
+            program_files_x86: Some(PathBuf::from(r"C:\Program Files (x86)")),
+            local_appdata: Some(PathBuf::from(r"C:\Users\u\AppData\Local")),
+            appdata: Some(PathBuf::from(r"C:\Users\u\AppData\Roaming")),
+            user_profile: Some(PathBuf::from(r"C:\Users\u")),
+            temp: Some(PathBuf::from(r"C:\Users\u\AppData\Local\Temp")),
+            tmp: Some(PathBuf::from(r"C:\Users\u\AppData\Local\Temp")),
+            default_data_dir: PathBuf::from(r"C:\Users\u\AppData\Local\rs-launcher"),
+        }
+    }
+
     #[test]
     fn candidate_paths_prioritizes_exe_dir_then_appdata() {
+        let env_dirs = sample_env();
         let exe_dir = Path::new(r"D:\app");
         let appdata = Path::new(r"C:\Users\u\AppData\Roaming\rs-launcher\everything");
-        let list = candidate_paths(Some(exe_dir), appdata);
-        assert_eq!(list[0], PathBuf::from(r"D:\app\Everything.exe"));
-        assert_eq!(list[1], PathBuf::from(r"D:\app\everything\Everything.exe"));
+        let list = candidate_paths_with_policy(Some(exe_dir), appdata, false, &env_dirs, |_| true);
+        assert_eq!(list[0], exe_dir.join("Everything.exe"));
+        assert_eq!(list[1], exe_dir.join("everything").join("Everything.exe"));
         assert_eq!(list[2], appdata.join("Everything.exe"));
     }
 
     #[test]
     fn candidate_paths_handles_missing_exe_dir() {
+        let env_dirs = sample_env();
         let appdata = Path::new(r"C:\data\everything");
-        let list = candidate_paths(None, appdata);
+        let list = candidate_paths_with_policy(None, appdata, false, &env_dirs, |_| true);
         assert_eq!(list[0], appdata.join("Everything.exe"));
+    }
+
+    #[test]
+    fn candidate_paths_elevated_excludes_user_writable_locations() {
+        let env_dirs = sample_env();
+        let pf = env_dirs.program_files.as_ref().unwrap();
+        let pf86 = env_dirs.program_files_x86.as_ref().unwrap();
+        let user_exe_dir = env_dirs
+            .local_appdata
+            .as_ref()
+            .unwrap()
+            .join("Programs")
+            .join("rs-launcher");
+        let local_appdata_ev = env_dirs.default_data_dir.join("everything");
+        let roaming_appdata_ev = env_dirs
+            .appdata
+            .as_ref()
+            .unwrap()
+            .join("rs-launcher")
+            .join("everything");
+        let expected_system = vec![
+            pf.join("Everything").join("Everything.exe"),
+            pf86.join("Everything").join("Everything.exe"),
+        ];
+
+        // Even if the ACL predicate were permissive, user-profile paths are always excluded.
+        for appdata in [&local_appdata_ev, &roaming_appdata_ev] {
+            let list =
+                candidate_paths_with_policy(Some(&user_exe_dir), appdata, true, &env_dirs, |_| {
+                    true
+                });
+            assert!(
+                !list.iter().any(|p| env_dirs.is_user_writable_path(p)),
+                "elevated candidates must not include user-writable paths: {list:?}"
+            );
+            assert_eq!(list, expected_system);
+        }
+
+        // A non-profile exe_dir that fails the ACL trust check is also excluded when elevated.
+        let writable_non_profile = Path::new(r"D:\WritableDir");
+        let list = candidate_paths_with_policy(
+            Some(writable_non_profile),
+            &local_appdata_ev,
+            true,
+            &env_dirs,
+            |_| false,
+        );
+        assert_eq!(list, expected_system);
+
+        // An Administrator-protected Program Files install dir is included first when elevated.
+        let pf_exe_dir = pf.join("rs-launcher");
+        let list = candidate_paths_with_policy(
+            Some(&pf_exe_dir),
+            &local_appdata_ev,
+            true,
+            &env_dirs,
+            |d| normalize_windows_path(d).starts_with(r"c:\program files\rs-launcher"),
+        );
+        assert_eq!(
+            list,
+            vec![
+                pf_exe_dir.join("Everything.exe"),
+                pf_exe_dir.join("everything").join("Everything.exe"),
+                pf.join("Everything").join("Everything.exe"),
+                pf86.join("Everything").join("Everything.exe"),
+            ]
+        );
+    }
+
+    #[test]
+    fn ensure_spawn_and_extract_guards_fail_closed_when_elevated() {
+        let env_dirs = sample_env();
+        let pf = env_dirs.program_files.as_ref().unwrap();
+        let pf_ev = pf
+            .join("rs-launcher")
+            .join("everything")
+            .join("Everything.exe");
+        let local_ev = env_dirs
+            .default_data_dir
+            .join("everything")
+            .join("Everything.exe");
+        let roaming_ev = env_dirs
+            .appdata
+            .as_ref()
+            .unwrap()
+            .join("rs-launcher")
+            .join("everything")
+            .join("Everything.exe");
+        let untrusted_dir_ev = Path::new(r"D:\TempShare").join("Everything.exe");
+
+        // Elevated + ACL failure => PermissionDenied.
+        let err = ensure_spawn_allowed(&pf_ev, true, &env_dirs, |_| false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        // Elevated + user-writable env path => PermissionDenied even if ACL stub returns true.
+        for bad in [&local_ev, &roaming_ev] {
+            let err = ensure_spawn_allowed(bad, true, &env_dirs, |_| true).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        }
+
+        // Elevated + non-profile directory failing ACL => PermissionDenied.
+        let err = ensure_spawn_allowed(&untrusted_dir_ev, true, &env_dirs, |_| false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        // Elevated + protected Program Files directory => Ok.
+        assert!(ensure_spawn_allowed(&pf_ev, true, &env_dirs, |_| true).is_ok());
+
+        // Non-elevated => Ok.
+        assert!(ensure_spawn_allowed(&local_ev, false, &env_dirs, |_| false).is_ok());
+
+        // Embedded extraction into default_data_dir / user-writable dirs is disallowed while elevated.
+        let data_ev_dir = env_dirs.default_data_dir.join("everything");
+        let err = ensure_extract_allowed(&data_ev_dir, true, &env_dirs, |_| true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        let err = ensure_extract_allowed(Path::new(r"D:\Writable"), true, &env_dirs, |_| false)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        assert!(ensure_extract_allowed(&data_ev_dir, false, &env_dirs, |_| false).is_ok());
+    }
+
+    #[test]
+    fn is_bundled_everything_distinguishes_bundled_from_standalone_program_files() {
+        let pf = Path::new(r"C:\Program Files");
+        let exe_dir = pf.join("rs-launcher");
+        assert!(is_bundled_everything_in_dir(
+            &exe_dir.join("everything").join("Everything.exe"),
+            Some(&exe_dir),
+        ));
+        assert!(is_bundled_everything_in_dir(
+            &Path::new(r"c:\program files")
+                .join("rs-launcher")
+                .join("Everything.exe"),
+            Some(&exe_dir),
+        ));
+        assert!(!is_bundled_everything_in_dir(
+            &pf.join("Everything").join("Everything.exe"),
+            Some(&exe_dir),
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn is_dir_admin_protected_checks_real_windows_acls() {
+        let missing = env::temp_dir().join(format!(
+            "rs_launcher_acl_missing_dir_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&missing);
+        assert!(!is_dir_admin_protected(&missing));
+        assert!(!is_dir_admin_protected(&env::temp_dir()));
+        if let Some(pf) = env::var_os("ProgramFiles") {
+            let pf_path = PathBuf::from(pf);
+            if pf_path.is_dir() {
+                assert!(is_dir_admin_protected(&pf_path));
+            }
+        }
     }
 
     #[test]
@@ -473,25 +992,81 @@ mod tests {
         fs::write(&custom, b"custom").unwrap();
         fs::write(&bad_ext, b"bad").unwrap();
 
-        // Valid custom path takes precedence over bundled exe_dir candidate.
+        let env_dirs = sample_env();
+
+        // Valid custom path takes precedence over bundled exe_dir candidate when non-elevated.
         assert_eq!(
-            resolve_everything_exe(Some(&custom), Some(&exe_dir), &appdata_dir),
+            resolve_everything_exe_with_policy(
+                Some(&custom),
+                Some(&exe_dir),
+                &appdata_dir,
+                false,
+                &env_dirs,
+                |_| true,
+            ),
             Some(custom.clone())
         );
 
         // Missing or non-.exe custom path falls back to default candidate_paths.
         let missing = custom_dir.join("DoesNotExist.exe");
         assert_eq!(
-            resolve_everything_exe(Some(&missing), Some(&exe_dir), &appdata_dir),
+            resolve_everything_exe_with_policy(
+                Some(&missing),
+                Some(&exe_dir),
+                &appdata_dir,
+                false,
+                &env_dirs,
+                |_| true,
+            ),
             Some(bundled.clone())
         );
         assert_eq!(
-            resolve_everything_exe(Some(&bad_ext), Some(&exe_dir), &appdata_dir),
+            resolve_everything_exe_with_policy(
+                Some(&bad_ext),
+                Some(&exe_dir),
+                &appdata_dir,
+                false,
+                &env_dirs,
+                |_| true,
+            ),
             Some(bundled.clone())
         );
         assert_eq!(
-            resolve_everything_exe(None, Some(&exe_dir), &appdata_dir),
+            resolve_everything_exe_with_policy(
+                None,
+                Some(&exe_dir),
+                &appdata_dir,
+                false,
+                &env_dirs,
+                |_| true,
+            ),
+            Some(bundled.clone())
+        );
+
+        // When elevated, an untrusted custom path is rejected and falls back to trusted exe_dir.
+        assert_eq!(
+            resolve_everything_exe_with_policy(
+                Some(&custom),
+                Some(&exe_dir),
+                &appdata_dir,
+                true,
+                &env_dirs,
+                |dir| dir == exe_dir,
+            ),
             Some(bundled)
+        );
+
+        // When elevated and neither custom nor candidates are trusted, resolves to None.
+        assert_eq!(
+            resolve_everything_exe_with_policy(
+                Some(&custom),
+                Some(&exe_dir),
+                &appdata_dir,
+                true,
+                &env_dirs,
+                |_| false,
+            ),
+            None
         );
 
         let _ = fs::remove_dir_all(&root);
