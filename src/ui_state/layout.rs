@@ -530,6 +530,12 @@ pub const fn settings_web_engines_btn_rect_w(win_w: i32) -> Rect {
     Rect::new(row.right - 96, cy, row.right - 16, cy + 28)
 }
 
+pub const fn settings_web_engine_default_btn_rect_w(win_w: i32) -> Rect {
+    let manage = settings_web_engines_btn_rect_w(win_w);
+    let right = manage.left - 8;
+    Rect::new(right - 120, manage.top, right, manage.bottom)
+}
+
 /// Shifts a rect vertically by `dy` logical pixels (used for scrolled Settings rows).
 pub const fn offset_rect_y(r: Rect, dy: i32) -> Rect {
     Rect::new(r.left, r.top + dy, r.right, r.bottom + dy)

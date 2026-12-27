@@ -113,6 +113,7 @@ pub enum SettingsHit {
     ConfirmSysCommandsToggle,
     RestartAsAdmin,
     UpdateAction,
+    CycleDefaultWebEngine,
     OpenWebEngines,
 }
 
