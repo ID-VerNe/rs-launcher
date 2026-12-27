@@ -222,6 +222,11 @@ impl UiState {
         ((win_h - FOOTER_H - LIST_ORIGIN_Y) / LIST_ROW_H).max(1) as usize
     }
 
+    /// Maximum number of `Alt+1..9` quick-launch slots currently visible in `SearchList`.
+    pub fn quick_launch_limit(&self) -> usize {
+        self.list_visible_rows().min(9)
+    }
+
     /// Dynamic visible row capacity for `AddView(Software)` based on current window height.
     pub fn add_sw_visible_rows(&self) -> usize {
         let (_, win_h) = self.window_size();

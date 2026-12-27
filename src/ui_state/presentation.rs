@@ -4,7 +4,7 @@
 //! availability) out of the GDI renderer so every wording rule is unit-testable.
 
 pub use crate::model::is_uwp_target;
-use crate::model::{SearchResult, ShortcutKind};
+use crate::model::{SearchResult, Shortcut, ShortcutKind};
 
 use super::UiState;
 use super::layout::RECENT_MAX;
@@ -40,15 +40,30 @@ pub fn result_can_pin(r: &SearchResult) -> bool {
     !is_virtual_target(&r.target)
 }
 
+/// Shared target-level eligibility for filesystem-only actions (reveal in Explorer, ActionPanel).
+pub fn target_supports_file_actions(kind: ShortcutKind, target: &str) -> bool {
+    !is_virtual_target(target) && !is_url_target(kind, target) && !is_uwp_target(target)
+}
+
 /// The "reveal in Explorer" quick button only makes sense for real filesystem targets.
 pub fn result_can_reveal(r: &SearchResult) -> bool {
-    !is_virtual_target(&r.target) && !is_url_target(r.kind, &r.target) && !is_uwp_target(&r.target)
+    target_supports_file_actions(r.kind, &r.target)
 }
 
 /// The ActionPanel's 8 actions (open with / run as admin / reveal / copy path / cut / properties)
 /// are file-centric and meaningless for calculator, command-mode, settings, URL, and UWP rows.
 pub fn result_supports_action_panel(r: &SearchResult) -> bool {
-    !is_virtual_target(&r.target) && !is_url_target(r.kind, &r.target) && !is_uwp_target(&r.target)
+    target_supports_file_actions(r.kind, &r.target)
+}
+
+/// Grid context-menu "reveal in Explorer" only makes sense for real filesystem shortcuts.
+pub fn shortcut_can_reveal(s: &Shortcut) -> bool {
+    target_supports_file_actions(s.kind, &s.target)
+}
+
+/// Grid shortcuts support the file-centric ActionPanel under the same rules as SearchList rows.
+pub fn shortcut_supports_action_panel(s: &Shortcut) -> bool {
+    target_supports_file_actions(s.kind, &s.target)
 }
 
 /// Secondary line drawn under a result's title. Virtual rows describe what Enter does instead
@@ -275,11 +290,16 @@ fn estimate_footer_text_width(s: &str) -> i32 {
 /// keeping at least the core navigation and launch hints (`↑↓←→ 选择` and `↵ 打开`).
 pub fn grid_footer_hint(state: &UiState) -> String {
     let (win_w, win_h) = state.window_size();
+    let supports_action_panel = state
+        .shortcuts
+        .get(state.grid_sel)
+        .is_some_and(shortcut_supports_action_panel);
     format_grid_footer_hint(
         win_w,
         win_h,
         state.update_pending(),
         state.storage_temporary,
+        supports_action_panel,
     )
 }
 
@@ -288,17 +308,26 @@ pub fn format_grid_footer_hint(
     win_h: i32,
     has_update_chip: bool,
     has_temp_badge: bool,
+    supports_action_panel: bool,
 ) -> String {
     const SEP: &str = "   ";
     const SEP_W: i32 = 16;
-    const SEGMENTS: [&str; 5] = [
+    const SEGMENTS_WITH_ACTION_PANEL: [&str; 5] = [
         "↑↓←→ 选择",
         "↵ 打开",
         "Tab 更多操作",
         "拖动排序",
         "右键管理",
     ];
+    const SEGMENTS_WITHOUT_ACTION_PANEL: [&str; 4] =
+        ["↑↓←→ 选择", "↵ 打开", "拖动排序", "右键管理"];
     const MIN_SEGMENTS: usize = 2;
+
+    let segments: &[&str] = if supports_action_panel {
+        &SEGMENTS_WITH_ACTION_PANEL
+    } else {
+        &SEGMENTS_WITHOUT_ACTION_PANEL
+    };
 
     let hint_right = super::layout::footer_hint_right_for_size(
         win_w,
@@ -309,9 +338,9 @@ pub fn format_grid_footer_hint(
     );
     let max_w = hint_right - super::layout::OUTER_PAD;
 
-    let mut parts: Vec<&str> = Vec::with_capacity(SEGMENTS.len());
+    let mut parts: Vec<&str> = Vec::with_capacity(segments.len());
     let mut used_w = 0;
-    for (idx, &seg) in SEGMENTS.iter().enumerate() {
+    for (idx, &seg) in segments.iter().enumerate() {
         let seg_w = estimate_footer_text_width(seg);
         let next_w = if parts.is_empty() {
             seg_w
@@ -911,7 +940,22 @@ mod tests {
             installer_sha256: Some("0".repeat(64)),
         };
 
-        let mut s = UiState::default();
+        let mut s = UiState {
+            shortcuts: vec![Shortcut {
+                id: 1,
+                name: "Notes".into(),
+                target: r"C:\Notes.txt".into(),
+                kind: ShortcutKind::File,
+                icon_path: None,
+                sort_order: 0,
+                use_count: 0,
+                last_used: None,
+                created_at: 0,
+                grid_col: None,
+                grid_row: None,
+            }],
+            ..Default::default()
+        };
         // Default 7x4 (720x440) keeps the full hint even when both badges are shown.
         assert_eq!(
             grid_footer_hint(&s),
@@ -950,5 +994,64 @@ mod tests {
         // always keeps core navigation and launch hints intact.
         s.update_status = crate::updater::UpdateStatus::Available(sample_info());
         assert_eq!(grid_footer_hint(&s), "↑↓←→ 选择   ↵ 打开");
+    }
+
+    #[test]
+    fn grid_footer_hint_omits_tab_action_for_non_file_tiles() {
+        let mk_shortcut = |id: i64, name: &str, target: &str, kind: ShortcutKind| Shortcut {
+            id,
+            name: name.into(),
+            target: target.into(),
+            kind,
+            icon_path: None,
+            sort_order: id,
+            use_count: 0,
+            last_used: None,
+            created_at: 0,
+            grid_col: None,
+            grid_row: None,
+        };
+
+        let mut s = UiState {
+            shortcuts: vec![
+                mk_shortcut(1, "Notes", r"C:\Notes.txt", ShortcutKind::File),
+                mk_shortcut(2, "GitHub", "https://github.com", ShortcutKind::Url),
+                mk_shortcut(
+                    3,
+                    "计算器",
+                    r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+                    ShortcutKind::App,
+                ),
+            ],
+            ..Default::default()
+        };
+
+        // Local file shortcut includes "Tab 更多操作".
+        s.grid_sel = 0;
+        assert_eq!(
+            grid_footer_hint(&s),
+            "↑↓←→ 选择   ↵ 打开   Tab 更多操作   拖动排序   右键管理"
+        );
+
+        // Pinned URL omits "Tab 更多操作".
+        s.grid_sel = 1;
+        assert_eq!(
+            grid_footer_hint(&s),
+            "↑↓←→ 选择   ↵ 打开   拖动排序   右键管理"
+        );
+
+        // Pinned UWP app omits "Tab 更多操作".
+        s.grid_sel = 2;
+        assert_eq!(
+            grid_footer_hint(&s),
+            "↑↓←→ 选择   ↵ 打开   拖动排序   右键管理"
+        );
+
+        // Add tile (grid_sel == shortcuts.len()) omits "Tab 更多操作".
+        s.grid_sel = 3;
+        assert_eq!(
+            grid_footer_hint(&s),
+            "↑↓←→ 选择   ↵ 打开   拖动排序   右键管理"
+        );
     }
 }

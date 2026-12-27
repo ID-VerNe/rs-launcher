@@ -174,41 +174,39 @@ fn apply_remove_shortcut(db: &Database, ui: &mut UiState, shortcut_id: i64) -> &
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GridContextMenuItem {
+    Command(usize, &'static str),
+    Separator,
+}
+
+fn grid_context_menu_items(shortcut: &Shortcut) -> Vec<GridContextMenuItem> {
+    let mut items = Vec::with_capacity(6);
+    items.push(GridContextMenuItem::Command(CTX_OPEN, "打开"));
+    if launcher::ui_state::shortcut_can_reveal(shortcut) {
+        items.push(GridContextMenuItem::Command(CTX_REVEAL, "打开文件所在位置"));
+    }
+    items.push(GridContextMenuItem::Command(CTX_EDIT, "编辑"));
+    items.push(GridContextMenuItem::Command(CTX_CHANGE_ICON, "更换图标"));
+    items.push(GridContextMenuItem::Separator);
+    items.push(GridContextMenuItem::Command(CTX_REMOVE, "从主面板移除"));
+    items
+}
+
 pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
     let target = App::with(|app| app.ui.shortcuts.get(idx).cloned()).flatten();
     let Some(shortcut) = target else { return };
     let menu = CreatePopupMenu();
-    AppendMenuW(
-        menu,
-        MF_STRING,
-        CTX_OPEN,
-        win_shell::to_wide("打开").as_ptr(),
-    );
-    AppendMenuW(
-        menu,
-        MF_STRING,
-        CTX_REVEAL,
-        win_shell::to_wide("打开文件所在位置").as_ptr(),
-    );
-    AppendMenuW(
-        menu,
-        MF_STRING,
-        CTX_EDIT,
-        win_shell::to_wide("编辑").as_ptr(),
-    );
-    AppendMenuW(
-        menu,
-        MF_STRING,
-        CTX_CHANGE_ICON,
-        win_shell::to_wide("更换图标").as_ptr(),
-    );
-    AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(
-        menu,
-        MF_STRING,
-        CTX_REMOVE,
-        win_shell::to_wide("从主面板移除").as_ptr(),
-    );
+    for item in grid_context_menu_items(&shortcut) {
+        match item {
+            GridContextMenuItem::Command(id, label) => {
+                AppendMenuW(menu, MF_STRING, id, win_shell::to_wide(label).as_ptr());
+            }
+            GridContextMenuItem::Separator => {
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            }
+        }
+    }
     let mut pt: POINT = zeroed();
     GetCursorPos(&mut pt);
     let cmd = TrackPopupMenu(
@@ -225,7 +223,7 @@ pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
         CTX_OPEN => {
             super::commands::spawn_open_target(hwnd, shortcut.target, Some(shortcut.id), false);
         }
-        CTX_REVEAL => {
+        CTX_REVEAL if launcher::ui_state::shortcut_can_reveal(&shortcut) => {
             super::commands::spawn_reveal_target(hwnd, shortcut.target);
         }
         CTX_EDIT => {
@@ -329,5 +327,58 @@ mod tests {
             apply_remove_shortcut(&db, &mut ui, saved.id),
             "快捷方式不存在或已被移除"
         );
+    }
+
+    #[test]
+    fn grid_context_menu_omits_reveal_for_url_and_uwp_shortcuts() {
+        let mk_shortcut = |name: &str, target: &str, kind: ShortcutKind| Shortcut {
+            id: 1,
+            name: name.to_string(),
+            target: target.to_string(),
+            kind,
+            icon_path: None,
+            sort_order: 0,
+            use_count: 0,
+            last_used: None,
+            created_at: 0,
+            grid_col: None,
+            grid_row: None,
+        };
+
+        let file_items =
+            grid_context_menu_items(&mk_shortcut("Notes", r"C:\Notes.txt", ShortcutKind::File));
+        assert!(file_items.contains(&GridContextMenuItem::Command(
+            CTX_REVEAL,
+            "打开文件所在位置"
+        )));
+
+        let folder_items = grid_context_menu_items(&mk_shortcut(
+            "Docs",
+            r"C:\Users\Demo\Documents",
+            ShortcutKind::Folder,
+        ));
+        assert!(folder_items.contains(&GridContextMenuItem::Command(
+            CTX_REVEAL,
+            "打开文件所在位置"
+        )));
+
+        for shortcut in [
+            mk_shortcut("GitHub", "https://github.com", ShortcutKind::Url),
+            mk_shortcut(
+                "计算器",
+                r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+                ShortcutKind::App,
+            ),
+        ] {
+            let items = grid_context_menu_items(&shortcut);
+            assert!(!items.contains(&GridContextMenuItem::Command(
+                CTX_REVEAL,
+                "打开文件所在位置"
+            )));
+            assert!(items.contains(&GridContextMenuItem::Command(CTX_OPEN, "打开")));
+            assert!(items.contains(&GridContextMenuItem::Command(CTX_EDIT, "编辑")));
+            assert!(items.contains(&GridContextMenuItem::Command(CTX_CHANGE_ICON, "更换图标")));
+            assert!(items.contains(&GridContextMenuItem::Command(CTX_REMOVE, "从主面板移除")));
+        }
     }
 }
