@@ -38,11 +38,19 @@ Source: "..\dist\rs-launcher-portable\everything\Plugins\IbEverythingExt\config.
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "rs-launcher"; ValueData: """{app}\{#AppExeName}"""; Flags: uninsdeletevalue
+; Pre-Task-Scheduler releases wrote a requireAdministrator entry to HKCU\...\Run, which
+; Windows silently refuses to start at logon (ERROR_ELEVATION_REQUIRED / 740). Remove the
+; legacy value; autostart itself is registered as a logon Task Scheduler task below.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "rs-launcher"; Flags: deletevalue
 
 [Run]
+; Register the elevated logon Task Scheduler task (silent, works for /VERYSILENT upgrades).
+Filename: "{app}\{#AppExeName}"; Parameters: "--register-autostart"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExeName}"; Description: "启动 {#AppName}"; Flags: nowait postinstall skipifsilent shellexec
 Filename: "{app}\{#AppExeName}"; Flags: nowait shellexec; Check: ShouldAutoRelaunch
+
+[UninstallRun]
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""{#AppName}"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveRsLauncherAutostart"
 
 [Code]
 function SetEnvironmentVariable(lpName, lpValue: string): BOOL;

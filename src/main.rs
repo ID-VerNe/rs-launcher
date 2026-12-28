@@ -354,7 +354,32 @@ impl App {
 
 // ── Entry point ──────────────────────────────────────────────────────────────────────────────────
 
+/// Installer hook: `launcher.exe --register-autostart` (re)registers the logon Task
+/// Scheduler entry (elevated, battery-safe) for this executable and exits without
+/// creating the UI or touching the single-instance mutex.
+fn register_autostart_cli_requested() -> bool {
+    let requested = std::env::args()
+        .skip(1)
+        .any(|arg| arg.eq_ignore_ascii_case("--register-autostart"));
+    if !requested {
+        return false;
+    }
+    let result = std::env::current_exe()
+        .map_err(|e| e.to_string())
+        .and_then(|exe| win_shell::set_autostart(APP_NAME, &exe.to_string_lossy(), true));
+    match result {
+        Ok(()) => true,
+        Err(message) => {
+            eprintln!("rs-launcher: {message}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
+    if register_autostart_cli_requested() {
+        return;
+    }
     unsafe {
         let cls_name = win_shell::to_wide("rs_launcher_wnd");
         let wnd_title = win_shell::to_wide("rs-launcher");
