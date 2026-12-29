@@ -10,6 +10,7 @@ use launcher::model::Shortcut;
 use launcher::ui_state::UiState;
 use launcher::win_shell;
 use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
@@ -194,7 +195,30 @@ fn grid_context_menu_items(shortcut: &Shortcut) -> Vec<GridContextMenuItem> {
     items
 }
 
+pub unsafe fn grid_tile_context_anchor(hwnd: HWND, idx: usize) -> Option<POINT> {
+    let mut pt = App::with(|app| {
+        let (_, abs_row, col) = app
+            .ui
+            .resolve_grid_positions()
+            .into_iter()
+            .find(|&(i, _, _)| i == idx)?;
+        let vr = abs_row.saturating_sub(app.ui.grid_scroll_row);
+        let cell = launcher::ui_state::grid_cell_rect(vr, col);
+        Some(POINT {
+            x: app.px((cell.left + cell.right) / 2),
+            y: app.px((cell.top + cell.bottom) / 2),
+        })
+    })
+    .flatten()?;
+    ClientToScreen(hwnd, &mut pt);
+    Some(pt)
+}
+
 pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
+    show_grid_context_menu_at(hwnd, idx, None);
+}
+
+pub unsafe fn show_grid_context_menu_at(hwnd: HWND, idx: usize, anchor: Option<POINT>) {
     let target = App::with(|app| app.ui.shortcuts.get(idx).cloned()).flatten();
     let Some(shortcut) = target else { return };
     let menu = CreatePopupMenu();
@@ -208,8 +232,11 @@ pub unsafe fn show_grid_context_menu(hwnd: HWND, idx: usize) {
             }
         }
     }
-    let mut pt: POINT = zeroed();
-    GetCursorPos(&mut pt);
+    let pt = anchor.unwrap_or_else(|| {
+        let mut p: POINT = zeroed();
+        GetCursorPos(&mut p);
+        p
+    });
     let cmd = TrackPopupMenu(
         menu,
         TPM_RETURNCMD | TPM_RIGHTBUTTON,

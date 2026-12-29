@@ -27,8 +27,8 @@ use super::presentation::{
 };
 use super::types::{
     ActionItem, AddTab, AppSourceAction, AppSourceHit, BuiltinAppSource, EditField, FilesBtn,
-    GridHit, Key, ListQuickBtn, SettingsHit, UiCommand, UrlField, ViewMode, WebEngineAction,
-    WebEngineConfirm, WebEngineField, WebEngineForm, WebEngineHit,
+    FocusRegion, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand, UrlField, ViewMode,
+    WebEngineAction, WebEngineConfirm, WebEngineField, WebEngineForm, WebEngineHit,
 };
 
 impl UiState {
@@ -573,6 +573,10 @@ impl UiState {
     // ── Click handling ───────────────────────────────────────────────────────────────────────────
 
     pub fn handle_click(&mut self, x: i32, y: i32) -> UiCommand {
+        // Pointer clicks suppress keyboard focus rings (`:focus-visible` semantics) and
+        // return region focus to the primary surface.
+        self.keyboard_focus_visible = false;
+        self.focus_region = FocusRegion::Primary;
         match self.view {
             ViewMode::Grid => self.handle_click_grid(x, y),
             ViewMode::SearchList => self.handle_click_list(x, y),
@@ -764,6 +768,7 @@ impl UiState {
         // The row index comes from layout geometry, never from hand-written indices, so it can
         // not drift when rows are inserted or reordered.
         self.settings_focus_visible = false;
+        self.settings_hotkey_custom_focused = matches!(hit, Some(SettingsHit::HotkeyCustom));
         if hit.is_some()
             && let Some(row) = self.settings_row_at(x, y)
         {
@@ -1152,7 +1157,75 @@ impl UiState {
 
     // ── Keyboard handling ────────────────────────────────────────────────────────────────────────
 
+    fn cycle_focus_region(&mut self, regions: &[FocusRegion], forward: bool) {
+        if regions.is_empty() {
+            self.focus_region = FocusRegion::Primary;
+            return;
+        }
+        let cur_idx = regions.iter().position(|&r| {
+            r == self.focus_region
+                || matches!(
+                    (r, self.focus_region),
+                    (
+                        FocusRegion::SearchListRecentChip(_),
+                        FocusRegion::SearchListRecentChip(_)
+                    ) | (
+                        FocusRegion::WebEnginesAction(_),
+                        FocusRegion::WebEnginesAction(_)
+                    )
+                )
+        });
+        let next_idx = match cur_idx {
+            Some(i) if forward => (i + 1) % regions.len(),
+            Some(i) => (i + regions.len() - 1) % regions.len(),
+            None if forward => 0,
+            None => regions.len() - 1,
+        };
+        self.focus_region = regions[next_idx];
+    }
+
+    fn grid_focus_regions(&self) -> Vec<FocusRegion> {
+        let mut regions = Vec::with_capacity(3);
+        regions.push(FocusRegion::Primary);
+        if self.update_pending() {
+            regions.push(FocusRegion::GridUpdateChip);
+        }
+        regions.push(FocusRegion::GridGear);
+        regions
+    }
+
+    fn search_list_focus_regions(&self) -> Vec<FocusRegion> {
+        let mut regions = Vec::with_capacity(3);
+        regions.push(FocusRegion::Primary);
+        if self.results.is_empty() {
+            if self.recent_chips_visible() {
+                regions.push(FocusRegion::SearchListRecentChip(0));
+            }
+        } else if self.results.get(self.list_sel).is_some_and(result_can_pin) {
+            regions.push(FocusRegion::SearchListPinBtn);
+        }
+        regions.push(FocusRegion::SearchListGear);
+        regions
+    }
+
+    fn web_engines_focus_regions(&self) -> Vec<FocusRegion> {
+        let mut regions = Vec::with_capacity(4);
+        regions.push(FocusRegion::Primary);
+        if let Some(first_action) = WebEngineAction::ALL
+            .into_iter()
+            .find(|&a| self.web_engine_action_enabled(a))
+        {
+            regions.push(FocusRegion::WebEnginesAction(first_action));
+        }
+        regions.push(FocusRegion::WebEnginesResetBtn);
+        regions.push(FocusRegion::WebEnginesAddBtn);
+        regions
+    }
+
     pub fn handle_key(&mut self, key: Key) -> UiCommand {
+        if self.view != ViewMode::Settings {
+            self.keyboard_focus_visible = true;
+        }
         match self.view {
             ViewMode::Grid => self.handle_key_grid(key),
             ViewMode::SearchList => self.handle_key_list(key),
@@ -1166,10 +1239,74 @@ impl UiState {
     }
 
     fn handle_key_grid(&mut self, key: Key) -> UiCommand {
+        if key == Key::OpenSettings {
+            self.open_settings();
+            return UiCommand::None;
+        }
+        if matches!(key, Key::FocusNextRegion | Key::FocusPrevRegion) {
+            let regions = self.grid_focus_regions();
+            self.cycle_focus_region(&regions, key == Key::FocusNextRegion);
+            return UiCommand::None;
+        }
+        if self.focus_region == FocusRegion::GridUpdateChip && !self.update_pending() {
+            self.focus_region = FocusRegion::Primary;
+        }
+        if matches!(
+            self.focus_region,
+            FocusRegion::GridUpdateChip | FocusRegion::GridGear
+        ) {
+            match key {
+                Key::Enter | Key::Char(' ') => {
+                    let from_update_chip = self.focus_region == FocusRegion::GridUpdateChip;
+                    self.open_settings();
+                    if from_update_chip {
+                        self.settings_focus = Some(7);
+                        self.ensure_settings_visible();
+                    }
+                    return UiCommand::None;
+                }
+                Key::Escape => {
+                    self.focus_region = FocusRegion::Primary;
+                    return UiCommand::None;
+                }
+                Key::Left | Key::Right if self.update_pending() => {
+                    self.focus_region = match self.focus_region {
+                        FocusRegion::GridUpdateChip => FocusRegion::GridGear,
+                        _ => FocusRegion::GridUpdateChip,
+                    };
+                    return UiCommand::None;
+                }
+                Key::Up | Key::Down | Key::Home | Key::End => {
+                    self.focus_region = FocusRegion::Primary;
+                }
+                Key::Char(c) if !c.is_control() => {
+                    self.focus_region = FocusRegion::Primary;
+                }
+                _ => return UiCommand::None,
+            }
+        }
         let items = self.grid_item_positions();
         let cur_pos_idx = items.iter().position(|&(i, _, _)| i == self.grid_sel);
         match key {
             Key::Escape => UiCommand::HideWindow,
+            Key::MoveUp | Key::MoveDown | Key::MoveLeft | Key::MoveRight => {
+                let (dr, dc) = match key {
+                    Key::MoveUp => (-1, 0),
+                    Key::MoveDown => (1, 0),
+                    Key::MoveLeft => (0, -1),
+                    Key::MoveRight => (0, 1),
+                    _ => unreachable!(),
+                };
+                if let Some((src, (dst_row, dst_col))) = self.grid_reorder_target(dr, dc) {
+                    UiCommand::MoveGridTile {
+                        src,
+                        dst_row,
+                        dst_col,
+                    }
+                } else {
+                    UiCommand::None
+                }
+            }
             Key::Left => {
                 if let Some(pos) = cur_pos_idx
                     && pos > 0
@@ -1312,6 +1449,108 @@ impl UiState {
     }
 
     fn handle_key_list(&mut self, key: Key) -> UiCommand {
+        if key == Key::OpenSettings {
+            self.open_settings();
+            return UiCommand::None;
+        }
+        if key == Key::TogglePin {
+            if let Some(r) = self.results.get(self.list_sel)
+                && result_can_pin(r)
+            {
+                return UiCommand::TogglePinResult {
+                    name: r.name.clone(),
+                    target: r.target.clone(),
+                    kind: r.kind,
+                };
+            }
+            return UiCommand::None;
+        }
+        if matches!(key, Key::FocusNextRegion | Key::FocusPrevRegion) {
+            let regions = self.search_list_focus_regions();
+            self.cycle_focus_region(&regions, key == Key::FocusNextRegion);
+            return UiCommand::None;
+        }
+        // Normalize stale sub-region focus when results/chips changed underneath.
+        match self.focus_region {
+            FocusRegion::SearchListPinBtn
+                if !self.results.get(self.list_sel).is_some_and(result_can_pin) =>
+            {
+                self.focus_region = FocusRegion::Primary;
+            }
+            FocusRegion::SearchListRecentChip(idx)
+                if !self.recent_chips_visible() || idx >= self.visible_recent_count() =>
+            {
+                self.focus_region = FocusRegion::Primary;
+            }
+            _ => {}
+        }
+        match self.focus_region {
+            FocusRegion::SearchListGear => match key {
+                Key::Enter | Key::Char(' ') => {
+                    self.open_settings();
+                    return UiCommand::None;
+                }
+                Key::Escape => {
+                    self.focus_region = FocusRegion::Primary;
+                    return UiCommand::None;
+                }
+                Key::Backspace | Key::Char(_) => {
+                    self.focus_region = FocusRegion::Primary;
+                }
+                _ => return UiCommand::None,
+            },
+            FocusRegion::SearchListPinBtn => match key {
+                Key::Enter | Key::Char(' ') => {
+                    if let Some(r) = self.results.get(self.list_sel)
+                        && result_can_pin(r)
+                    {
+                        return UiCommand::TogglePinResult {
+                            name: r.name.clone(),
+                            target: r.target.clone(),
+                            kind: r.kind,
+                        };
+                    }
+                    return UiCommand::None;
+                }
+                Key::Escape => {
+                    self.focus_region = FocusRegion::Primary;
+                    return UiCommand::None;
+                }
+                Key::Up | Key::Down | Key::Home | Key::End | Key::Backspace | Key::Char(_) => {
+                    self.focus_region = FocusRegion::Primary;
+                }
+                _ => return UiCommand::None,
+            },
+            FocusRegion::SearchListRecentChip(idx) => match key {
+                Key::Left => {
+                    if idx > 0 {
+                        self.focus_region = FocusRegion::SearchListRecentChip(idx - 1);
+                    }
+                    return UiCommand::None;
+                }
+                Key::Right => {
+                    if idx + 1 < self.visible_recent_count() {
+                        self.focus_region = FocusRegion::SearchListRecentChip(idx + 1);
+                    }
+                    return UiCommand::None;
+                }
+                Key::Enter | Key::Char(' ') => {
+                    if let Some(q) = self.recent_searches.get(idx).cloned() {
+                        return self.apply_query(q);
+                    }
+                    return UiCommand::None;
+                }
+                Key::Up | Key::Escape => {
+                    self.focus_region = FocusRegion::Primary;
+                    return UiCommand::None;
+                }
+                Key::Backspace | Key::Char(_) => {
+                    self.focus_region = FocusRegion::Primary;
+                }
+                _ => return UiCommand::None,
+            },
+            _ => {}
+        }
         match key {
             Key::Escape => {
                 if self.pending_confirm_target.is_some() {
@@ -1331,6 +1570,10 @@ impl UiState {
             }
             Key::Down => {
                 self.pending_confirm_target = None;
+                if self.results.is_empty() && self.recent_chips_visible() {
+                    self.focus_region = FocusRegion::SearchListRecentChip(0);
+                    return UiCommand::None;
+                }
                 if self.list_sel + 1 < self.results.len() {
                     self.list_sel += 1;
                     self.ensure_list_visible();
@@ -1658,6 +1901,7 @@ impl UiState {
         if let Some(row) = nav {
             self.settings_focus = Some(row);
             self.settings_focus_visible = true;
+            self.keyboard_focus_visible = true;
             self.ensure_settings_visible();
             return UiCommand::None;
         }
@@ -1669,12 +1913,53 @@ impl UiState {
         };
         // Touching the anchored row with the keyboard reveals the ring on that row too.
         self.settings_focus_visible = true;
+        self.keyboard_focus_visible = true;
         self.ensure_settings_visible();
 
         let prev_autostart = self.settings.autostart;
         let changed = match focus {
             0 => match key {
-                Key::Left | Key::Right | Key::Enter => {
+                Key::Right => {
+                    if self.settings_hotkey_custom_focused
+                        || matches!(self.settings.hotkey, HotkeyMode::Custom { .. })
+                    {
+                        self.settings_hotkey_custom_focused = false;
+                        self.settings.hotkey = HotkeyMode::AltSpace;
+                        true
+                    } else if self.settings.hotkey == HotkeyMode::AltSpace {
+                        self.settings.hotkey = HotkeyMode::DoubleCtrl;
+                        true
+                    } else {
+                        self.settings_hotkey_custom_focused = true;
+                        false
+                    }
+                }
+                Key::Left => {
+                    if self.settings_hotkey_custom_focused
+                        || matches!(self.settings.hotkey, HotkeyMode::Custom { .. })
+                    {
+                        self.settings_hotkey_custom_focused = false;
+                        self.settings.hotkey = HotkeyMode::DoubleCtrl;
+                        true
+                    } else if self.settings.hotkey == HotkeyMode::DoubleCtrl {
+                        self.settings.hotkey = HotkeyMode::AltSpace;
+                        true
+                    } else {
+                        self.settings_hotkey_custom_focused = true;
+                        false
+                    }
+                }
+                Key::Tab => {
+                    self.settings_hotkey_custom_focused = !self.settings_hotkey_custom_focused;
+                    false
+                }
+                Key::Enter => {
+                    if self.settings_hotkey_custom_focused
+                        || matches!(self.settings.hotkey, HotkeyMode::Custom { .. })
+                    {
+                        self.hotkey_recording = !self.hotkey_recording;
+                        return UiCommand::SetHotkeyRecording(self.hotkey_recording);
+                    }
                     self.settings.hotkey = match self.settings.hotkey {
                         HotkeyMode::AltSpace => HotkeyMode::DoubleCtrl,
                         HotkeyMode::DoubleCtrl | HotkeyMode::Custom { .. } => HotkeyMode::AltSpace,
@@ -1920,6 +2205,93 @@ impl UiState {
         if self.web_engine_form.is_some() {
             return self.handle_key_web_engine_form(key);
         }
+        if matches!(
+            key,
+            Key::FocusNextRegion | Key::FocusPrevRegion | Key::Tab | Key::PrevTab
+        ) {
+            let regions = self.web_engines_focus_regions();
+            let forward = matches!(key, Key::FocusNextRegion | Key::Tab);
+            self.cycle_focus_region(&regions, forward);
+            return UiCommand::None;
+        }
+        // Normalize stale action focus if the selected engine changed capabilities.
+        if let FocusRegion::WebEnginesAction(a) = self.focus_region
+            && !self.web_engine_action_enabled(a)
+        {
+            self.focus_region = WebEngineAction::ALL
+                .into_iter()
+                .find(|&act| self.web_engine_action_enabled(act))
+                .map_or(FocusRegion::Primary, FocusRegion::WebEnginesAction);
+        }
+        match self.focus_region {
+            FocusRegion::WebEnginesResetBtn => match key {
+                Key::Enter | Key::Char(' ') => return self.trigger_web_engine_reset(),
+                Key::Escape => {
+                    if self.pending_web_engine_confirm.is_some() {
+                        self.pending_web_engine_confirm = None;
+                    } else {
+                        self.focus_region = FocusRegion::Primary;
+                    }
+                    return UiCommand::None;
+                }
+                Key::Left | Key::Right => {
+                    self.focus_region = FocusRegion::WebEnginesAddBtn;
+                    return UiCommand::None;
+                }
+                _ => {}
+            },
+            FocusRegion::WebEnginesAddBtn => match key {
+                Key::Enter | Key::Char(' ') => {
+                    self.pending_web_engine_confirm = None;
+                    self.web_engine_error = None;
+                    self.focus_region = FocusRegion::Primary;
+                    self.web_engine_form = Some(WebEngineForm::new_empty());
+                    return UiCommand::None;
+                }
+                Key::Escape => {
+                    self.focus_region = FocusRegion::Primary;
+                    return UiCommand::None;
+                }
+                Key::Left | Key::Right => {
+                    self.focus_region = FocusRegion::WebEnginesResetBtn;
+                    return UiCommand::None;
+                }
+                _ => {}
+            },
+            FocusRegion::WebEnginesAction(cur_action) => match key {
+                Key::Left | Key::Right => {
+                    let enabled: Vec<WebEngineAction> = WebEngineAction::ALL
+                        .into_iter()
+                        .filter(|&a| self.web_engine_action_enabled(a))
+                        .collect();
+                    if let Some(pos) = enabled.iter().position(|&a| a == cur_action) {
+                        let next = if key == Key::Right {
+                            (pos + 1) % enabled.len()
+                        } else {
+                            (pos + enabled.len() - 1) % enabled.len()
+                        };
+                        self.focus_region = FocusRegion::WebEnginesAction(enabled[next]);
+                    }
+                    return UiCommand::None;
+                }
+                Key::Enter | Key::Char(' ') => {
+                    return self.trigger_web_engine_action(cur_action);
+                }
+                Key::Escape => {
+                    if self.pending_web_engine_confirm.is_some() {
+                        self.pending_web_engine_confirm = None;
+                    } else {
+                        self.focus_region = FocusRegion::Primary;
+                    }
+                    return UiCommand::None;
+                }
+                Key::Up | Key::Down => {
+                    self.focus_region = FocusRegion::Primary;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
         match key {
             Key::Escape => {
                 if self.pending_web_engine_confirm.is_some() {
@@ -1927,6 +2299,7 @@ impl UiState {
                     return UiCommand::None;
                 }
                 self.web_engine_error = None;
+                self.focus_region = FocusRegion::Primary;
                 self.view = ViewMode::Settings;
                 UiCommand::None
             }
@@ -1961,15 +2334,16 @@ impl UiState {
             Key::MoveUp => self.trigger_web_engine_action(WebEngineAction::MoveUp),
             Key::MoveDown => self.trigger_web_engine_action(WebEngineAction::MoveDown),
             Key::Delete => self.trigger_web_engine_action(WebEngineAction::Delete),
-            Key::Char('n' | 'N' | '+') => {
+            Key::WebEngineAdd => {
                 self.pending_web_engine_confirm = None;
                 self.web_engine_error = None;
+                self.focus_region = FocusRegion::Primary;
                 self.web_engine_form = Some(WebEngineForm::new_empty());
                 UiCommand::None
             }
             Key::Char(' ') => self.trigger_web_engine_action(WebEngineAction::ToggleEnabled),
-            Key::Char('d' | 'D') => self.trigger_web_engine_action(WebEngineAction::SetDefault),
-            Key::Char('r' | 'R') => self.trigger_web_engine_reset(),
+            Key::WebEngineSetDefault => self.trigger_web_engine_action(WebEngineAction::SetDefault),
+            Key::WebEngineReset => self.trigger_web_engine_reset(),
             Key::Enter => match self.pending_web_engine_confirm {
                 Some(WebEngineConfirm::Reset) => {
                     self.pending_web_engine_confirm = None;
@@ -3698,24 +4072,27 @@ mod tests {
         assert_eq!(s.pending_web_engine_confirm, None);
         assert!(s.web_engine_form.is_none());
 
-        // Arm Reset via 'r', verify footer prompt, then cancel by opening Add form via 'n'.
-        assert_eq!(s.handle_key(Key::Char('r')), UiCommand::None);
+        // Arm Reset via Ctrl+R, verify footer prompt, then cancel by opening Add form via Ctrl+N.
+        assert_eq!(s.handle_key(Key::WebEngineReset), UiCommand::None);
         assert_eq!(s.pending_web_engine_confirm, Some(WebEngineConfirm::Reset));
         assert!(web_engine_footer_hint(&s).contains("确认恢复默认"));
-        assert_eq!(s.handle_key(Key::Char('n')), UiCommand::None);
+        assert_eq!(s.handle_key(Key::WebEngineAdd), UiCommand::None);
         assert_eq!(s.pending_web_engine_confirm, None);
         assert!(s.web_engine_form.is_some());
 
-        // Close form, arm Reset via 'r', and confirm with Enter.
+        // Close form, arm Reset via Ctrl+R, and confirm with Enter.
         assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
         assert!(s.web_engine_form.is_none());
-        assert_eq!(s.handle_key(Key::Char('r')), UiCommand::None);
+        assert_eq!(s.handle_key(Key::WebEngineReset), UiCommand::None);
         assert_eq!(s.handle_key(Key::Enter), UiCommand::ResetWebEngines);
         assert_eq!(s.pending_web_engine_confirm, None);
 
-        // Arm Reset via 'r' and confirm with second 'r'.
-        assert_eq!(s.handle_key(Key::Char('r')), UiCommand::None);
-        assert_eq!(s.handle_key(Key::Char('r')), UiCommand::ResetWebEngines);
+        // Arm Reset via Ctrl+R and confirm with second Ctrl+R.
+        assert_eq!(s.handle_key(Key::WebEngineReset), UiCommand::None);
+        assert_eq!(
+            s.handle_key(Key::WebEngineReset),
+            UiCommand::ResetWebEngines
+        );
         assert_eq!(s.pending_web_engine_confirm, None);
     }
 
@@ -3724,12 +4101,20 @@ mod tests {
         let mut s = UiState::default();
         s.open_web_engines();
 
-        // Default footer hint lists keyboard shortcuts.
+        // Default footer hint lists modifier-gated keyboard shortcuts.
         let hint = web_engine_footer_hint(&s);
-        assert!(hint.contains("N 添加"));
+        assert!(hint.contains("Ctrl+N 添加"));
         assert!(hint.contains("Space 启停"));
+        assert!(hint.contains("Ctrl+D 默认"));
         assert!(hint.contains("Del 删除"));
-        assert!(hint.contains("R 重置"));
+        assert!(hint.contains("Ctrl+R 重置"));
+
+        // Unguarded single-character shortcuts must be no-ops (WCAG 2.2 SC 2.1.4).
+        for ch in ['n', 'N', '+', 'd', 'D', 'r', 'R'] {
+            assert_eq!(s.handle_key(Key::Char(ch)), UiCommand::None);
+            assert!(s.web_engine_form.is_none());
+            assert_eq!(s.pending_web_engine_confirm, None);
+        }
 
         // MoveUp at index 0 is a no-op; MoveDown at last index is a no-op.
         assert_eq!(s.web_engine_sel, 0);
@@ -3738,13 +4123,13 @@ mod tests {
         assert_eq!(s.web_engine_sel, s.web_engines.len() - 1);
         assert_eq!(s.handle_key(Key::MoveDown), UiCommand::None);
 
-        // '+' opens add form, Escape closes it.
-        assert_eq!(s.handle_key(Key::Char('+')), UiCommand::None);
+        // Ctrl+N opens add form, Escape closes it.
+        assert_eq!(s.handle_key(Key::WebEngineAdd), UiCommand::None);
         assert!(s.web_engine_form.is_some());
         assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
         assert!(s.web_engine_form.is_none());
 
-        // Select index 1: Space toggles enabled, 'd' sets default, MoveUp/MoveDown reorder.
+        // Select index 1: Space toggles enabled, Ctrl+D sets default, MoveUp/MoveDown reorder.
         s.handle_key(Key::Home);
         s.handle_key(Key::Down);
         let id1 = s.web_engines[1].id;
@@ -3756,7 +4141,7 @@ mod tests {
             }
         );
         assert_eq!(
-            s.handle_key(Key::Char('d')),
+            s.handle_key(Key::WebEngineSetDefault),
             UiCommand::SetDefaultWebEngine(id1)
         );
         let expected_up = vec![
@@ -4183,5 +4568,223 @@ mod tests {
         // Esc also returns to Settings.
         assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
         assert_eq!(s.view, ViewMode::Settings);
+    }
+
+    fn mk_a11y_state() -> UiState {
+        let mut s = UiState::default();
+        s.set_shortcuts(vec![
+            crate::model::Shortcut {
+                id: 1,
+                name: "App A".into(),
+                target: r"C:\Apps\a.exe".into(),
+                kind: ShortcutKind::App,
+                icon_path: None,
+                sort_order: 0,
+                grid_col: Some(0),
+                grid_row: Some(0),
+                use_count: 0,
+                last_used: None,
+                created_at: 0,
+            },
+            crate::model::Shortcut {
+                id: 2,
+                name: "App B".into(),
+                target: r"C:\Apps\b.exe".into(),
+                kind: ShortcutKind::App,
+                icon_path: None,
+                sort_order: 1,
+                grid_col: Some(1),
+                grid_row: Some(0),
+                use_count: 0,
+                last_used: None,
+                created_at: 0,
+            },
+        ]);
+        s
+    }
+
+    #[test]
+    fn focus_visible_sets_on_keyboard_and_clears_on_pointer_click() {
+        let mut s = mk_a11y_state();
+        assert!(!s.keyboard_focus_visible);
+
+        // Keyboard navigation reveals focus-visible rings.
+        assert_eq!(s.handle_key(Key::Right), UiCommand::None);
+        assert!(s.keyboard_focus_visible);
+        assert!(s.is_grid_shortcut_focused(1));
+
+        // Pointer click clears keyboard_focus_visible.
+        let (win_w, win_h) = s.window_size();
+        let gear = gear_btn_rect_for_size(win_w, win_h);
+        let _ = s.handle_click((gear.left + gear.right) / 2, (gear.top + gear.bottom) / 2);
+        assert_eq!(s.view, ViewMode::Settings);
+        assert!(!s.keyboard_focus_visible);
+    }
+
+    #[test]
+    fn grid_f6_cycles_tiles_gear_and_optional_update_chip() {
+        let mut s = mk_a11y_state();
+        assert_eq!(s.focus_region, FocusRegion::Primary);
+
+        // Without pending update: Primary -> GridGear -> Primary.
+        assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::GridGear);
+        assert!(s.focus_visible_on(FocusRegion::GridGear));
+        assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::Primary);
+
+        // With pending update: Primary -> GridUpdateChip -> GridGear -> Primary.
+        s.update_status = crate::updater::UpdateStatus::Available(crate::updater::UpdateInfo {
+            version: "9.9.9".into(),
+            html_url: "https://example.com/release".into(),
+            installer_name: "rs-launcher-setup.exe".into(),
+            installer_url: "https://example.com/setup.exe".into(),
+            installer_sha256: Some("0".repeat(64)),
+            notes: String::new(),
+        });
+        assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::GridUpdateChip);
+        assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::GridGear);
+        // Shift+F6 reverses back to GridUpdateChip.
+        assert_eq!(s.handle_key(Key::FocusPrevRegion), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::GridUpdateChip);
+        // Enter on GridUpdateChip opens Settings focused on the update row.
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Settings);
+        assert_eq!(s.settings_focus, Some(7));
+    }
+
+    #[test]
+    fn grid_ctrl_comma_opens_settings_and_ctrl_arrow_reorders_tiles() {
+        let mut s = mk_a11y_state();
+        s.grid_sel = 0;
+
+        // Ctrl+Right moves tile 0 from (0,0) to (0,1).
+        assert_eq!(
+            s.handle_key(Key::MoveRight),
+            UiCommand::MoveGridTile {
+                src: 0,
+                dst_row: 0,
+                dst_col: 1,
+            }
+        );
+        // Ctrl+Left at col 0 is out of bounds -> None.
+        assert_eq!(s.handle_key(Key::MoveLeft), UiCommand::None);
+
+        // Ctrl+, opens Settings from Grid.
+        assert_eq!(s.handle_key(Key::OpenSettings), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Settings);
+    }
+
+    #[test]
+    fn search_list_f6_and_ctrl_p_reach_pin_button_and_recent_chips() {
+        let mut s = mk_a11y_state();
+        s.recent_searches = vec!["alpha".into(), "beta".into()];
+        s.query = "hello".into();
+        s.view = ViewMode::SearchList;
+        s.set_results(vec![mk_app("Notepad", r"C:\Windows\notepad.exe")]);
+
+        // Ctrl+P toggles pin on the selected pinnable result.
+        assert_eq!(
+            s.handle_key(Key::TogglePin),
+            UiCommand::TogglePinResult {
+                name: "Notepad".into(),
+                target: r"C:\Windows\notepad.exe".into(),
+                kind: ShortcutKind::App,
+            }
+        );
+
+        // F6 cycles Primary -> SearchListPinBtn -> SearchListGear -> Primary.
+        assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::SearchListPinBtn);
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::TogglePinResult {
+                name: "Notepad".into(),
+                target: r"C:\Windows\notepad.exe".into(),
+                kind: ShortcutKind::App,
+            }
+        );
+        assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::SearchListGear);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Settings);
+
+        // Empty SearchList with recent chips: F6 reaches RecentChip(0), Right moves to RecentChip(1), Enter fills query.
+        s.reset_for_show();
+        s.query = "nomatch".into();
+        s.view = ViewMode::SearchList;
+        s.set_results(vec![]);
+        assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::SearchListRecentChip(0));
+        assert_eq!(s.handle_key(Key::Right), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::SearchListRecentChip(1));
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::QueryChanged("beta".into())
+        );
+        assert_eq!(s.query, "beta");
+    }
+
+    #[test]
+    fn settings_row0_custom_hotkey_keyboard_recording_and_scroll_sync() {
+        let mut s = mk_a11y_state();
+        s.open_settings();
+        s.settings_focus = Some(0);
+        s.settings.hotkey = HotkeyMode::AltSpace;
+
+        // Right moves AltSpace -> DoubleCtrl -> Custom button focus.
+        assert!(matches!(
+            s.handle_key(Key::Right),
+            UiCommand::UpdateSettings { .. }
+        ));
+        assert_eq!(s.settings.hotkey, HotkeyMode::DoubleCtrl);
+        assert!(!s.settings_hotkey_custom_focused);
+
+        assert_eq!(s.handle_key(Key::Right), UiCommand::None);
+        assert!(s.settings_hotkey_custom_focused);
+
+        // Enter on Custom starts hotkey recording.
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::SetHotkeyRecording(true)
+        );
+        assert!(s.hotkey_recording);
+
+        // Escape cancels recording without leaving Settings.
+        assert_eq!(
+            s.handle_key(Key::Escape),
+            UiCommand::SetHotkeyRecording(false)
+        );
+        assert!(!s.hotkey_recording);
+        assert_eq!(s.view, ViewMode::Settings);
+
+        // End jumps to the last row and scrolls settings_scroll into view.
+        assert_eq!(s.handle_key(Key::End), UiCommand::None);
+        assert_eq!(s.settings_focus, Some(SETTINGS_ROW_COUNT - 1));
+        assert!(s.settings_scroll > 0);
+        assert_eq!(s.handle_key(Key::Home), UiCommand::None);
+        assert_eq!(s.settings_focus, Some(0));
+        assert_eq!(s.settings_scroll, 0);
+    }
+
+    #[test]
+    fn web_engines_f6_reaches_action_bar_reset_and_add_buttons() {
+        let mut s = mk_a11y_state();
+        s.open_web_engines();
+        assert_eq!(s.focus_region, FocusRegion::Primary);
+
+        // F6 moves to the first enabled action button.
+        assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
+        assert!(matches!(s.focus_region, FocusRegion::WebEnginesAction(_)));
+
+        // F6 moves to Reset button, then Add button, then back to Primary.
+        assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::WebEnginesResetBtn);
+        assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::WebEnginesAddBtn);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert!(s.web_engine_form.is_some());
     }
 }

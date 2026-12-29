@@ -11,8 +11,8 @@ use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
-    F_ICON_LARGE, F_SUB, centered_square_rect, draw_footer, draw_item_icon, draw_scrollbar,
-    draw_search_bar, draw_text, fill_round, resolve_icon_src, stroke_round,
+    F_ICON_LARGE, F_SUB, centered_square_rect, draw_focus_ring, draw_footer, draw_item_icon,
+    draw_scrollbar, draw_search_bar, draw_text, fill_round, resolve_icon_src, stroke_round,
 };
 use crate::ui_state::{self, GRID_PAD, RADIUS_ITEM, Rect};
 
@@ -75,10 +75,15 @@ unsafe fn draw_add_tile(
     cell: Rect,
     is_hover: bool,
 ) {
-    if is_hover {
-        fill_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.hover);
+    if ctx.state.is_grid_add_tile_focused() {
+        fill_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.grid_sel);
+        draw_focus_ring(g, ctx, cell, RADIUS_ITEM);
+    } else {
+        if is_hover {
+            fill_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.hover);
+        }
+        stroke_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.dashed, 1.2, true);
     }
-    stroke_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.dashed, 1.2, true);
     // Share the shortcut tiles' icon box (top+8, 34px tall) so the plus and the labels line up
     // across the row. The 24px MDL2 "Add" ink is ~27x24px and carries the same optical weight
     // as the neighbouring 28px app icons; the 15px glyph looked undersized next to them.
@@ -137,6 +142,9 @@ unsafe fn draw_shortcut_tile(
             1.0,
             false,
         );
+        if ctx.state.is_grid_shortcut_focused(idx) {
+            draw_focus_ring(g, ctx, cell, RADIUS_ITEM);
+        }
     } else if is_hover {
         fill_round(g, ctx, cell, RADIUS_ITEM, ctx.pal.hover);
     }

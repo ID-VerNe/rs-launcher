@@ -252,6 +252,20 @@ pub enum WebEngineHit {
     FormCancel,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FocusRegion {
+    #[default]
+    Primary,
+    GridUpdateChip,
+    GridGear,
+    SearchListPinBtn,
+    SearchListRecentChip(usize),
+    SearchListGear,
+    WebEnginesResetBtn,
+    WebEnginesAddBtn,
+    WebEnginesAction(WebEngineAction),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinAppSource {
     StartMenu,
@@ -329,11 +343,27 @@ pub enum Key {
     Tab,
     NextTab,
     PrevTab,
+    /// Move focus forward to the next view-scoped region (`F6`).
+    FocusNextRegion,
+    /// Move focus backward to the previous view-scoped region (`Shift+F6`).
+    FocusPrevRegion,
+    /// Open Settings from Grid or SearchList (`Ctrl+,`).
+    OpenSettings,
+    /// Toggle pin on the selected pinnable SearchList result (`Ctrl+P`).
+    TogglePin,
     Escape,
     Backspace,
     Delete,
     MoveUp,
     MoveDown,
+    MoveLeft,
+    MoveRight,
+    /// Add a new web search engine (`Ctrl+N`).
+    WebEngineAdd,
+    /// Set the selected web search engine as default (`Ctrl+D`).
+    WebEngineSetDefault,
+    /// Reset web search engines to built-in defaults (`Ctrl+R`).
+    WebEngineReset,
     Home,
     End,
     Char(char),
@@ -356,6 +386,11 @@ pub enum UiCommand {
         target: String,
         kind: ShortcutKind,
         shortcut_id: Option<i64>,
+    },
+    MoveGridTile {
+        src: usize,
+        dst_row: usize,
+        dst_col: usize,
     },
     ExecuteAction {
         action: ActionItem,

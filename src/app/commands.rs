@@ -1003,6 +1003,13 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                 spawn_apps_scan(hwnd);
             }
         }
+        UiCommand::MoveGridTile {
+            src,
+            dst_row,
+            dst_col,
+        } => {
+            crate::apply_grid_tile_move(src, (dst_row, dst_col));
+        }
     }
 }
 

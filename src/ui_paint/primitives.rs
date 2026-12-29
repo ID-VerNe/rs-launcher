@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx};
 use crate::model::ShortcutKind;
 use crate::theme::{Palette, Rgb};
 use crate::ui_state::{
-    self, BACK_BTN_RECT, RADIUS_BADGE, RADIUS_ITEM, Rect, SEARCH_RADIUS, ViewMode,
+    self, BACK_BTN_RECT, FocusRegion, RADIUS_BADGE, RADIUS_ITEM, Rect, SEARCH_RADIUS, ViewMode,
 };
 
 use super::PaintCtx;
@@ -287,6 +287,14 @@ pub(crate) unsafe fn stroke_round(
     GdipDeletePath(path);
 }
 
+/// Draws a keyboard-only (`:focus-visible`) rounded focus ring in `ctx.pal.accent`.
+pub(crate) unsafe fn draw_focus_ring(g: *mut GpGraphics, ctx: &PaintCtx<'_>, r: Rect, radius: i32) {
+    if !ctx.state.keyboard_focus_visible {
+        return;
+    }
+    stroke_round(g, ctx, r, radius, ctx.pal.accent, 1.6, false);
+}
+
 pub(crate) unsafe fn fill_circle(g: *mut GpGraphics, x: f32, y: f32, d: f32, c: Rgb) {
     let mut brush: *mut GpSolidFill = null_mut();
     if GdipCreateSolidFill(Palette::to_argb(c, 255), &mut brush) == 0 && !brush.is_null() {
@@ -434,6 +442,16 @@ fn has_query_param(query: &str, key: &str, val: &str) -> bool {
     })
 }
 
+const BADGE_FG_LIGHT: Rgb = (255, 255, 255);
+
+fn badge_colors(pal: &Palette, bg: Rgb) -> (Rgb, Rgb) {
+    if pal.is_high_contrast {
+        (pal.accent, pal.accent_text)
+    } else {
+        (bg, BADGE_FG_LIGHT)
+    }
+}
+
 fn url_badge_spec(target: &str) -> (Rgb, &'static str, bool) {
     let Some((host, path, query)) = parse_url_parts(target) else {
         return ((37, 99, 235), "\u{E774}", true);
@@ -442,11 +460,11 @@ fn url_badge_spec(target: &str) -> (Rgb, &'static str, bool) {
         && path.eq_ignore_ascii_case("/search")
         && has_query_param(query, "udm", "50")
     {
-        ((91, 92, 230), "AI", false)
+        ((79, 70, 229), "AI", false)
     } else if host_matches(&host, "google.com") {
-        ((66, 133, 244), "G", false)
+        ((26, 115, 232), "G", false)
     } else if host_matches(&host, "fanyi.baidu.com") {
-        ((31, 111, 235), "译", false)
+        ((29, 78, 216), "译", false)
     } else if host_matches(&host, "baidu.com") {
         ((41, 50, 225), "百", false)
     } else if host_matches(&host, "github.com") {
@@ -456,8 +474,44 @@ fn url_badge_spec(target: &str) -> (Rgb, &'static str, bool) {
     }
 }
 
+fn virtual_badge_spec(target: &str) -> Option<(&'static str, Rgb)> {
+    if target.starts_with("ms-settings:") {
+        Some(("\u{E713}", (29, 78, 216)))
+    } else if target.starts_with("calc:") {
+        Some(("\u{E8EF}", (4, 120, 87)))
+    } else if target.starts_with("cmd:") {
+        Some(("\u{E756}", (51, 65, 85)))
+    } else if target.starts_with("sys:") {
+        Some(match target {
+            "sys:lock" => ("\u{E72E}", (29, 78, 216)),
+            "sys:sleep" => ("\u{E708}", (67, 56, 202)),
+            "sys:hibernate" => ("\u{E823}", (109, 40, 217)),
+            "sys:restart" => ("\u{E777}", (180, 83, 9)),
+            "sys:shutdown" => ("\u{E7E8}", (185, 28, 28)),
+            "sys:signout" => ("\u{F3B1}", (194, 65, 12)),
+            "sys:recycle-open" => ("\u{E74D}", (4, 120, 87)),
+            "sys:recycle-empty" => ("\u{E74D}", (185, 28, 28)),
+            _ => ("\u{E7E8}", (51, 65, 85)),
+        })
+    } else if target.starts_with("win:") {
+        Some(("\u{E737}", (29, 78, 216)))
+    } else {
+        None
+    }
+}
+
+fn fallback_kind_badge_colors(pal: &Palette, kind: ShortcutKind) -> (Rgb, Rgb) {
+    match kind {
+        ShortcutKind::App => (pal.accent, pal.accent_text),
+        ShortcutKind::Url => badge_colors(pal, (37, 99, 235)),
+        ShortcutKind::Folder => badge_colors(pal, (180, 83, 9)),
+        ShortcutKind::File => badge_colors(pal, (71, 85, 105)),
+    }
+}
+
 unsafe fn draw_url_badge(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>, r: Rect, target: &str) {
-    let (bg, label, is_glyph) = url_badge_spec(target);
+    let (raw_bg, label, is_glyph) = url_badge_spec(target);
+    let (bg, fg) = badge_colors(ctx.pal, raw_bg);
     fill_round(g, ctx, r, RADIUS_BADGE, bg);
     let font = if is_glyph {
         ctx.fonts[F_ICON]
@@ -469,7 +523,7 @@ unsafe fn draw_url_badge(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>, r: Rec
     draw_text(
         dc,
         font,
-        ctx.pal.accent_text,
+        fg,
         ctx.rect(r),
         label,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
@@ -488,35 +542,13 @@ pub(crate) unsafe fn draw_item_icon(
     name: &str,
     large: bool,
 ) {
-    let virtual_badge = if target.starts_with("ms-settings:") {
-        Some(("\u{E713}", (59, 130, 246)))
-    } else if target.starts_with("calc:") {
-        Some(("\u{E8EF}", (16, 185, 129)))
-    } else if target.starts_with("cmd:") {
-        Some(("\u{E756}", (51, 65, 85)))
-    } else if target.starts_with("sys:") {
-        Some(match target {
-            "sys:lock" => ("\u{E72E}", (59, 130, 246)),
-            "sys:sleep" => ("\u{E708}", (99, 102, 241)),
-            "sys:hibernate" => ("\u{E823}", (139, 92, 246)),
-            "sys:restart" => ("\u{E777}", (217, 119, 6)),
-            "sys:shutdown" => ("\u{E7E8}", (220, 38, 38)),
-            "sys:signout" => ("\u{F3B1}", (234, 88, 12)),
-            "sys:recycle-open" => ("\u{E74D}", (16, 185, 129)),
-            "sys:recycle-empty" => ("\u{E74D}", (220, 38, 38)),
-            _ => ("\u{E7E8}", (51, 65, 85)),
-        })
-    } else if target.starts_with("win:") {
-        Some(("\u{E737}", (59, 130, 246)))
-    } else {
-        None
-    };
-    if let Some((glyph, bg)) = virtual_badge {
+    if let Some((glyph, raw_bg)) = virtual_badge_spec(target) {
+        let (bg, fg) = badge_colors(ctx.pal, raw_bg);
         fill_round(g, ctx, r, RADIUS_BADGE, bg);
         draw_text(
             dc,
             ctx.fonts[F_ICON],
-            ctx.pal.accent_text,
+            fg,
             ctx.rect(r),
             glyph,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
@@ -544,12 +576,7 @@ pub(crate) unsafe fn draw_item_icon(
         draw_url_badge(dc, g, ctx, r, target);
         return;
     }
-    let bg = match kind {
-        ShortcutKind::Url => (59, 130, 246),
-        ShortcutKind::Folder => (245, 158, 11),
-        ShortcutKind::File => (100, 116, 139),
-        ShortcutKind::App => ctx.pal.accent,
-    };
+    let (bg, fg) = fallback_kind_badge_colors(ctx.pal, kind);
     fill_round(g, ctx, r, RADIUS_BADGE, bg);
     let ch = name
         .chars()
@@ -559,7 +586,7 @@ pub(crate) unsafe fn draw_item_icon(
     draw_text(
         dc,
         ctx.fonts[F_NAME],
-        ctx.pal.accent_text,
+        fg,
         ctx.rect(r),
         &ch,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
@@ -871,10 +898,18 @@ pub(crate) unsafe fn draw_footer(
             "\u{E713}",
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
+        if ctx.state.focus_visible_on(FocusRegion::GridGear)
+            || ctx.state.focus_visible_on(FocusRegion::SearchListGear)
+        {
+            draw_focus_ring(g, ctx, gear_r, RADIUS_ITEM);
+        }
     }
 
     if let Some(c) = chip {
         draw_button(dc, g, ctx, c, "新版本", true, false);
+        if ctx.state.focus_visible_on(FocusRegion::GridUpdateChip) {
+            draw_focus_ring(g, ctx, c.inset(-2, -2), RADIUS_ITEM + 2);
+        }
     }
 
     if let Some(b) = temp_badge {
@@ -1299,5 +1334,82 @@ mod tests {
         assert!((clamp_round_radius(100.0, 40.0, 0.0) - 0.5).abs() < 1e-6);
         assert!((clamp_round_radius(100.0, 40.0, -5.0) - 0.5).abs() < 1e-6);
         assert!((clamp_round_radius(0.0, 0.0, 10.0) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn badges_meet_wcag_aa_contrast_and_high_contrast_overrides_decorative_fills() {
+        use super::{badge_colors, fallback_kind_badge_colors, url_badge_spec, virtual_badge_spec};
+        use crate::model::ShortcutKind;
+        use crate::theme::{HighContrastColors, Palette, contrast_ratio};
+
+        let hc = Palette::from_high_contrast_colors(HighContrastColors {
+            window: (0, 0, 0),
+            window_text: (255, 255, 255),
+            highlight: (26, 235, 255),
+            highlight_text: (0, 0, 0),
+            gray_text: (63, 242, 63),
+            btn_face: (0, 0, 0),
+            btn_text: (255, 255, 255),
+            hotlight: (255, 255, 0),
+        });
+
+        let url_samples = [
+            "https://www.google.com/search?q=rust&udm=50",
+            "https://google.com/maps",
+            "https://fanyi.baidu.com/#en/zh/hi",
+            "https://www.baidu.com/s?wd=test",
+            "https://github.com/ID-VerNe/rs-launcher",
+            "https://example.com/",
+        ];
+        let virtual_samples = [
+            "ms-settings:display",
+            "calc:42",
+            "cmd:dir",
+            "sys:lock",
+            "sys:sleep",
+            "sys:hibernate",
+            "sys:restart",
+            "sys:shutdown",
+            "sys:signout",
+            "sys:recycle-open",
+            "sys:recycle-empty",
+            "sys:other",
+            "win:123",
+        ];
+
+        for pal in [&Palette::LIGHT, &Palette::DARK, &hc] {
+            for url in url_samples {
+                let (raw_bg, _, is_glyph) = url_badge_spec(url);
+                let (bg, fg) = badge_colors(pal, raw_bg);
+                let min = if is_glyph { 3.0 } else { 4.5 };
+                let ratio = contrast_ratio(fg, bg);
+                assert!(ratio >= min, "url badge {url}: {ratio:.2} < {min}");
+                if pal.is_high_contrast {
+                    assert_eq!((bg, fg), (pal.accent, pal.accent_text));
+                }
+            }
+            for target in virtual_samples {
+                let (_, raw_bg) = virtual_badge_spec(target).unwrap();
+                let (bg, fg) = badge_colors(pal, raw_bg);
+                let ratio = contrast_ratio(fg, bg);
+                assert!(ratio >= 4.5, "virtual badge {target}: {ratio:.2} < 4.5");
+                if pal.is_high_contrast {
+                    assert_eq!((bg, fg), (pal.accent, pal.accent_text));
+                }
+            }
+            for kind in [
+                ShortcutKind::App,
+                ShortcutKind::Url,
+                ShortcutKind::Folder,
+                ShortcutKind::File,
+            ] {
+                let (bg, fg) = fallback_kind_badge_colors(pal, kind);
+                let ratio = contrast_ratio(fg, bg);
+                assert!(ratio >= 4.5, "fallback badge {kind:?}: {ratio:.2} < 4.5");
+                if pal.is_high_contrast {
+                    assert_eq!((bg, fg), (pal.accent, pal.accent_text));
+                }
+            }
+        }
     }
 }

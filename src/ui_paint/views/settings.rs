@@ -13,8 +13,9 @@ use crate::everything_mgr::EverythingStatus;
 use crate::model::{CommandShell, HotkeyMode, ThemeMode};
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
-    F_NAME, F_SMALL, F_TITLE, draw_back_button, draw_button, draw_button_ex, draw_footer,
-    draw_glyph_button, draw_scrollbar, draw_text, fill_circle, fill_round, stroke_round,
+    F_NAME, F_SMALL, F_TITLE, draw_back_button, draw_button, draw_button_ex, draw_focus_ring,
+    draw_footer, draw_glyph_button, draw_scrollbar, draw_text, fill_circle, fill_round,
+    stroke_round,
 };
 use crate::ui_state::{self, RADIUS_ITEM, RADIUS_PANEL, Rect};
 
@@ -50,19 +51,10 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         let r = shift(ui_state::settings_row_rect_w(row_idx, win_w));
         let focused = ctx.state.settings_row_focused(row_idx);
         fill_round(g, ctx, r, RADIUS_PANEL, ctx.pal.panel_bg);
-        stroke_round(
-            g,
-            ctx,
-            r,
-            RADIUS_PANEL,
-            if focused {
-                ctx.pal.accent
-            } else {
-                ctx.pal.border
-            },
-            if focused { 1.6 } else { 1.0 },
-            false,
-        );
+        stroke_round(g, ctx, r, RADIUS_PANEL, ctx.pal.border, 1.0, false);
+        if focused {
+            draw_focus_ring(g, ctx, r, RADIUS_PANEL);
+        }
         let right = text_right.max(r.left + 16);
         let tr = Rect::new(r.left + 16, r.top + 3, right, r.top + 20);
         let sr = Rect::new(r.left + 16, r.top + 20, right, r.bottom - 3);
@@ -143,15 +135,30 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         } else {
             std::borrow::Cow::Borrowed("自定义")
         };
+        let custom_rect = shift(ui_state::settings_hotkey_custom_btn_rect_w(win_w));
         draw_button(
             dc,
             g,
             ctx,
-            shift(ui_state::settings_hotkey_custom_btn_rect_w(win_w)),
+            custom_rect,
             &custom_label,
             ctx.state.hotkey_recording,
             !ctx.state.hotkey_recording && is_custom,
         );
+        if ctx.state.settings_row_focused(0) {
+            let sub_r = if ctx.state.settings_hotkey_custom_focused
+                || ctx.state.hotkey_recording
+                || is_custom
+            {
+                custom_rect
+            } else {
+                shift(ui_state::settings_hotkey_btn_rect_w(
+                    ctx.state.settings.hotkey,
+                    win_w,
+                ))
+            };
+            draw_focus_ring(g, ctx, sub_r.inset(-2, -2), RADIUS_ITEM + 2);
+        }
     }
 
     if row_vis(1) {
