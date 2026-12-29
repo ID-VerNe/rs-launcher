@@ -13,12 +13,12 @@ use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
     F_NAME, F_SMALL, F_SUB, F_TITLE, draw_back_button, draw_button, draw_button_ex, draw_caret,
-    draw_editable_text, draw_footer, draw_scrollbar, draw_text, fill_rect_gdi, fill_round,
-    stroke_round,
+    draw_editable_text, draw_focus_ring, draw_footer, draw_scrollbar, draw_text, fill_rect_gdi,
+    fill_round, stroke_round,
 };
 use crate::ui_state::{
-    self, RADIUS_BADGE, RADIUS_ITEM, RADIUS_PANEL, Rect, WebEngineAction, WebEngineField,
-    WebEngineForm,
+    self, FocusRegion, RADIUS_BADGE, RADIUS_ITEM, RADIUS_PANEL, Rect, WebEngineAction,
+    WebEngineField, WebEngineForm,
 };
 
 pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
@@ -58,11 +58,12 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         draw_form(dc, g, ctx, form);
     } else {
         let confirming_reset = ctx.state.is_confirming_web_engine_reset();
+        let reset_r = ui_state::web_engine_reset_btn_rect_w(win_w);
         draw_button(
             dc,
             g,
             ctx,
-            ui_state::web_engine_reset_btn_rect_w(win_w),
+            reset_r,
             if confirming_reset {
                 "确认恢复"
             } else {
@@ -71,15 +72,14 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             confirming_reset,
             false,
         );
-        draw_button(
-            dc,
-            g,
-            ctx,
-            ui_state::web_engine_add_btn_rect_w(win_w),
-            "+ 添加",
-            true,
-            false,
-        );
+        if ctx.state.focus_visible_on(FocusRegion::WebEnginesResetBtn) {
+            draw_focus_ring(g, ctx, reset_r.inset(-2, -2), RADIUS_ITEM + 2);
+        }
+        let add_r = ui_state::web_engine_add_btn_rect_w(win_w);
+        draw_button(dc, g, ctx, add_r, "+ 添加", true, false);
+        if ctx.state.focus_visible_on(FocusRegion::WebEnginesAddBtn) {
+            draw_focus_ring(g, ctx, add_r.inset(-2, -2), RADIUS_ITEM + 2);
+        }
         draw_list(dc, g, ctx);
     }
 }
@@ -251,6 +251,12 @@ unsafe fn draw_list(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             }
         };
         draw_button_ex(dc, g, ctx, r, label, confirming_delete, false, enabled);
+        if ctx
+            .state
+            .focus_visible_on(FocusRegion::WebEnginesAction(action))
+        {
+            draw_focus_ring(g, ctx, r.inset(-2, -2), RADIUS_ITEM + 2);
+        }
     }
 
     let footer = ui_state::web_engine_footer_hint(ctx.state);

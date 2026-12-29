@@ -34,9 +34,10 @@ use windows_sys::Win32::Graphics::GdiPlus::{GdiplusShutdown, GdiplusStartup, Gdi
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NUMPAD1,
-    VK_NUMPAD9, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_APPS, VK_BACK,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F6, VK_F10, VK_HOME, VK_LEFT, VK_LWIN,
+    VK_MENU, VK_NUMPAD1, VK_NUMPAD9, VK_OEM_COMMA, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_TAB,
+    VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -697,6 +698,38 @@ fn sync_search_after_edit(ui: &mut UiState, is_search: bool) -> UiCommand {
     UiCommand::QueryChanged(q)
 }
 
+unsafe fn dispatch_ui_key(hwnd: HWND, key: Key) {
+    if let Some((cmd, entered_settings)) = App::with(|app| {
+        let prev_view = app.ui.view;
+        let c = app.ui.handle_key(key);
+        let entered = prev_view != ViewMode::Settings && app.ui.view == ViewMode::Settings;
+        app.ensure_visible_icons();
+        app.invalidate();
+        (c, entered)
+    }) {
+        if entered_settings {
+            app::commands::spawn_everything_reconnect_probe(hwnd);
+        }
+        app::commands::handle_command(hwnd, cmd);
+        sync_window_size(hwnd);
+    }
+    app::win_util::update_ime_position(hwnd);
+}
+
+unsafe fn open_selected_grid_context_menu(hwnd: HWND) -> bool {
+    let idx = App::with(|app| {
+        (app.ui.view == ViewMode::Grid && app.ui.grid_sel < app.ui.shortcuts.len())
+            .then_some(app.ui.grid_sel)
+    })
+    .flatten();
+    if let Some(idx) = idx {
+        let anchor = app::tray_menu::grid_tile_context_anchor(hwnd, idx);
+        app::tray_menu::show_grid_context_menu_at(hwnd, idx, anchor);
+        return true;
+    }
+    false
+}
+
 unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
     let recording_hotkey =
         App::with(|app| app.ui.view == ViewMode::Settings && app.ui.hotkey_recording)
@@ -740,21 +773,15 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
         }
         let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
         let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+        if !ctrl && shift && vk == VK_F10 && open_selected_grid_context_menu(hwnd) {
+            return true;
+        }
         if !ctrl
             && !shift
             && let Some(offset) = quick_launch_digit_offset(vk)
             && App::with(|app| app.ui.view == ViewMode::SearchList).unwrap_or(false)
         {
-            if let Some(cmd) = App::with(|app| {
-                let c = app.ui.handle_key(Key::QuickLaunch(offset));
-                app.ensure_visible_icons();
-                app.invalidate();
-                c
-            }) {
-                app::commands::handle_command(hwnd, cmd);
-                sync_window_size(hwnd);
-            }
-            app::win_util::update_ime_position(hwnd);
+            dispatch_ui_key(hwnd, Key::QuickLaunch(offset));
             return true;
         }
         return false;
@@ -767,8 +794,65 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
     let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
     let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
 
+    if vk == VK_F6 && !ctrl {
+        dispatch_ui_key(
+            hwnd,
+            if shift {
+                Key::FocusPrevRegion
+            } else {
+                Key::FocusNextRegion
+            },
+        );
+        return true;
+    }
+    if (vk == VK_APPS || (vk == VK_F10 && shift && !ctrl)) && open_selected_grid_context_menu(hwnd)
+    {
+        return true;
+    }
+
     if ctrl {
         match vk {
+            VK_OEM_COMMA if !shift => {
+                dispatch_ui_key(hwnd, Key::OpenSettings);
+                return true;
+            }
+            x if x == b'P' as u16
+                && !shift
+                && App::with(|app| app.ui.view == ViewMode::SearchList).unwrap_or(false) =>
+            {
+                dispatch_ui_key(hwnd, Key::TogglePin);
+                return true;
+            }
+            x if (x == b'N' as u16 || x == b'D' as u16 || x == b'R' as u16)
+                && !shift
+                && App::with(|app| {
+                    app.ui.view == ViewMode::WebEngines && app.ui.web_engine_form.is_none()
+                })
+                .unwrap_or(false) =>
+            {
+                let key = if x == b'N' as u16 {
+                    Key::WebEngineAdd
+                } else if x == b'D' as u16 {
+                    Key::WebEngineSetDefault
+                } else {
+                    Key::WebEngineReset
+                };
+                dispatch_ui_key(hwnd, key);
+                return true;
+            }
+            VK_LEFT | VK_RIGHT
+                if !shift && App::with(|app| app.ui.view == ViewMode::Grid).unwrap_or(false) =>
+            {
+                dispatch_ui_key(
+                    hwnd,
+                    if vk == VK_LEFT {
+                        Key::MoveLeft
+                    } else {
+                        Key::MoveRight
+                    },
+                );
+                return true;
+            }
             x if x == b'A' as u16 => {
                 App::with(|app| {
                     if let Some((s, edit, _, _)) = active_input_edit_mut(&mut app.ui) {
@@ -1030,16 +1114,7 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
         }
         return true;
     }
-    if let Some(cmd) = App::with(|app| {
-        let c = app.ui.handle_key(key);
-        app.ensure_visible_icons();
-        app.invalidate();
-        c
-    }) {
-        app::commands::handle_command(hwnd, cmd);
-        sync_window_size(hwnd);
-    }
-    app::win_util::update_ime_position(hwnd);
+    dispatch_ui_key(hwnd, key);
     true
 }
 
@@ -1378,6 +1453,18 @@ unsafe fn on_char(hwnd: HWND, unit: u16) {
     }
 }
 
+pub(crate) fn apply_grid_tile_move(src: usize, dst: (usize, usize)) {
+    App::with(|app| {
+        let selected_id = app.ui.shortcuts.get(src).map(|s| s.id);
+        let positions = app.ui.resolve_grid_positions();
+        let Some(plan) = compute_grid_drop_updates(&app.ui.shortcuts, &positions, src, dst) else {
+            return;
+        };
+        let msg = apply_grid_drop_plan(&mut app.db, &mut app.ui, &plan, selected_id);
+        app.show_toast(msg);
+    });
+}
+
 unsafe fn on_lbutton_up(hwnd: HWND) {
     let drag = App::with(|app| {
         let d = app.drag_grid.take();
@@ -1391,16 +1478,7 @@ unsafe fn on_lbutton_up(hwnd: HWND) {
     ReleaseCapture();
     if active {
         if let Some(dst) = drop_cell {
-            App::with(|app| {
-                let selected_id = app.ui.shortcuts.get(src).map(|s| s.id);
-                let positions = app.ui.resolve_grid_positions();
-                let Some(plan) = compute_grid_drop_updates(&app.ui.shortcuts, &positions, src, dst)
-                else {
-                    return;
-                };
-                let msg = apply_grid_drop_plan(&mut app.db, &mut app.ui, &plan, selected_id);
-                app.show_toast(msg);
-            });
+            apply_grid_tile_move(src, dst);
         }
         App::with(|app| app.invalidate());
     } else if let Some((cmd, entered_settings)) = App::with(|app| {
@@ -1609,6 +1687,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             App::with(|app| app.ime_composing = false);
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => {
+            App::with(|app| app.invalidate());
+            0
+        }
+        WM_CONTEXTMENU => {
+            if lparam == -1 && open_selected_grid_context_menu(hwnd) {
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
         WM_DPICHANGED => {
             let dpi_x = (wparam & 0xFFFF) as u32;
             let new_scale = if dpi_x > 0 {
@@ -1667,6 +1756,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     && let Some(GridHit::Shortcut(idx)) = app.ui.hit_test_grid(lx, ly)
                 {
                     app.ui.grid_sel = idx;
+                    app.ui.focus_region = ui_state::FocusRegion::Primary;
+                    app.ui.keyboard_focus_visible = false;
                     app.drag_grid = Some((idx, lx, ly, false));
                     app.ui.drag_src = None;
                     app.ui.drag_drop_cell = None;
@@ -1718,6 +1809,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 ListCommand(UiCommand),
             }
             let outcome = App::with(|app| {
+                app.ui.keyboard_focus_visible = false;
                 let (lx, ly) = app.to_logical(x, y);
                 match app.ui.view {
                     ViewMode::Grid => match app.ui.hit_test_grid(lx, ly) {

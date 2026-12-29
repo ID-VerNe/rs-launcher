@@ -327,7 +327,7 @@ pub fn web_engine_footer_hint(state: &UiState) -> String {
     }
     match state.pending_web_engine_confirm {
         Some(super::types::WebEngineConfirm::Reset) => {
-            "再次点击或按 R / Enter 确认恢复默认 · Esc 取消".to_string()
+            "再次点击或按 Ctrl+R / Enter 确认恢复默认 · Esc 取消".to_string()
         }
         Some(super::types::WebEngineConfirm::Delete(id)) => {
             if let Some(eng) = state.web_engines.iter().find(|e| e.id == id) {
@@ -339,10 +339,8 @@ pub fn web_engine_footer_hint(state: &UiState) -> String {
                 "再次点击或按 Del / Enter 确认删除 · Esc 取消".to_string()
             }
         }
-        None => {
-            "↑↓ 选择  ↵ 编辑  N 添加  Space 启停  D 默认  Ctrl+↑↓ 排序  Del 删除  R 重置  Esc 返回"
-                .to_string()
-        }
+        None => "↑↓ 选择  ↵ 编辑  Ctrl+N 添加  Space 启停  Ctrl+D 默认  Ctrl+↑↓ 排序  Del 删除  Ctrl+R 重置  Esc 返回"
+            .to_string(),
     }
 }
 
