@@ -153,4 +153,26 @@ impl UiState {
         }
         None
     }
+
+    /// Computes `(src_idx, (dst_row, dst_col))` for keyboard Grid tile reordering (`Ctrl+Arrow`),
+    /// returning `None` if `+ 添加` is selected or the move stays out of bounds / lands on `+ 添加`.
+    pub fn grid_reorder_target(&self, dr: isize, dc: isize) -> Option<(usize, (usize, usize))> {
+        if self.grid_sel >= self.shortcuts.len() {
+            return None;
+        }
+        let positions = self.resolve_grid_positions();
+        let &(_, src_r, src_c) = positions.iter().find(|&&(i, _, _)| i == self.grid_sel)?;
+        let cols = self.grid_cols() as isize;
+        let max_row = self.grid_total_rows().max(self.grid_rows()) as isize;
+        let next_r = src_r as isize + dr;
+        let next_c = src_c as isize + dc;
+        if next_r < 0 || next_r >= max_row || next_c < 0 || next_c >= cols {
+            return None;
+        }
+        let dst = (next_r as usize, next_c as usize);
+        if dst == self.add_tile_pos() {
+            return None;
+        }
+        Some((self.grid_sel, dst))
+    }
 }

@@ -68,8 +68,15 @@ pub struct UiState {
     /// accent ring marks the focused row; pointer clicks hide the ring and only anchor
     /// `settings_focus` at the clicked row so arrow keys continue from there.
     pub settings_focus_visible: bool,
+    /// `true` when Settings row 0's Custom hotkey button is keyboard-focused.
+    pub settings_hotkey_custom_focused: bool,
     pub settings_grid_axis_rows: bool,
     pub settings_scroll: usize,
+    /// View-scoped keyboard focus region cycled via `F6` / `Shift+F6`.
+    pub focus_region: FocusRegion,
+    /// Global `:focus-visible` modality: `true` during keyboard navigation, `false` after
+    /// pointer clicks or window reopen so mouse interactions never leave persistent accent rings.
+    pub keyboard_focus_visible: bool,
     pub edit_shortcut_id: Option<i64>,
     pub edit_shortcut_kind: crate::model::ShortcutKind,
     pub edit_shortcut_icon: Option<String>,
@@ -144,8 +151,11 @@ impl UiState {
             hotkey_recording: false,
             settings_focus: None,
             settings_focus_visible: false,
+            settings_hotkey_custom_focused: false,
             settings_grid_axis_rows: false,
             settings_scroll: 0,
+            focus_region: FocusRegion::Primary,
+            keyboard_focus_visible: false,
             edit_shortcut_id: None,
             edit_shortcut_kind: crate::model::ShortcutKind::App,
             edit_shortcut_icon: None,
@@ -319,6 +329,7 @@ impl UiState {
         self.web_engine_form = None;
         self.web_engine_error = None;
         self.pending_web_engine_confirm = None;
+        self.focus_region = FocusRegion::Primary;
         if !self.web_engines.is_empty() {
             self.web_engine_sel = self.web_engine_sel.min(self.web_engines.len() - 1);
         } else {
@@ -357,8 +368,11 @@ impl UiState {
         self.files_focus = FilesBtn::File;
         self.settings_focus = None;
         self.settings_focus_visible = false;
+        self.settings_hotkey_custom_focused = false;
         self.settings_grid_axis_rows = false;
         self.settings_scroll = 0;
+        self.focus_region = FocusRegion::Primary;
+        self.keyboard_focus_visible = false;
         self.clear_edit_shortcut();
         self.web_engine_form = None;
         self.web_engine_error = None;
@@ -494,6 +508,7 @@ impl UiState {
         };
         self.query = q;
         self.view = ViewMode::SearchList;
+        self.focus_region = FocusRegion::Primary;
         self.results.clear();
         self.list_sel = 0;
         self.list_scroll = 0;
@@ -509,6 +524,7 @@ impl UiState {
         self.list_sel = 0;
         self.list_scroll = 0;
         self.pending_confirm_target = None;
+        self.focus_region = FocusRegion::Primary;
         self.view = ViewMode::Grid;
         UiCommand::QueryChanged(String::new())
     }
@@ -572,6 +588,7 @@ impl UiState {
 
     pub fn open_add_view(&mut self, tab: AddTab) -> UiCommand {
         self.view = ViewMode::AddView(tab);
+        self.focus_region = FocusRegion::Primary;
         self.hover_pos = None;
         self.url_error = None;
         self.pending_confirm_target = None;
@@ -597,8 +614,10 @@ impl UiState {
         self.hotkey_recording = false;
         self.settings_focus = None;
         self.settings_focus_visible = false;
+        self.settings_hotkey_custom_focused = false;
         self.settings_grid_axis_rows = false;
         self.settings_scroll = 0;
+        self.focus_region = FocusRegion::Primary;
         self.pending_confirm_target = None;
         self.pending_web_engine_confirm = None;
         self.view = ViewMode::Settings;
@@ -608,6 +627,25 @@ impl UiState {
     /// The ring is keyboard-only: pointer clicks anchor `settings_focus` without showing it.
     pub fn settings_row_focused(&self, row: usize) -> bool {
         self.settings_focus_visible && self.settings_focus == Some(row)
+    }
+
+    /// True when keyboard focus rings are visible and `focus_region` matches `region`.
+    pub fn focus_visible_on(&self, region: FocusRegion) -> bool {
+        self.keyboard_focus_visible && self.focus_region == region
+    }
+
+    /// True when the Grid `+ 添加` tile is actively focused in keyboard-navigation mode.
+    pub fn is_grid_add_tile_focused(&self) -> bool {
+        self.keyboard_focus_visible
+            && self.focus_region == FocusRegion::Primary
+            && self.grid_sel == self.shortcuts.len()
+    }
+
+    /// True when Grid shortcut `idx` is actively focused in keyboard-navigation mode.
+    pub fn is_grid_shortcut_focused(&self, idx: usize) -> bool {
+        self.keyboard_focus_visible
+            && self.focus_region == FocusRegion::Primary
+            && self.grid_sel == idx
     }
 
     pub fn open_edit_shortcut(&mut self, shortcut: &Shortcut) {
@@ -627,6 +665,7 @@ impl UiState {
         };
         self.edit_focus = EditField::Name;
         self.edit_error = None;
+        self.focus_region = FocusRegion::Primary;
         self.view = ViewMode::EditShortcut;
     }
 
@@ -671,6 +710,7 @@ impl UiState {
         self.action_target = Some(target);
         self.action_meta = None;
         self.action_sel = 0;
+        self.focus_region = FocusRegion::Primary;
         self.view = ViewMode::ActionPanel;
         UiCommand::RequestFileMeta {
             target: req_target,

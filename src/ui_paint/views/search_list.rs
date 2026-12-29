@@ -9,10 +9,10 @@ use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
-    F_ICON, F_NAME, F_SMALL, draw_footer, draw_item_icon, draw_scrollbar, draw_search_bar,
-    draw_text, fill_round, stroke_round,
+    F_ICON, F_NAME, F_SMALL, draw_focus_ring, draw_footer, draw_item_icon, draw_scrollbar,
+    draw_search_bar, draw_text, fill_round, stroke_round,
 };
-use crate::ui_state::{self, RADIUS_ITEM, Rect, concentric_radius};
+use crate::ui_state::{self, FocusRegion, RADIUS_ITEM, Rect, concentric_radius};
 
 pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     draw_search_bar(dc, g, ctx);
@@ -145,7 +145,14 @@ unsafe fn draw_empty_state(
                 ctx.pal.panel_bg
             },
         );
-        stroke_round(g, ctx, r, RADIUS_ITEM, ctx.pal.btn_border, 1.0, false);
+        if ctx
+            .state
+            .focus_visible_on(FocusRegion::SearchListRecentChip(i))
+        {
+            draw_focus_ring(g, ctx, r, RADIUS_ITEM);
+        } else {
+            stroke_round(g, ctx, r, RADIUS_ITEM, ctx.pal.btn_border, 1.0, false);
+        }
         draw_text(
             dc,
             ctx.fonts[F_SMALL],
@@ -277,6 +284,14 @@ unsafe fn draw_row(
                 glyph,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
+            if br == pin_r && ctx.state.focus_visible_on(FocusRegion::SearchListPinBtn) {
+                draw_focus_ring(
+                    g,
+                    ctx,
+                    br.inset(-2, -2),
+                    concentric_radius(RADIUS_ITEM, 2) + 2,
+                );
+            }
         }
     } else if show_hotkey {
         let label = format!("Alt+{}", vr + 1);
