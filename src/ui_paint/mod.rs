@@ -1,4 +1,4 @@
-//! Pure `windows-sys` GDI/GDI+ double-buffered renderer for all 5 launcher views.
+//! Pure `windows-sys` GDI/GDI+ double-buffered renderer for all 8 launcher views.
 //!
 //! Anti-aliased rounded shapes are drawn via GDI+, ClearType text via GDI, and shell icons
 //! via `DrawIconEx`. All geometry constants and corner radii come from `crate::ui_state`.

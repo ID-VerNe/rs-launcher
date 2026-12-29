@@ -8,26 +8,26 @@
 
 | 模块 | 文件 | 核心职责 |
 | --- | --- | --- |
-| `model` | `src/model.rs` | 共享类型：`ShortcutKind`、`Shortcut`、`WebEngine`、`ResultSource`（定义 `Shortcut < InstalledApp < Everything` 排序）、`SearchResult`、`FileMeta`、`HotkeyMode`（默认 `AltSpace`，支持 `DoubleCtrl` 与 `Custom { modifiers, vk }`）、`ThemeMode`（默认 `Light`）、`AppSettings`（默认 `confirm_sys_commands = true`、`max_results = 50`、`grid_cols = 7`、`grid_rows = 4`），网格常量 `MIN/MAX_GRID_COLS = 4..12`、`MIN/MAX_GRID_ROWS = 2..8`，UWP 目标判定 `APPS_FOLDER_PREFIX` / `is_uwp_target()`，以及统一的目标归一化 `normalize_target_key()`。 |
-| `db` | `src/db.rs` | SQLite 持久化层 `Database`：打开/内存库、WAL 与 `busy_timeout = 3000` 配置、Schema 迁移（v1→v2 追加 `grid_col`/`grid_row`，v2→v3 新增 `web_engines` 表并写入 5 个默认搜索引擎）、快捷方式与搜索引擎 CRUD、归一化重复目标检查、使用次数递增、网格坐标批量持久化 `set_shortcut_positions`（`[(id, col, row)]`）、设置读写（`grid_cols`/`grid_rows` 按上下界钳制，`confirm_sys_commands` 开关）、搜索历史记录与查询、面向用户的中文错误映射 `DbError::user_message()` / `web_engine_user_message()`。默认数据目录 `default_data_dir()` 为 `%LOCALAPPDATA%\rs-launcher\`，`default_db_path()` 为其下 `launcher.db`；`migrate_legacy_data_dir_if_needed()` 在启动时做一次性、非破坏性的 `%APPDATA%\rs-launcher\` → `%LOCALAPPDATA%\rs-launcher\` 迁移（含 WAL/SHM 与图标缓存目录）。 |
-| `search` | `src/search/`（`mod.rs`、`everything_ipc.rs`、`scanner.rs`、`ranking.rs`、`web.rs`、`calc.rs`、`win_settings.rs`、`run_cmd.rs`、`sys_cmd.rs`） | 搜索与发现后端：`search_instant` 纯内存即时阶段（`?`/`？` 网络搜索、命令模式、算术表达式、内置系统命令、Windows 设置项、固定快捷方式、已安装应用）与防抖后的 Everything IPC 阶段两段式组合；开始菜单/桌面递归扫描与 Windows Shell `FOLDERID_AppsFolder` UWP/MSIX 应用枚举（`scanner`）；垃圾路径过滤（25 类单段 + 6 类双段）、原生拼音（`pinyin` crate）、ASCII 首字母缩写（550/480）、模糊子序列（260–380）与对数 `usage_bonus` + 14 天半衰期 `recency_bonus` 分级排序（`ranking`）；SQLite 驱动的 `?` 快捷网络搜索与裸域名/URL 识别（`web`，关键词前缀须后接空白或串尾，`?ghost` 之类回落到默认引擎）；递归下降算术求值（`calc`，最大嵌套深度 64）；`sys:` 内置系统命令（`sys_cmd`）；`ms-settings:` 快捷项（`win_settings`）；`>`/`$` 命令模式（`run_cmd`）。 |
+| `model` | `src/model.rs` | 共享类型：`ShortcutKind`、`Shortcut`、`WebEngine`、`AppScanSource`、`OpenWindow`、`ResultSource`（定义 `Shortcut < OpenWindow < InstalledApp < Everything` 排序）、`SearchResult`、`FileMeta`、`HotkeyMode`（默认 `AltSpace`，支持 `DoubleCtrl` 与 `Custom { modifiers, vk }`）、`ThemeMode`（默认 `Light`）、`CommandShell`（`Cmd` 默认 / `PowerShell` / `WindowsTerminal`）、`AppSettings`（默认 `confirm_sys_commands = true`、`max_results = 50`、`grid_cols = 7`、`grid_rows = 4`、`command_shell = Cmd`、`keep_cmd_shell_open = true`、`scan_start_menu/desktop/uwp_apps = true`、`scan_path_env = false`、`everything_path = None`），网格常量 `MIN/MAX_GRID_COLS = 4..12`、`MIN/MAX_GRID_ROWS = 2..8`，UWP 目标判定 `APPS_FOLDER_PREFIX` / `is_uwp_target()`，窗口目标 `WIN_TARGET_PREFIX` / `win_target()` / `is_win_target()` / `parse_win_target()`，以及统一的目标归一化 `normalize_target_key()`。 |
+| `db` | `src/db.rs` | SQLite 持久化层 `Database`：打开/内存库、WAL 与 `busy_timeout = 3000` 配置、Schema 迁移（v1→v2 追加 `grid_col`/`grid_row`，v2→v3 新增 `web_engines` 表并写入 5 个默认搜索引擎，v3→v4 新增 `app_scan_sources` 表及排序索引）、快捷方式/搜索引擎/自定义应用索引源 CRUD、归一化重复目标检查、使用次数递增、网格坐标批量持久化 `set_shortcut_positions`（`[(id, col, row)]`）、设置读写（`grid_cols`/`grid_rows` 按上下界钳制，`confirm_sys_commands`、`everything_path`、`command_shell`、`keep_cmd_shell_open`、`scan_*` 开关）、搜索历史记录与查询、面向用户的中文错误映射 `DbError::user_message()` / `web_engine_user_message()` / `app_scan_source_user_message()`。默认数据目录 `default_data_dir()` 为 `%LOCALAPPDATA%\rs-launcher\`，`default_db_path()` 为其下 `launcher.db`；`migrate_legacy_data_dir_if_needed()` 在启动时做一次性、非破坏性的 `%APPDATA%\rs-launcher\` → `%LOCALAPPDATA%\rs-launcher\` 迁移（含 WAL/SHM 与图标缓存目录）。 |
+| `search` | `src/search/`（`mod.rs`、`everything_ipc.rs`、`scanner.rs`、`ranking.rs`、`web.rs`、`calc.rs`、`win_settings.rs`、`run_cmd.rs`、`sys_cmd.rs`） | 搜索与发现后端：`search_instant` 纯内存即时阶段（`<`/`＜` 已打开窗口切换、`?`/`？` 网络搜索、命令模式、算术表达式、内置系统命令、Windows 设置项、固定快捷方式、已打开窗口、已安装应用）与防抖后的 Everything IPC 阶段两段式组合；由 `AppScanConfig` 驱动的开始菜单/桌面/自定义文件夹递归扫描（深度 5，跳过重解析点）、Windows Shell `FOLDERID_AppsFolder` UWP/MSIX 应用枚举与可选深度 0 `PATH` 顶层可执行文件扫描（`scanner`）；垃圾路径过滤（25 类单段 + 6 类双段）、原生拼音（`pinyin` crate）、ASCII 首字母缩写（550/480）、模糊子序列（260–380）、窗口标题/进程名匹配（`match_score_open_window` / `filter_open_windows`）与对数 `usage_bonus` + 14 天半衰期 `recency_bonus` 分级排序（`ranking`）；SQLite 驱动的 `?` 快捷网络搜索与裸域名/URL 识别（`web`，关键词前缀须后接空白或串尾，`?ghost` 之类回落到默认引擎）；递归下降算术求值（`calc`，最大嵌套深度 64）；`sys:` 内置系统命令（`sys_cmd`）；`ms-settings:` 快捷项（`win_settings`）；`>`/`$` 命令模式（`run_cmd`）。 |
 | `updater` | `src/updater/`（`mod.rs`、`types.rs`、`feed.rs`、`state.rs`、`download.rs`、`verify.rs`） | GitHub Releases 自动更新：`update.json` 清单拉取与解析、三段式/时间戳版本号比较、强制 64 位 SHA-256 与官方 GitHub 域名白名单校验（`is_allowed_release_url`）、经 `%SystemRoot%\System32\curl.exe` 下载安装包并原子改名、纯 Rust RFC 8032 Ed25519 签名验证（`verify.rs`，配置公钥后启用）、6 小时节流状态持久化与残留安装包清理（`cleanup_old_downloads`）（详见第 5 节）。 |
-| `win_shell` | `src/win_shell/`（`mod.rs`、`format.rs`、`shell.rs`、`clipboard.rs`、`autostart.rs`、`sys_cmd.rs`） | Win32 Shell 与系统集成：宽字符串与格式化辅助（`format_size`、`format_systemtime`、`file_type_label`、`normalize_url`、`display_name_from_path`、`write_atomic`、`move_file_replace`）、Shell 动作与系统电源/会话/回收站命令调用（`sys_cmd.rs`）、文件元数据读取、COM STA（`COINIT_APARTMENTTHREADED` + RAII guard）图标提取/销毁（含 UWP `AppsFolder` 图标解析）、文件/文件夹选择对话框、剪贴板文本与 `CF_HDROP`、基于计划任务的登录自启管理（`schtasks.exe` + UTF-16 任务 XML，最高权限、无电池限制、无运行时长上限，并清理旧版 `HKCU\...\Run` 值）。 |
-| `everything_mgr` | `src/everything_mgr.rs` | Everything 1.5 可执行文件发现、静默生成 `Everything.ini`（`alpha_instance=0`、`run_as_admin=1`、`ipc=1`、`check_for_updates_on_startup=0` 与 `DEFAULT_EXCLUDE_FOLDERS`）和 `Plugins.ini`（启用 `IbEverythingExt.dll`）、持久化 `Everything.db` 目录（`%LOCALAPPDATA%\rs-launcher\everything\Everything.db`，经 `-db` 传入）、`is_process_elevated()` 判断、可选 `embed-everything` 特性解包，以及静默启动（随主进程提权，否则回退 `runas`）。 |
+| `win_shell` | `src/win_shell/`（`mod.rs`、`format.rs`、`shell.rs`、`clipboard.rs`、`autostart.rs`、`sys_cmd.rs`、`windows.rs`） | Win32 Shell 与系统集成：宽字符串与格式化辅助（`format_size`、`format_systemtime`、`file_type_label`、`normalize_url`、`display_name_from_path`、`write_atomic`、`move_file_replace`）、Shell 动作与系统电源/会话/回收站命令调用（`sys_cmd.rs`）、原生顶层窗口枚举/激活/优雅关闭（`windows.rs`，过滤不可见/DWM cloaked/工具窗口/空标题窗口）、文件元数据读取、COM STA（`COINIT_APARTMENTTHREADED` + RAII guard）图标提取/销毁（含 UWP `AppsFolder` 图标解析）、文件/文件夹选择对话框、剪贴板文本与 `CF_HDROP`、基于计划任务的登录自启管理（`schtasks.exe` + UTF-16 任务 XML，最高权限、无电池限制、无运行时长上限，并清理旧版 `HKCU\...\Run` 值）。 |
+| `everything_mgr` | `src/everything_mgr.rs` | Everything 1.5 可执行文件发现（支持用户自选 `everything_path` 校验与提权模式下的 ACL/路径安全加固：`is_dir_admin_protected` 校验所有者为 `Administrators`/`SYSTEM`/`TrustedInstaller` 且 DACL 无非特权写权限，自动排除用户可写目录）、静默生成 `Everything.ini`（`alpha_instance=0`、`run_as_admin=1`、`ipc=1`、`check_for_updates_on_startup=0` 与 `DEFAULT_EXCLUDE_FOLDERS`）和 `Plugins.ini`（启用 `IbEverythingExt.dll`）、持久化 `Everything.db` 目录（`%LOCALAPPDATA%\rs-launcher\everything\Everything.db`，经 `-db` 传入）、`is_process_elevated()` 判断、可选 `embed-everything` 特性解包（提权模式下禁止释放到用户可写目录），以及静默启动（随主进程提权，否则回退 `runas`）。 |
 | `icon_cache` | `src/icon_cache.rs` | 磁盘持久化的 32 位 BGRA（`IC32`）图标缓存，位于 `%LOCALAPPDATA%\rs-launcher\icon_cache\`；跳过 alpha 全零的旧式遮罩图标以避免白框渲染。 |
 | `icon_pool` | `src/icon_pool.rs` | 零额外依赖的分池有界图标工作线程池（`LOCAL_ICON_WORKERS = 4` 本地 COM STA 线程 + `HTTP_ICON_WORKERS = 2` 远端 favicon 线程），支持按 `view_gen` 视图代号自动剪枝取消过期图标任务与优雅关闭。 |
 | `favicon` | `src/favicon.rs` | 内置 64×64 PNG favicon（Google/Google AI、百度、百度翻译、GitHub，来自 `assets/favicons/`），GDI+ 流解码为 `HICON`，以及对自定义域名经系统 `curl.exe` 的异步抓取。 |
-| `theme` | `src/theme.rs` | 配色系统 `Palette`（`LIGHT`、`DARK`），按表面语义区分 `hover` / `control_hover` / `row_btn_hover` 与 `border` / `btn_border` / `field_border` / `dashed` / `scrollbar`（见 §7.1），`to_colorref` / `to_argb` 转换、`resolve(ThemeMode)` 及读取 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme` 的系统主题检测。 |
-| `ui_state` | `src/ui_state/`（`mod.rs`、`layout.rs`、`types.rs`、`grid.rs`、`input.rs`、`text_edit.rs`、`presentation.rs`） | 无 Win32 窗口依赖的状态机与几何模块：管理 7 个 `ViewMode`（`Grid` / `SearchList` / `ActionPanel` / `AddView` / `Settings` / `EditShortcut` / `WebEngines`）；`layout.rs` 集中维护圆角常量与动态矩形计算（含窄网格自适应 recent chips 与页脚）；`input.rs` 承载命中测试、滚动、全视图键盘导航、SearchList 快捷热键（`Alt+1..9`、`Shift+Enter`、`Ctrl+Shift+Enter`、`Ctrl+Shift+C`）、自定义热键录制、系统命令与搜索引擎二次确认；`presentation.rs` 以纯函数承载各视图面向用户的中文文案与动作可用性门控（虚拟项、URL 与 UWP 行的动作差异化）。 |
-| `ui_paint` | `src/ui_paint/`（`mod.rs`、`primitives.rs`、`views/{grid,search_list,action_panel,add_view,settings,edit_shortcut,web_engines}.rs`） | 纯 `windows-sys` GDI/GDI+ 双缓冲渲染器：`primitives.rs` 提供 `create_fonts`/`destroy_fonts`（逻辑像素字号、DPI 缩放 ClearType 字体）、`button_colors` 统一按钮状态解析、`draw_button` / `draw_button_ex` / `draw_glyph_button`、`DrawIconEx` 图标绘制、圆角矩形/虚线格/徽章绘制与 6px 滚动条，`views/` 渲染全部 7 个视图。 |
-| `app` | `src/app/`（`mod.rs`、`commands.rs`、`hotkey.rs`、`tray_menu.rs`、`win_util.rs`） | 宿主逻辑：`commands.rs` 处理 `UiCommand`（含搜索引擎 CRUD、系统命令执行、更新动作与启动检查），`hotkey.rs` 全局热键（含自定义组合键与双击 `Ctrl`），`tray_menu.rs` 系统托盘与网格右键菜单（含编辑与更换图标），`win_util.rs` Win32/DPI/IME 辅助。 |
-| `main` | `src/main.rs` | `#![windows_subsystem = "windows"]` 宿主进程：单实例（`CreateMutexW` + `FindWindowW` 找到旧窗口后 `PostMessageW(WM_SHOW_EXISTING)` 唤起）、无边框圆角弹窗、DPI 计算、系统托盘、拖放、消息分发循环。 |
+| `theme` | `src/theme.rs` | 配色系统 `Palette`（`LIGHT`、`DARK` 及由 `GetSysColor` 生成的 Windows 高对比度调色板 `from_high_contrast` / `from_high_contrast_colors`），按表面语义区分 `hover` / `control_hover` / `row_btn_hover` 与 `border` / `btn_border` / `field_border` / `dashed` / `grid_sel_border` / `scrollbar`（见 §7.1），`to_colorref` / `to_argb` 转换、`resolve(ThemeMode)`（开启 `SPI_GETHIGHCONTRAST` / `HCF_HIGHCONTRASTON` 时自动覆盖浅/深色）及读取 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme` 的系统主题检测。 |
+| `ui_state` | `src/ui_state/`（`mod.rs`、`layout.rs`、`types.rs`、`grid.rs`、`input.rs`、`text_edit.rs`、`presentation.rs`） | 无 Win32 窗口依赖的状态机与几何模块：管理 8 个 `ViewMode`（`Grid` / `SearchList` / `ActionPanel` / `AddView` / `Settings` / `EditShortcut` / `WebEngines` / `AppSources`）与视图级 `FocusRegion` + 全局 `keyboard_focus_visible`（`:focus-visible` 语义）；`layout.rs` 集中维护圆角常量与动态矩形计算（含 12 行可滚动设置页、窄网格自适应 recent chips 与页脚）；`input.rs` 承载命中测试、滚动、全视图键盘导航（`F6`/`Shift+F6`、`Ctrl+,`、`Ctrl+P`、`Ctrl+Arrow`、`Ctrl+N`/`Ctrl+R`/`Ctrl+D`）、SearchList 可见行快捷热键（`Alt+1..9`、`Shift+Enter`、`Ctrl+Shift+Enter`、`Ctrl+Shift+C`）、自定义热键录制、系统命令与搜索引擎二次确认；`presentation.rs` 以纯函数承载各视图面向用户的中文文案与动作可用性门控（虚拟项、已打开窗口、URL 与 UWP 行的动作差异化）。 |
+| `ui_paint` | `src/ui_paint/`（`mod.rs`、`primitives.rs`、`views/{grid,search_list,action_panel,add_view,settings,edit_shortcut,web_engines,app_sources}.rs`） | 纯 `windows-sys` GDI/GDI+ 双缓冲渲染器：`primitives.rs` 提供 `create_fonts`/`destroy_fonts`（逻辑像素字号、DPI 缩放 ClearType 字体）、`button_colors` 统一按钮状态解析、`draw_focus_ring`（受 `keyboard_focus_visible` 门控的 1.6px 强调色焦点环）、`draw_button` / `draw_button_ex` / `draw_glyph_button`、`DrawIconEx` 图标绘制、圆角矩形/虚线格/徽章绘制与 6px 滚动条，`views/` 渲染全部 8 个视图。 |
+| `app` | `src/app/`（`mod.rs`、`commands.rs`、`hotkey.rs`、`tray_menu.rs`、`win_util.rs`） | 宿主逻辑：`commands.rs` 处理 `UiCommand`（含命令模式多终端调用、已打开窗口切换/关闭、Everything 自动重连探测与路径选择、应用索引源管理与重扫、搜索引擎 CRUD、系统命令执行、更新动作与启动检查），`hotkey.rs` 全局热键（含自定义组合键与双击 `Ctrl`），`tray_menu.rs` 系统托盘与按目标类型门控的网格右键菜单（含编辑与更换图标），`win_util.rs` Win32/DPI/IME 辅助。 |
+| `main` | `src/main.rs` | `#![windows_subsystem = "windows"]` 宿主进程：单实例（`CreateMutexW` + `FindWindowW` 找到旧窗口后 `PostMessageW(WM_SHOW_EXISTING)` 唤起）、无边框圆角弹窗、DPI 计算、系统主题/高对比度实时刷新（`WM_THEMECHANGED` / `WM_SYSCOLORCHANGE` / `WM_SETTINGCHANGE`）、显示时捕获打开窗口快照、系统托盘、拖放、消息分发循环与全视图键盘快捷键映射（含 `F6`、`Ctrl+,`、`Ctrl+P`、`Ctrl+Arrow`、`Shift+F10`/`VK_APPS`）。 |
 
 ## 2. 线程模型与 `WM_APP + N` 消息流
 
 主 UI 线程维护 `thread_local! static APP: RefCell<Option<App>>`，所有 GDI/GDI+ 绘制、SQLite 连接读写和 `UiState` 变更均在 UI 线程完成，避免跨线程共享句柄或锁竞争。
 
-搜索分两段执行：`search_instant`（命令模式、算术、设置项、快捷方式、已安装应用）在 UI 线程按键时同步执行，即时命令与表达式不会被 `30 ms` 防抖或 Everything IPC 超时阻塞；其余查询同时把 `UiState::search_pending` 置真（渲染「正在搜索…」/「正在搜索更多结果…」进度提示），Everything IPC 阶段经防抖后派发到专门的搜索工作线程（合并连续击键；已被新击键取代的槽位作业直接跳过不发 IPC），完成后经 `PostMessageW(WM_SEARCH_DONE)` 回投 UI 线程。`SEARCH_SEQ` 在每次 `QueryChanged` 与 `show_window_at_grid` 时递增，工作线程发出的作业携带当时的代号：序号过期的回复在 `WM_SEARCH_DONE` 被丢弃，命中的才调用 `UiState::refresh_results()` 就地替换列表并保留当前选中目标（目标不在新列表中时收敛到合法范围）并清除 `search_pending`。
+搜索分两段执行：`search_instant`（`<`/`＜` 已打开窗口切换、命令模式、算术、设置项、快捷方式、已打开窗口、已安装应用）在 UI 线程按键时同步执行，即时命令与表达式不会被 `30 ms` 防抖或 Everything IPC 超时阻塞；其余查询同时把 `UiState::search_pending` 置真（渲染「正在搜索…」/「正在搜索更多结果…」进度提示），Everything IPC 阶段经防抖后派发到专门的搜索工作线程（合并连续击键；已被新击键取代的槽位作业直接跳过不发 IPC），完成后经 `PostMessageW(WM_SEARCH_DONE)` 回投 UI 线程。`SEARCH_SEQ` 在每次 `QueryChanged` 与 `show_window_at_grid` 时递增，工作线程发出的作业携带当时的代号：序号过期的回复在 `WM_SEARCH_DONE` 被丢弃，命中的才调用 `UiState::refresh_results()` 就地替换列表并保留当前选中目标（目标不在新列表中时收敛到合法范围）并清除 `search_pending`。
 
 耗时操作派发到后台线程（其中图标提取由常驻 `IconWorkerPool` 的 4 个本地 COM STA 线程 + 2 个 HTTP 线程执行，其余短任务用 `std::thread::spawn`），完成后通过 `PostMessageW` 向主窗口发送自定义消息：
 
@@ -35,11 +35,11 @@
 | --- | --- | --- |
 | `WM_TRAY` | `WM_APP + 1` | 系统托盘回调（左键切换显示、右键弹出托盘菜单） |
 | `WM_SEARCH_DONE` | `WM_APP + 2` | 后台 Everything 搜索任务完成；携带 `SEARCH_SEQ` 序号，UI 线程丢弃过期搜索结果 |
-| `WM_APPS_DONE` | `WM_APP + 3` | 开始菜单/桌面及 UWP `AppsFolder` 已安装应用扫描完成，回填「添加 → 软件」网格并清除加载态 |
+| `WM_APPS_DONE` | `WM_APP + 3` | 应用索引源（开始菜单/桌面/自定义目录/UWP/可选 `PATH`）扫描完成（带 `APPS_SCAN_SEQ` 序号防过期），回填「添加 → 软件」网格并清除加载态 |
 | `WM_META_DONE` | `WM_APP + 4` | 动作面板选中目标的文件元数据读取完成，刷新右侧预览栏 |
 | `WM_ICON_DONE` | `WM_APP + 5` | 图标线程池大/小 `HICON` 或 favicon 异步提取完成，写入 `icons_large` / `icons_small` 缓存并重绘 |
 | `WM_TOGGLE_SHOW` | `WM_APP + 6` | 全局热键或双击 `Ctrl` 钩子触发的窗口显隐切换（确保钩子回调本身快速返回） |
-| `WM_EV_STATUS` | `WM_APP + 7` | Everything 存活状态变化回调 |
+| `WM_EV_STATUS` | `WM_APP + 7` | Everything 状态更新（`EverythingStatusUpdate::Bootstrap` 启动结果或 `Probe` 2 秒节流后台重连探测） |
 | `WM_SHOW_EXISTING` | `WM_APP + 8` | 重复启动实例向已运行窗口发送的唤起消息（单实例唤醒） |
 | `WM_UPDATE_STATUS` | `WM_APP + 9` | 后台更新检查/下载线程完成，回填设置页「软件更新」行状态 |
 | `WM_LAUNCH_DONE` | `WM_APP + 10` | 异步目标启动/打开结果回传（成功时按需隐藏窗口并递增 `use_count`，失败时弹 Toast） |
@@ -83,7 +83,7 @@ PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 3000;
 ```
 
-当前版本 `SCHEMA_VERSION`：`PRAGMA user_version = 3`，包含 4 张表与 4 个索引。v1→v2 迁移通过 `PRAGMA table_info` 检查后按需追加 `shortcuts.grid_col` / `grid_row`；v2→v3 迁移新建 `web_engines` 表并在空表时写入 5 个默认搜索引擎，保留全部既有行。
+当前版本 `SCHEMA_VERSION`：`PRAGMA user_version = 4`，包含 5 张表与 5 个索引。v1→v2 迁移通过 `PRAGMA table_info` 检查后按需追加 `shortcuts.grid_col` / `grid_row`；v2→v3 迁移新建 `web_engines` 表并在空表时写入 5 个默认搜索引擎；v3→v4 迁移新建 `app_scan_sources` 表及排序索引，保留全部既有行。
 
 ### `shortcuts`
 
@@ -108,7 +108,7 @@ PRAGMA busy_timeout = 3000;
 
 | 列 | 类型 / 约束 | 说明 |
 | --- | --- | --- |
-| `key` | `TEXT PRIMARY KEY` | 键名：`hotkey` / `theme` / `autostart` / `confirm_sys_commands` / `max_results` / `grid_cols` / `grid_rows` |
+| `key` | `TEXT PRIMARY KEY` | 键名：`hotkey` / `theme` / `autostart` / `confirm_sys_commands` / `max_results` / `grid_cols` / `grid_rows` / `everything_path` / `command_shell` / `keep_cmd_shell_open` / `scan_start_menu` / `scan_desktop` / `scan_uwp_apps` / `scan_path_env` |
 | `value` | `TEXT NOT NULL` | 序列化后的字符串值（网格尺寸读取时按 `MIN/MAX` 常量钳制） |
 
 ### `search_history`
@@ -136,6 +136,18 @@ PRAGMA busy_timeout = 3000;
 
 索引：唯一部分索引 `idx_web_engines_keyword ON web_engines(LOWER(keyword)) WHERE keyword != ''` 与 `idx_web_engines_sort ON web_engines(sort_order, id)`。
 
+### `app_scan_sources`（v4 新增）
+
+| 列 | 类型 / 约束 | 说明 |
+| --- | --- | --- |
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | 主键 |
+| `path` | `TEXT NOT NULL` | 用户选择的自定义应用扫描目录路径 |
+| `path_norm` | `TEXT NOT NULL UNIQUE` | 归一化路径（`normalize_target_key`），用于去重与冲突检测 |
+| `enabled` | `INTEGER NOT NULL DEFAULT 1` | 是否参与应用扫描（`0` / `1`） |
+| `sort_order` | `INTEGER NOT NULL DEFAULT 0` | 显示顺序 |
+
+索引：`idx_app_scan_sources_sort ON app_scan_sources(sort_order, id)`。
+
 ## 5. 自动更新（`src/updater/`）
 
 基于 GitHub Releases 的轻量更新器，仿 `abdm-rs` 设计，纯逻辑与 Win32 依赖分离：
@@ -145,7 +157,7 @@ PRAGMA busy_timeout = 3000;
 - **`download.rs`**：`download_and_verify` 再次校验文件名、域名白名单与必填 64 位 SHA-256，用系统 `curl.exe` 下载 `.exe` 安装包到 `%LOCALAPPDATA%\rs-launcher\updates\`（先写 `.part` 临时文件），`sha256_file` 校验通过后经 `move_file_replace` 原子改名；校验失败即删除临时文件。
 - **`verify.rs`**：基于 `sha2::Sha512` 的纯 Rust RFC 8032 Ed25519 签名验证（`verify_ed25519` / `verify_manifest_signature`），当 `RELEASE_SIGNING_PUBLIC_KEY` 配置为 `Some([u8; 32])` 时校验 `update.json` 的 `signed` 块。
 - **`state.rs`**：`update-state.json` 持久化 `last_check_secs`，启动时自动检查按 `AUTO_CHECK_INTERVAL_SECS = 6 * 3600`（6 小时）节流（`should_auto_check` / `record_check_now`）；`cleanup_old_downloads` 清理残留 `.part` 文件与旧的 `rs-launcher-setup-*.exe` 安装包（除显式保留的文件外全部删除，不按时间判断）。
-- **宿主接线**：`src/app/commands.rs` 在启动时按节流条件触发后台检查，设置页「软件更新」行经 `UiCommand::UpdateAction` 手动检查/下载，结果经 `WM_UPDATE_STATUS` 回投 UI 线程刷新；检测到 `Available`/`Ready` 时在网格页脚常驻「新版本」chip。下载完成的安装包以静默参数启动：`/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /SP- /AUTORELAUNCH`（`installer/rs-launcher.iss` 相应配置 `DirExistsWarning=no`、`PrivilegesRequired=admin`、`PrepareToInstall` 结束运行中的 `launcher.exe` 并优雅退出/轮询终止捆绑 `Everything.exe`，以及 `[Run]` 段的 `shellexec` 标志）。
+- **宿主接线**：`src/app/commands.rs` 在启动时按节流条件触发后台检查，设置页「软件更新」行经 `UiCommand::UpdateAction` 手动检查/下载，结果经 `WM_UPDATE_STATUS` 回投 UI 线程刷新；检测到 `Available`/`Ready` 时在网格页脚常驻「新版本」chip。下载完成的安装包以静默参数启动：`/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /SP- /AUTORELAUNCH`（`installer/rs-launcher.iss` 相应配置 `DefaultDirName={autopf}\{#AppName}`、`DirExistsWarning=no`、`PrivilegesRequired=admin`、`InitializeWizard` 自动将旧 `{localappdata}\Programs\rs-launcher` 迁移至 `Program Files`、`PrepareToInstall` 结束运行中的 `launcher.exe` 并经 64 位 `sysnative` PowerShell + 环境变量温和关闭/轮询终止捆绑及旧路径 `Everything.exe`，`CurStepChanged(ssPostInstall)` 清理旧目录二进制，以及 `[Run]` 段的 `shellexec` 标志）。
 
 ## 6. 与 WinRust `rs.exe` 的安全与权限对比
 
@@ -153,8 +165,8 @@ PRAGMA busy_timeout = 3000;
 
 | 对比项 | WinRust (`rs.exe` + `rs-launcher.exe`) | `d:\projects\launcher` (`launcher.exe`) |
 | --- | --- | --- |
-| 安装位置 | 需复制到 `%ProgramFiles%\rs-search\` | 任意目录直接运行（或经 Inno Setup 安装器），数据仅写入 `%LOCALAPPDATA%\rs-launcher\`（`launcher.db`、`icon_cache\`、`updates\`、`update-state.json`） |
-| 权限要求 | 安装与卸载涉及 `HKLM`、服务控制及计划任务，需要管理员权限；启动 `rs-launcher.exe` 时需额外降权避免子进程继承高权限 | 主程序经 `app.manifest` 声明 `requireAdministrator`（连同 `PerMonitorV2` DPI 感知由 `build.rs` + `app.rc` 嵌入）；Everything 由 `everything_mgr` 静默生成 `run_as_admin=1` 配置并继承提权启动 |
+| 安装位置 | 需复制到 `%ProgramFiles%\rs-search\` | Inno Setup 默认安装至管理员保护的 `%ProgramFiles%\rs-launcher\`（也支持便携解压直接运行），运行期数据统一写入 `%LOCALAPPDATA%\rs-launcher\`（`launcher.db`、`icon_cache\`、`updates\`、`update-state.json`、`everything\`） |
+| 权限要求 | 安装与卸载涉及 `HKLM`、服务控制及计划任务，需要管理员权限；启动 `rs-launcher.exe` 时需额外降权避免子进程继承高权限 | 主程序经 `app.manifest` 声明 `requireAdministrator`（连同 `PerMonitorV2` DPI 感知由 `build.rs` + `app.rc` 嵌入）；`everything_mgr` 在提权模式下通过 `is_dir_admin_protected` 校验目录归属与 DACL，仅从管理员保护路径启动 Everything 并静默生成 `run_as_admin=1` 配置 |
 | 后台服务与启动任务 | 调用 `rs.exe --install` 注册开机任务并运行自有 NTFS 索引服务 | 无内置 MFT/NTFS 服务；无常驻提权进程（更新检查为节流后台任务） |
 | 对 Windows Search 的影响 | 禁用并停止 `WSearch` 服务 | 不触碰 `WSearch` |
 | 对系统搜索 UI 的影响 | 在 `HKLM\...\Image File Execution Options\SearchHost.exe` 写入 `Debugger = "cmd.exe /c exit"` 并强制结束 `SearchHost.exe`，同时尝试修改 `SearchboxTaskbarMode` | 不修改 IFEO、不结束系统进程、不修改任务栏搜索框配置 |
@@ -165,7 +177,7 @@ PRAGMA busy_timeout = 3000;
 
 ## 7. UI 几何、圆角与配色规范
 
-`src/ui_state/layout.rs` 集中维护逻辑像素常量，窗口尺寸由 `UiState::window_size()` 从 `grid_cols × grid_rows` 推导（`Settings` / `ActionPanel` / `AddView` / `EditShortcut` / `WebEngines` 以 `(WIN_W, WIN_H)` 为最小尺寸），`src/ui_paint/` 按监视器 DPI 缩放绘制，避免硬编码分散数值：
+`src/ui_state/layout.rs` 集中维护逻辑像素常量，窗口尺寸由 `UiState::window_size()` 从 `grid_cols × grid_rows` 推导（`Settings` / `ActionPanel` / `AddView` / `EditShortcut` / `WebEngines` / `AppSources` 以 `(WIN_W, WIN_H)` 为最小尺寸），`src/ui_paint/` 按监视器 DPI 缩放绘制，避免硬编码分散数值：
 
 - `WIN_RADIUS = 14`：外框圆角
 - `RADIUS_PANEL = 10`：顶部搜索框与二级面板圆角（`SEARCH_RADIUS` 复用此常量）
@@ -178,22 +190,23 @@ PRAGMA busy_timeout = 3000;
 - 滚动条：位于 `win_w - 12 .. win_w - 6`，宽 6px、圆角 3px 的滑块，颜色 `pal.scrollbar`
 - 文本垂直居中统一采用 `DT_VCENTER | DT_SINGLELINE`；`draw_text` 对单行垂直居中文本自动施加**光学居中修正**：仅当所选字体 face 为 `Microsoft YaHei UI` 时，用 `GetTextMetricsW` + `GetGlyphOutlineW(U+4E2D, GGO_METRICS)` 计算 `delta = (tmAscent − tmHeight/2) + (bbH/2 − glyphOriginY)`（`optical_shift_from_metrics`，结果按字体句柄缓存），并把绘制矩形上移 `round(delta)` 物理像素 —— GDI 的 `DT_VCENTER` 居中整条 `tmHeight` 行盒，导致 YaHei 所有字号（16/15/13/12/11）墨迹中心偏低约 0.4–1.0 逻辑像素（125% DPI 实测）；MDL2 图标字形本身已在 em 盒内居中（实测 ±0.4px），不得参与平移。
 - 光学节奏（Apple UI 审计实测）：搜索结果行标题/路径两行盒为 `row.top + 5 .. +27` 与 `row.top + 27 .. row.bottom − 7`，墨迹距行上/下边约 10px 平衡；动作面板预览区标题盒为 `preview.top + 94 .. +122`、分隔线 `+134`、元数据首行 `+148`（行距 32），使图标→标题、标题→分隔线、分隔线→元数据三段留白均为 ~20px（标题归属图标一侧）；设置页 列/行 步进器两组间隔为 `SETTINGS_STEPPER_GROUP_GAP = 32`（列组整体左移 8px），让「行」标签紧贴自己的减号按钮（约 4px）而与上一组的加号按钮拉开约 17px。
-- 设置页键盘焦点框采用 `:focus-visible` 语义（`settings_focus_visible` + `settings_row_focused(row)`）：鼠标打开设置页或点击任意控件后不显示强调色描边，仅当用户开始键盘导航（`↑`/`↓`/`Home`/`End`，或对鼠标锚定的行按 `←`/`→`/`Enter`/`Tab`）时才在对应行显示；鼠标点击会把键盘锚点（`settings_focus: Option<usize>`）设为实际点击的那一行（由 `settings_row_at(x, y)` 按布局几何推导，禁止在点击分支手写行号），之后 `↑`/`↓` 从该行继续；`settings_focus` 为 `None` 时行操作键不产生任何修改。行 3 的活动轴标签强调色同样只在键盘焦点框可见时显示。
+- 全局键盘焦点管理与 `:focus-visible` 语义：`UiState` 维护视图级 `focus_region: FocusRegion`（`F6` / `Shift+F6` 在主区、页脚「新版本」chip/设置齿轮、SearchList 固定按钮/最近搜索 chip、WebEngines/AppSources 操作栏与头部按钮间循环）与全局 `keyboard_focus_visible` 模态位；`draw_focus_ring` 仅在键盘导航态绘制 1.6px 强调色描边，鼠标点击或重新打开窗口即清除焦点环。设置页额外保留 `settings_focus: Option<usize>` 锚点（由 `settings_row_at(x, y)` 按布局几何推导，禁止在点击分支手写行号）与 `settings_focus_visible`，行 3 的活动轴标签强调色同样只在键盘焦点框可见时显示。
 
-### 7.1 配色语义与无障碍对比度（`src/theme.rs`）
+### 7.1 配色语义、高对比度与无障碍对比度（`src/theme.rs`）
 
-调色板按用途区分悬停/描边强度，单元测试 `light_and_dark_meet_wcag_aa_contrast` 以数值锁定：
+调色板按用途区分悬停/描边强度，满足 WCAG 2.2 AA（正文 SC 1.4.3 ≥ 4.5:1、非文本控件 SC 1.4.11 ≥ 3.0:1），单元测试 `light_and_dark_meet_wcag_aa_contrast` 以数值锁定；当系统启用 Windows 高对比度（`SPI_GETHIGHCONTRAST` / `HCF_HIGHCONTRASTON`）时，`theme::resolve()` 自动调用 `Palette::from_high_contrast()` 从 `GetSysColor` 生成高对比度调色板（并对低对比度自定义系统色做确定性 WCAG 回退），主窗口监听 `WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_SETTINGCHANGE` 实时刷新：
 
 | token | 用途 | 约束 |
 | --- | --- | --- |
 | `hover` | 直接位于 `bg` 上的大目标悬停（网格格、动作面板行、添加格、返回按钮、拖拽源） | 对 `bg` ≥ 1.12:1 |
 | `control_hover` | 位于 `panel_bg` / `input_bg` 上的紧凑控件悬停（中性按钮、标签页、最近搜索 chip、清除按钮、齿轮） | 对 `panel_bg` ≥ 1.15:1、对 `input_bg` ≥ 1.05:1 |
 | `row_btn_hover` | 选中列表行（`list_sel`）上的快捷按钮悬停 | 对 `list_sel` ≥ 1.15:1 |
-| `btn_border` | 中性按钮 / 标签页 / chip 描边 | 对 `panel_bg` ≥ 1.85:1、对 `control_hover` ≥ 1.55:1 |
-| `field_border` | 输入框描边 | 对 `field_bg` ≥ 2.3:1 |
-| `dashed` | `+ 添加` 格虚线、拖拽占位 | 对 `bg` ≥ 3:1；对 `hover` ≥ 2.5:1、对 `panel_bg` ≥ 2.8:1 |
-| `scrollbar` | 滚动条滑块 | 对 `bg` ≥ 3:1 |
-| `icon_muted` | 选中行快捷按钮图标 | 对 `list_sel` / `row_btn_hover` / `hover` ≥ 3:1 |
-| 文本 token（`text` / `dim` / `faint` / `danger`） | `bg` / `panel_bg` / `list_sel` / `hover` / `control_hover` / `row_btn_hover` / `field_bg` / `input_bg` | WCAG AA ≥ 4.5:1 |
+| `btn_border` | 中性按钮 / 标签页 / chip 描边 | 对 `panel_bg` / `control_hover` ≥ 3.0:1 |
+| `field_border` | 输入框描边与关闭态开关轨道 | 对 `field_bg` / `input_bg` / `panel_bg` ≥ 3.0:1 |
+| `grid_sel_border` | 网格与列表选中边界描边 | 对 `bg` / `grid_sel` / `list_sel` ≥ 3.0:1 |
+| `dashed` | `+ 添加` 格虚线、拖拽占位 | 对 `bg` / `hover` / `panel_bg` ≥ 3.0:1 |
+| `scrollbar` | 滚动条滑块 | 对 `bg` ≥ 3.0:1 |
+| `icon_muted` | 选中行快捷按钮图标 | 对 `list_sel` / `row_btn_hover` / `hover` ≥ 3.0:1 |
+| 文本 token（`text` / `dim` / `faint` / `danger` / `accent` / `accent_text`） | `bg` / `panel_bg` / `list_sel` / `grid_sel` / `hover` / `control_hover` / `row_btn_hover` / `field_bg` / `input_bg` / `accent` / `success` / `warning` | WCAG 2.2 AA ≥ 4.5:1 |
 
 按钮状态由 `primitives::button_colors(pal, primary, active, enabled, hovered)` 按 **disabled → primary → active（强调色填充的选中态）→ neutral** 的互斥优先级解析：禁用态只保留中性填充 + `faint` 文案 + `border` 描边，绝不使用强调色填充，避免把「不可用」误画成「已选中」。

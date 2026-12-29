@@ -1,5 +1,6 @@
-//! Installed application discovery across Start Menu, Desktop (skipping directory reparse
-//! points/junctions), and Windows Shell `FOLDERID_AppsFolder` packaged UWP/MSIX apps.
+//! Installed application discovery across Start Menu, Desktop, user-configured custom folders
+//! (skipping directory reparse points/junctions), Windows Shell `FOLDERID_AppsFolder` packaged
+//! UWP/MSIX apps, and optional depth-0 `PATH` directory scanning.
 
 use std::collections::HashSet;
 use std::env;

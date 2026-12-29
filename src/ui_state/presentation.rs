@@ -1,4 +1,5 @@
-//! Pure, headless presentation helpers for the SearchList view.
+//! Pure, headless presentation helpers for launcher views (SearchList, Grid, AddView,
+//! Settings, WebEngines, EditShortcut, and AppSources).
 //!
 //! Keeps user-facing copy (row subtitles, empty-state text, footer hints, quick-button
 //! availability) out of the GDI renderer so every wording rule is unit-testable.
