@@ -8,45 +8,196 @@ use std::path::{Path, PathBuf};
 
 #[cfg(any(windows, test))]
 use crate::model::APPS_FOLDER_PREFIX;
-use crate::model::{ResultSource, SearchResult, ShortcutKind, normalize_target_key};
+use crate::model::{
+    AppScanSource, AppSettings, ResultSource, SearchResult, ShortcutKind, normalize_target_key,
+};
 
 use super::ranking::{is_junk_path, is_launchable_ext, strip_app_ext};
 
-/// Maximum directory recursion depth when scanning Start Menu / Desktop.
+/// Maximum directory recursion depth when scanning Start Menu, Desktop, and custom folders.
 const MAX_SCAN_DEPTH: usize = 5;
 
-/// Default directories scanned for installed applications (no admin rights required).
-pub fn default_app_scan_dirs() -> Vec<PathBuf> {
-    let candidates = [
+/// Configuration controlling which application discovery sources [`scan_installed_apps`] inspects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppScanConfig {
+    pub scan_start_menu: bool,
+    pub scan_desktop: bool,
+    pub scan_uwp_apps: bool,
+    pub scan_path_env: bool,
+    pub custom_dirs: Vec<PathBuf>,
+}
+
+impl Default for AppScanConfig {
+    fn default() -> Self {
+        Self {
+            scan_start_menu: true,
+            scan_desktop: true,
+            scan_uwp_apps: true,
+            scan_path_env: false,
+            custom_dirs: Vec::new(),
+        }
+    }
+}
+
+impl AppScanConfig {
+    /// Builds an [`AppScanConfig`] from persisted [`AppSettings`] and custom [`AppScanSource`] rows.
+    pub fn from_settings(settings: &AppSettings, sources: &[AppScanSource]) -> Self {
+        Self {
+            scan_start_menu: settings.scan_start_menu,
+            scan_desktop: settings.scan_desktop,
+            scan_uwp_apps: settings.scan_uwp_apps,
+            scan_path_env: settings.scan_path_env,
+            custom_dirs: sources
+                .iter()
+                .filter(|s| s.enabled)
+                .map(|s| PathBuf::from(&s.path))
+                .collect(),
+        }
+    }
+}
+
+/// Start Menu program directories scanned when `scan_start_menu` is enabled.
+pub fn start_menu_scan_dirs() -> Vec<PathBuf> {
+    [
         env::var_os("ProgramData")
             .map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs")),
         env::var_os("APPDATA")
             .map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs")),
-        env::var_os("PUBLIC").map(|p| PathBuf::from(p).join("Desktop")),
-        env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Desktop")),
-    ];
-    candidates.into_iter().flatten().collect()
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
-/// Scans Start Menu, Desktop folders, and (on Windows) packaged UWP/MSIX apps in
-/// `FOLDERID_AppsFolder`, deduplicating across all sources.
-pub fn scan_installed_apps() -> Vec<SearchResult> {
-    let dirs = default_app_scan_dirs();
+/// Desktop directories scanned when `scan_desktop` is enabled.
+pub fn desktop_scan_dirs() -> Vec<PathBuf> {
+    [
+        env::var_os("PUBLIC").map(|p| PathBuf::from(p).join("Desktop")),
+        env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Desktop")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Directories extracted from the `PATH` environment variable via [`std::env::split_paths`].
+pub fn path_env_scan_dirs() -> Vec<PathBuf> {
+    env::var_os("PATH")
+        .map(|val| {
+            env::split_paths(&val)
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Default directories scanned for installed applications (no admin rights required).
+pub fn default_app_scan_dirs() -> Vec<PathBuf> {
+    let mut dirs = start_menu_scan_dirs();
+    dirs.extend(desktop_scan_dirs());
+    dirs
+}
+
+/// Scans enabled built-in folders (Start Menu, Desktop), custom folders, (on Windows) packaged
+/// UWP/MSIX apps in `FOLDERID_AppsFolder`, and shallow depth-0 `PATH` directories according to
+/// `config`, deduplicating across all sources.
+pub fn scan_installed_apps(config: &AppScanConfig) -> Vec<SearchResult> {
+    let start_menu = if config.scan_start_menu {
+        start_menu_scan_dirs()
+    } else {
+        Vec::new()
+    };
+    let desktop = if config.scan_desktop {
+        desktop_scan_dirs()
+    } else {
+        Vec::new()
+    };
+    let path_dirs = if config.scan_path_env {
+        path_env_scan_dirs()
+    } else {
+        Vec::new()
+    };
+    #[cfg(windows)]
+    let uwp_entries = if config.scan_uwp_apps {
+        enumerate_uwp_apps()
+    } else {
+        Vec::new()
+    };
+    #[cfg(not(windows))]
+    let uwp_entries: Vec<(String, String)> = Vec::new();
+
+    scan_installed_apps_with_sources(config, &start_menu, &desktop, &path_dirs, uwp_entries)
+}
+
+fn scan_installed_apps_with_sources(
+    config: &AppScanConfig,
+    start_menu_dirs: &[PathBuf],
+    desktop_dirs: &[PathBuf],
+    path_dirs: &[PathBuf],
+    uwp_entries: Vec<(String, String)>,
+) -> Vec<SearchResult> {
     let mut results = Vec::new();
     let mut seen_targets = HashSet::new();
     let mut seen_names = HashSet::new();
 
-    scan_dirs_into(&dirs, &mut seen_targets, &mut seen_names, &mut results);
+    if config.scan_start_menu {
+        scan_dirs_into(
+            start_menu_dirs,
+            MAX_SCAN_DEPTH,
+            &mut seen_targets,
+            &mut seen_names,
+            &mut results,
+        );
+    }
+    if config.scan_desktop {
+        scan_dirs_into(
+            desktop_dirs,
+            MAX_SCAN_DEPTH,
+            &mut seen_targets,
+            &mut seen_names,
+            &mut results,
+        );
+    }
+    if !config.custom_dirs.is_empty() {
+        scan_dirs_into(
+            &config.custom_dirs,
+            MAX_SCAN_DEPTH,
+            &mut seen_targets,
+            &mut seen_names,
+            &mut results,
+        );
+    }
 
-    #[cfg(windows)]
-    {
-        let uwp_entries = enumerate_uwp_apps();
+    if config.scan_uwp_apps && !uwp_entries.is_empty() {
+        #[cfg(any(windows, test))]
         merge_uwp_apps(
             uwp_entries,
             &mut seen_targets,
             &mut seen_names,
             &mut results,
         );
+        #[cfg(not(any(windows, test)))]
+        let _ = uwp_entries;
+    }
+
+    if config.scan_path_env {
+        let mut seen_path_dirs = HashSet::new();
+        for dir in path_dirs {
+            let key = normalize_target_key(&dir.to_string_lossy());
+            if key.is_empty() || !seen_path_dirs.insert(key) {
+                continue;
+            }
+            if dir.is_dir() {
+                scan_dir_with_max_depth(
+                    dir,
+                    0,
+                    0,
+                    &mut seen_targets,
+                    &mut seen_names,
+                    &mut results,
+                );
+            }
+        }
     }
 
     results
@@ -75,19 +226,26 @@ pub fn scan_dirs_for_apps(dirs: &[PathBuf]) -> Vec<SearchResult> {
     let mut seen_targets = HashSet::new();
     let mut seen_names = HashSet::new();
 
-    scan_dirs_into(dirs, &mut seen_targets, &mut seen_names, &mut results);
+    scan_dirs_into(
+        dirs,
+        MAX_SCAN_DEPTH,
+        &mut seen_targets,
+        &mut seen_names,
+        &mut results,
+    );
     results
 }
 
 fn scan_dirs_into(
     dirs: &[PathBuf],
+    max_depth: usize,
     seen_targets: &mut HashSet<String>,
     seen_names: &mut HashSet<String>,
     results: &mut Vec<SearchResult>,
 ) {
     for dir in dirs {
         if dir.is_dir() {
-            scan_dir_recursive(dir, 0, seen_targets, seen_names, results);
+            scan_dir_with_max_depth(dir, 0, max_depth, seen_targets, seen_names, results);
         }
     }
 }
@@ -390,14 +548,15 @@ mod uwp_com {
 #[cfg(windows)]
 use uwp_com::enumerate_uwp_apps;
 
-fn scan_dir_recursive(
+fn scan_dir_with_max_depth(
     dir: &Path,
     depth: usize,
+    max_depth: usize,
     seen_targets: &mut HashSet<String>,
     seen_names: &mut HashSet<String>,
     out: &mut Vec<SearchResult>,
 ) {
-    if depth > MAX_SCAN_DEPTH {
+    if depth > max_depth {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -414,7 +573,9 @@ fn scan_dir_recursive(
             continue;
         }
         if meta.is_dir() {
-            scan_dir_recursive(&path, depth + 1, seen_targets, seen_names, out);
+            if depth < max_depth {
+                scan_dir_with_max_depth(&path, depth + 1, max_depth, seen_targets, seen_names, out);
+            }
             continue;
         }
         let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -567,5 +728,122 @@ mod tests {
 
         let (py_hits, _) = crate::search::search_instant("jsq", &[], &[], &out, &[], 10);
         assert!(py_hits.iter().any(|r| r.target == calc.target));
+    }
+
+    #[test]
+    fn app_scan_config_respects_toggles_custom_dirs_depth0_path_and_dedup_precedence() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = env::temp_dir().join(format!("launcher_scan_cfg_test_{unique}"));
+        let start_menu = root.join("start_menu");
+        let desktop = root.join("desktop");
+        let custom_enabled = root.join("custom_enabled");
+        let custom_disabled = root.join("custom_disabled");
+        let path_dir = root.join("path_bin");
+
+        fs::create_dir_all(&start_menu).unwrap();
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(custom_enabled.join("nested")).unwrap();
+        fs::create_dir_all(&custom_disabled).unwrap();
+        fs::create_dir_all(path_dir.join("sub")).unwrap();
+
+        fs::write(start_menu.join("SharedApp.lnk"), b"").unwrap();
+        fs::write(start_menu.join("StartOnly.lnk"), b"").unwrap();
+        fs::write(desktop.join("DesktopOnly.lnk"), b"").unwrap();
+        fs::write(custom_enabled.join("PortableTool.exe"), b"").unwrap();
+        fs::write(custom_enabled.join("nested").join("NestedBat.bat"), b"").unwrap();
+        fs::write(custom_disabled.join("DisabledApp.exe"), b"").unwrap();
+        fs::write(path_dir.join("rg.exe"), b"").unwrap();
+        fs::write(path_dir.join("SharedApp.exe"), b"").unwrap();
+        fs::write(path_dir.join("sub").join("DeepPathTool.exe"), b"").unwrap();
+        fs::write(path_dir.join("notes.txt"), b"").unwrap();
+
+        let settings = AppSettings {
+            scan_start_menu: true,
+            scan_desktop: false,
+            scan_uwp_apps: true,
+            scan_path_env: true,
+            ..AppSettings::default()
+        };
+        let sources = vec![
+            AppScanSource {
+                id: 1,
+                path: custom_enabled.to_string_lossy().into_owned(),
+                enabled: true,
+                sort_order: 0,
+            },
+            AppScanSource {
+                id: 2,
+                path: custom_disabled.to_string_lossy().into_owned(),
+                enabled: false,
+                sort_order: 1,
+            },
+        ];
+        let cfg = AppScanConfig::from_settings(&settings, &sources);
+        assert_eq!(cfg.custom_dirs, vec![custom_enabled.clone()]);
+
+        let uwp = vec![
+            (
+                "Terminal".to_string(),
+                "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".to_string(),
+            ),
+            ("SharedApp".to_string(), "Dup.SharedApp!App".to_string()),
+        ];
+
+        let apps = scan_installed_apps_with_sources(
+            &cfg,
+            std::slice::from_ref(&start_menu),
+            std::slice::from_ref(&desktop),
+            &[path_dir.clone(), path_dir.clone()],
+            uwp,
+        );
+        let names: Vec<&str> = apps.iter().map(|a| a.name.as_str()).collect();
+
+        // Start Menu, enabled custom folder (including nested), UWP, and depth-0 PATH included.
+        assert!(names.contains(&"SharedApp"));
+        assert!(names.contains(&"StartOnly"));
+        assert!(names.contains(&"PortableTool"));
+        assert!(names.contains(&"NestedBat"));
+        assert!(names.contains(&"Terminal"));
+        assert!(names.contains(&"rg"));
+
+        // Disabled Desktop, disabled custom folder, and depth-1 PATH subdirectory excluded.
+        assert!(!names.contains(&"DesktopOnly"));
+        assert!(!names.contains(&"DisabledApp"));
+        assert!(!names.contains(&"DeepPathTool"));
+        assert!(!names.contains(&"notes"));
+
+        // Start Menu takes deduplication precedence over UWP and PATH for "SharedApp".
+        let shared = apps.iter().find(|a| a.name == "SharedApp").unwrap();
+        assert!(
+            shared.target.ends_with("SharedApp.lnk"),
+            "expected Start Menu entry to win deduplication, got {}",
+            shared.target
+        );
+
+        // Disabling PATH and UWP excludes them cleanly.
+        let cfg_off = AppScanConfig {
+            scan_start_menu: false,
+            scan_desktop: true,
+            scan_uwp_apps: false,
+            scan_path_env: false,
+            custom_dirs: Vec::new(),
+        };
+        let apps_off = scan_installed_apps_with_sources(
+            &cfg_off,
+            &[start_menu],
+            &[desktop],
+            &[path_dir],
+            vec![(
+                "Terminal".to_string(),
+                "Microsoft.WindowsTerminal!App".to_string(),
+            )],
+        );
+        let names_off: Vec<&str> = apps_off.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names_off, vec!["DesktopOnly"]);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

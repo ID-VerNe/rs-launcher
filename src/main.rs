@@ -68,6 +68,7 @@ const TIMER_TOAST: usize = 3;
 
 pub(crate) const APP_NAME: &str = "rs-launcher";
 pub(crate) static SEARCH_SEQ: AtomicU64 = AtomicU64::new(0);
+pub(crate) static APPS_SCAN_SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct IconJob {
     hwnd: isize,
@@ -431,6 +432,9 @@ fn main() {
         if let Ok(engines) = db.list_web_engines() {
             ui.set_web_engines(engines);
         }
+        if let Ok(sources) = db.list_app_scan_sources() {
+            ui.set_app_scan_sources(sources);
+        }
         ui.set_recent_searches(db.recent_searches(ui_state::RECENT_MAX).unwrap_or_default());
 
         let hi = GetModuleHandleW(null());
@@ -566,6 +570,9 @@ pub(crate) unsafe fn show_window_at_grid(hwnd: HWND) {
         app.reload_shortcuts();
         if let Ok(engines) = app.db.list_web_engines() {
             app.ui.set_web_engines(engines);
+        }
+        if let Ok(sources) = app.db.list_app_scan_sources() {
+            app.ui.set_app_scan_sources(sources);
         }
         app.ui.set_recent_searches(
             app.db
@@ -840,6 +847,18 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
                 dispatch_ui_key(hwnd, key);
                 return true;
             }
+            x if (x == b'N' as u16 || x == b'R' as u16)
+                && !shift
+                && App::with(|app| app.ui.view == ViewMode::AppSources).unwrap_or(false) =>
+            {
+                let key = if x == b'N' as u16 {
+                    Key::AppSourcesAdd
+                } else {
+                    Key::AppSourcesRescan
+                };
+                dispatch_ui_key(hwnd, key);
+                return true;
+            }
             VK_LEFT | VK_RIGHT
                 if !shift && App::with(|app| app.ui.view == ViewMode::Grid).unwrap_or(false) =>
             {
@@ -1091,6 +1110,16 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
         VK_RETURN if in_search_list && ctrl && shift => Key::RunAsAdmin,
         VK_RETURN if in_search_list && !ctrl && shift => Key::OpenActions,
         VK_RETURN => Key::Enter,
+        VK_TAB
+            if shift
+                && App::with(|app| {
+                    app.ui.view == ViewMode::AppSources
+                        || (app.ui.view == ViewMode::WebEngines && app.ui.web_engine_form.is_none())
+                })
+                .unwrap_or(false) =>
+        {
+            Key::PrevTab
+        }
         VK_TAB => Key::Tab,
         VK_ESCAPE => Key::Escape,
         VK_BACK => Key::Backspace,
@@ -1430,6 +1459,15 @@ fn apply_meta_done(ui: &mut UiState, target: &str, meta: FileMeta) -> bool {
     } else {
         false
     }
+}
+
+fn apply_apps_done(ui: &mut UiState, seq: u64, current_seq: u64, apps: Vec<SearchResult>) -> bool {
+    if seq != current_seq {
+        return false;
+    }
+    ui.installed_apps = apps;
+    ui.installed_apps_loading = false;
+    true
 }
 
 unsafe fn on_char(hwnd: HWND, unit: u16) {
@@ -1966,12 +2004,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if lparam == 0 {
                 return 0;
             }
-            let apps = *Box::from_raw(lparam as *mut Vec<SearchResult>);
+            let (seq, apps) = *Box::from_raw(lparam as *mut (u64, Vec<SearchResult>));
+            let current_seq = APPS_SCAN_SEQ.load(Ordering::Relaxed);
             App::with(|app| {
-                app.ui.installed_apps = apps;
-                app.ui.installed_apps_loading = false;
-                app.ensure_visible_icons();
-                app.invalidate();
+                if apply_apps_done(&mut app.ui, seq, current_seq, apps) {
+                    app.ensure_visible_icons();
+                    app.invalidate();
+                }
             });
             0
         }
@@ -2699,5 +2738,42 @@ mod tests {
             apply_shell_action_done(false, "无法以管理员身份运行"),
             LaunchDoneOutcome::ShowToast("无法以管理员身份运行")
         );
+    }
+
+    #[test]
+    fn apply_apps_done_discards_stale_scan_and_accepts_current() {
+        let mut ui = UiState {
+            installed_apps_loading: true,
+            ..Default::default()
+        };
+        let stale = vec![SearchResult {
+            name: "OldApp".into(),
+            target: r"C:\old.exe".into(),
+            kind: ShortcutKind::App,
+            source: launcher::model::ResultSource::InstalledApp,
+            id: None,
+            score: 0,
+            use_count: 0,
+        }];
+        let fresh = vec![SearchResult {
+            name: "NewApp".into(),
+            target: r"C:\new.exe".into(),
+            kind: ShortcutKind::App,
+            source: launcher::model::ResultSource::InstalledApp,
+            id: None,
+            score: 0,
+            use_count: 0,
+        }];
+
+        // Stale sequence payload is ignored and loading state stays true.
+        assert!(!apply_apps_done(&mut ui, 1, 2, stale));
+        assert!(ui.installed_apps.is_empty());
+        assert!(ui.installed_apps_loading);
+
+        // Matching sequence payload replaces installed_apps and clears loading flag.
+        assert!(apply_apps_done(&mut ui, 2, 2, fresh));
+        assert_eq!(ui.installed_apps.len(), 1);
+        assert_eq!(ui.installed_apps[0].name, "NewApp");
+        assert!(!ui.installed_apps_loading);
     }
 }

@@ -11,6 +11,7 @@ pub enum ViewMode {
     Settings,
     EditShortcut,
     WebEngines,
+    AppSources,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +119,7 @@ pub enum SettingsHit {
     OpenWebEngines,
     CommandShell(CommandShell),
     KeepCmdShellOpenToggle,
+    OpenAppSources,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,6 +264,76 @@ pub enum FocusRegion {
     WebEnginesResetBtn,
     WebEnginesAddBtn,
     WebEnginesAction(WebEngineAction),
+    AppSourcesRescanBtn,
+    AppSourcesAddBtn,
+    AppSourcesAction(AppSourceAction),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinAppSource {
+    StartMenu,
+    Desktop,
+    UwpApps,
+    PathEnv,
+}
+
+impl BuiltinAppSource {
+    pub const ALL: [Self; 4] = [Self::StartMenu, Self::Desktop, Self::UwpApps, Self::PathEnv];
+    pub const COUNT: usize = 4;
+
+    pub const fn from_row(row: usize) -> Option<Self> {
+        match row {
+            0 => Some(Self::StartMenu),
+            1 => Some(Self::Desktop),
+            2 => Some(Self::UwpApps),
+            3 => Some(Self::PathEnv),
+            _ => None,
+        }
+    }
+
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::StartMenu | Self::Desktop | Self::UwpApps => "内置",
+            Self::PathEnv => "PATH",
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::StartMenu => "开始菜单",
+            Self::Desktop => "桌面快捷方式",
+            Self::UwpApps => "Windows 应用 (UWP)",
+            Self::PathEnv => "PATH 环境变量",
+        }
+    }
+
+    pub const fn subtitle(self) -> &'static str {
+        match self {
+            Self::StartMenu => "扫描公共与当前用户开始菜单中的程序快捷方式",
+            Self::Desktop => "扫描公共桌面与当前用户桌面中的可执行文件与快捷方式",
+            Self::UwpApps => "索引 Microsoft Store 与系统已打包的现代应用",
+            Self::PathEnv => "仅扫描 PATH 各目录顶层可执行文件（不递归子目录）",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppSourceAction {
+    ToggleEnabled,
+    Remove,
+}
+
+impl AppSourceAction {
+    pub const ALL: [Self; 2] = [Self::ToggleEnabled, Self::Remove];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppSourceHit {
+    AddBtn,
+    RescanBtn,
+    Row(usize),
+    RowToggle(usize),
+    Action(AppSourceAction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,6 +367,10 @@ pub enum Key {
     WebEngineSetDefault,
     /// Reset web search engines to built-in defaults (`Ctrl+R`).
     WebEngineReset,
+    /// Add a custom app scan folder (`Ctrl+N`).
+    AppSourcesAdd,
+    /// Trigger an immediate app scan (`Ctrl+R`).
+    AppSourcesRescan,
     Home,
     End,
     Char(char),
@@ -379,4 +455,11 @@ pub enum UiCommand {
     DeleteWebEngine(i64),
     ReorderWebEngines(Vec<i64>),
     ResetWebEngines,
+    PickAppScanSourceFolder,
+    ToggleBuiltinAppSource(BuiltinAppSource),
+    ToggleAppScanSource {
+        id: i64,
+        enabled: bool,
+    },
+    RemoveAppScanSource(i64),
 }

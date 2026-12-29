@@ -1,6 +1,6 @@
-//! SQLite persistence layer (`PRAGMA user_version = 3`, WAL mode) for shortcuts, settings,
-//! search history, and customizable web search engines, plus `%LOCALAPPDATA%\rs-launcher\`
-//! data directory management and legacy `%APPDATA%` migration.
+//! SQLite persistence layer (`PRAGMA user_version = 4`, WAL mode) for shortcuts, settings,
+//! search history, customizable web search engines, and custom app scan folders, plus
+//! `%LOCALAPPDATA%\rs-launcher\` data directory management and legacy `%APPDATA%` migration.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -9,14 +9,16 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub use crate::model::normalize_target_key as normalize_target;
 use crate::model::{
-    AppSettings, CommandShell, HotkeyMode, Shortcut, ShortcutKind, ThemeMode, WebEngine,
+    AppScanSource, AppSettings, CommandShell, HotkeyMode, Shortcut, ShortcutKind, ThemeMode,
+    WebEngine,
 };
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SHORTCUT_COLS: &str = "id, name, target, kind, icon_path, sort_order, use_count, last_used, created_at, grid_col, grid_row";
 const WEB_ENGINE_COLS: &str =
     "id, keyword, label, url_template, home_url, is_default, enabled, sort_order";
+const APP_SCAN_SOURCE_COLS: &str = "id, path, enabled, sort_order";
 
 const SETTING_HOTKEY: &str = "hotkey";
 const SETTING_THEME: &str = "theme";
@@ -28,6 +30,10 @@ const SETTING_GRID_ROWS: &str = "grid_rows";
 const SETTING_EVERYTHING_PATH: &str = "everything_path";
 const SETTING_COMMAND_SHELL: &str = "command_shell";
 const SETTING_KEEP_CMD_SHELL_OPEN: &str = "keep_cmd_shell_open";
+const SETTING_SCAN_START_MENU: &str = "scan_start_menu";
+const SETTING_SCAN_DESKTOP: &str = "scan_desktop";
+const SETTING_SCAN_UWP_APPS: &str = "scan_uwp_apps";
+const SETTING_SCAN_PATH_ENV: &str = "scan_path_env";
 
 const APP_DIR_NAME: &str = "rs-launcher";
 const MAX_SEARCH_HISTORY: i64 = 200;
@@ -81,6 +87,26 @@ impl DbError {
             }
             Self::NotFound(_) => Cow::Borrowed("搜索引擎不存在或已被移除"),
             Self::DuplicateTarget(_) => Cow::Borrowed("该搜索引擎已存在"),
+            Self::Io(_) | Self::Sqlite(_) => Cow::Borrowed(self.user_message()),
+        }
+    }
+
+    /// Returns a concise Simplified Chinese error message suitable for App Sources banners and
+    /// toasts. Preserves localized `InvalidInput` validation copy without English prefixes, maps
+    /// `DuplicateTarget`/`NotFound` to folder-specific wording, and delegates storage errors to
+    /// [`Self::user_message`].
+    pub fn app_scan_source_user_message(&self) -> Cow<'_, str> {
+        match self {
+            Self::InvalidInput(msg) => {
+                let trimmed = msg.trim();
+                if trimmed.is_empty() || trimmed.is_ascii() {
+                    Cow::Borrowed("文件夹路径无效，请选择有效的文件夹")
+                } else {
+                    Cow::Borrowed(trimmed)
+                }
+            }
+            Self::DuplicateTarget(_) => Cow::Borrowed("该文件夹已在索引源列表中"),
+            Self::NotFound(_) => Cow::Borrowed("该索引源不存在或已被移除"),
             Self::Io(_) | Self::Sqlite(_) => Cow::Borrowed(self.user_message()),
         }
     }
@@ -271,6 +297,23 @@ impl Database {
                     )?;
                 }
             }
+            self.conn.pragma_update(None, "user_version", 3)?;
+            tx.commit()?;
+        }
+
+        if version < 4 {
+            let tx = TxGuard::begin(&self.conn)?;
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS app_scan_sources (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path       TEXT NOT NULL,
+                    path_norm  TEXT NOT NULL UNIQUE,
+                    enabled    INTEGER NOT NULL DEFAULT 1,
+                    sort_order INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_app_scan_sources_sort
+                    ON app_scan_sources(sort_order, id);",
+            )?;
             self.conn
                 .pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -507,6 +550,26 @@ impl Database {
                     "0" | "false" | "no" => settings.keep_cmd_shell_open = false,
                     _ => {}
                 },
+                SETTING_SCAN_START_MENU => {
+                    if let Some(b) = parse_setting_bool(&v) {
+                        settings.scan_start_menu = b;
+                    }
+                }
+                SETTING_SCAN_DESKTOP => {
+                    if let Some(b) = parse_setting_bool(&v) {
+                        settings.scan_desktop = b;
+                    }
+                }
+                SETTING_SCAN_UWP_APPS => {
+                    if let Some(b) = parse_setting_bool(&v) {
+                        settings.scan_uwp_apps = b;
+                    }
+                }
+                SETTING_SCAN_PATH_ENV => {
+                    if let Some(b) = parse_setting_bool(&v) {
+                        settings.scan_path_env = b;
+                    }
+                }
                 _ => {}
             }
         }
@@ -558,6 +621,22 @@ impl Database {
                     "0"
                 }
                 .to_string(),
+            ),
+            (
+                SETTING_SCAN_START_MENU,
+                if settings.scan_start_menu { "1" } else { "0" }.to_string(),
+            ),
+            (
+                SETTING_SCAN_DESKTOP,
+                if settings.scan_desktop { "1" } else { "0" }.to_string(),
+            ),
+            (
+                SETTING_SCAN_UWP_APPS,
+                if settings.scan_uwp_apps { "1" } else { "0" }.to_string(),
+            ),
+            (
+                SETTING_SCAN_PATH_ENV,
+                if settings.scan_path_env { "1" } else { "0" }.to_string(),
             ),
         ];
         for (key, value) in entries {
@@ -831,6 +910,86 @@ impl Database {
         tx.commit()?;
         self.list_web_engines()
     }
+
+    pub fn list_app_scan_sources(&self) -> DbResult<Vec<AppScanSource>> {
+        let sql = format!(
+            "SELECT {APP_SCAN_SOURCE_COLS} FROM app_scan_sources ORDER BY sort_order ASC, id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], row_to_app_scan_source)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_app_scan_source(&self, id: i64) -> DbResult<Option<AppScanSource>> {
+        let sql = format!("SELECT {APP_SCAN_SOURCE_COLS} FROM app_scan_sources WHERE id = ?1");
+        self.conn
+            .query_row(&sql, params![id], row_to_app_scan_source)
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn add_app_scan_source(&self, path: &str) -> DbResult<AppScanSource> {
+        let (clean_path, path_norm) = validate_app_scan_source_path(path)?;
+        let tx = TxGuard::begin(&self.conn)?;
+        let conflict: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM app_scan_sources WHERE path_norm = ?1 LIMIT 1",
+                params![path_norm],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if conflict.is_some() {
+            return Err(DbError::DuplicateTarget(clean_path.to_string()));
+        }
+        let next_order: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM app_scan_sources",
+            [],
+            |row| row.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT INTO app_scan_sources (path, path_norm, enabled, sort_order)
+             VALUES (?1, ?2, 1, ?3)",
+            params![clean_path, path_norm, next_order],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        tx.commit()?;
+        Ok(AppScanSource {
+            id,
+            path: clean_path.to_string(),
+            enabled: true,
+            sort_order: next_order,
+        })
+    }
+
+    pub fn toggle_app_scan_source_enabled(&self, id: i64, enabled: bool) -> DbResult<()> {
+        let tx = TxGuard::begin(&self.conn)?;
+        let updated = self.conn.execute(
+            "UPDATE app_scan_sources SET enabled = ?1 WHERE id = ?2",
+            params![i64::from(enabled), id],
+        )?;
+        if updated == 0 {
+            return Err(DbError::NotFound(id));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_app_scan_source(&self, id: i64) -> DbResult<()> {
+        let tx = TxGuard::begin(&self.conn)?;
+        let deleted = self
+            .conn
+            .execute("DELETE FROM app_scan_sources WHERE id = ?1", params![id])?;
+        if deleted == 0 {
+            return Err(DbError::NotFound(id));
+        }
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 /// Returns the default application data directory under `%LOCALAPPDATA%\rs-launcher`.
@@ -987,6 +1146,40 @@ fn row_to_web_engine(row: &rusqlite::Row<'_>) -> rusqlite::Result<WebEngine> {
     })
 }
 
+fn parse_setting_bool(v: &str) -> Option<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" => Some(true),
+        "0" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn validate_app_scan_source_path(path: &str) -> DbResult<(&str, String)> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(DbError::InvalidInput("文件夹路径不能为空".into()));
+    }
+    if !Path::new(trimmed).is_dir() {
+        return Err(DbError::InvalidInput("所选文件夹不存在或无法访问".into()));
+    }
+    let norm = normalize_target(trimmed);
+    if norm.is_empty() {
+        return Err(DbError::InvalidInput(
+            "文件夹路径无效，请选择有效的文件夹".into(),
+        ));
+    }
+    Ok((trimmed, norm))
+}
+
+fn row_to_app_scan_source(row: &rusqlite::Row<'_>) -> rusqlite::Result<AppScanSource> {
+    Ok(AppScanSource {
+        id: row.get(0)?,
+        path: row.get(1)?,
+        enabled: row.get::<_, i64>(2)? != 0,
+        sort_order: row.get(3)?,
+    })
+}
+
 fn unix_now() -> i64 {
     crate::win_shell::format::unix_now() as i64
 }
@@ -1127,6 +1320,10 @@ mod tests {
             everything_path: Some(r"D:\Portable\Everything.exe".to_string()),
             command_shell: CommandShell::PowerShell,
             keep_cmd_shell_open: false,
+            scan_start_menu: false,
+            scan_desktop: false,
+            scan_uwp_apps: false,
+            scan_path_env: true,
         };
         db.save_settings(&custom).unwrap();
         assert_eq!(db.load_settings().unwrap(), custom);
@@ -1319,7 +1516,7 @@ mod tests {
         .unwrap();
 
         let db = Database::init(conn).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 3);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(db.list_shortcuts().unwrap().len(), 1);
 
         let engines = db.list_web_engines().unwrap();
@@ -1609,5 +1806,156 @@ mod tests {
             assert!(!msg.contains("Shortcut not found:"));
             assert!(!msg.contains(r"C:\"));
         }
+    }
+
+    #[test]
+    fn migration_v3_to_v4_creates_app_scan_sources_table_and_preserves_data() {
+        let dir = std::env::temp_dir().join(format!(
+            "rs_launcher_mig_v4_test_{}_{}",
+            std::process::id(),
+            unix_now()
+        ));
+        let db_path = dir.join("launcher.db");
+        let custom_dir = dir.join("PortableTools");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+
+        // Simulate a v3 database before opening via Database::open.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE shortcuts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    target_norm TEXT NOT NULL UNIQUE,
+                    kind TEXT NOT NULL,
+                    icon_path TEXT,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    use_count INTEGER NOT NULL DEFAULT 0,
+                    last_used INTEGER,
+                    created_at INTEGER NOT NULL,
+                    grid_col INTEGER,
+                    grid_row INTEGER
+                );
+                CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE search_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    query TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE web_engines (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    keyword TEXT NOT NULL DEFAULT '',
+                    label TEXT NOT NULL,
+                    url_template TEXT NOT NULL,
+                    home_url TEXT NOT NULL,
+                    is_default INTEGER NOT NULL DEFAULT 0,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    sort_order INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO settings (key, value) VALUES ('theme', 'dark');
+                PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&db_path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 4);
+        assert!(db.list_app_scan_sources().unwrap().is_empty());
+        let settings = db.load_settings().unwrap();
+        assert_eq!(settings.theme, ThemeMode::Dark);
+        assert!(settings.scan_start_menu);
+        assert!(settings.scan_desktop);
+        assert!(settings.scan_uwp_apps);
+        assert!(!settings.scan_path_env);
+
+        let added = db
+            .add_app_scan_source(&custom_dir.to_string_lossy())
+            .unwrap();
+        assert!(added.enabled);
+        assert_eq!(db.list_app_scan_sources().unwrap(), vec![added]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_scan_sources_crud_validation_and_duplicate_rejection() {
+        let dir = std::env::temp_dir().join(format!(
+            "rs_launcher_app_sources_crud_{}_{}",
+            std::process::id(),
+            unix_now()
+        ));
+        let folder_a = dir.join("ToolsA");
+        let folder_b = dir.join("ToolsB");
+        let file_c = dir.join("not_a_dir.exe");
+        std::fs::create_dir_all(&folder_a).unwrap();
+        std::fs::create_dir_all(&folder_b).unwrap();
+        std::fs::write(&file_c, b"").unwrap();
+
+        let db = Database::open_in_memory().unwrap();
+
+        // Reject empty, whitespace, missing directory, and regular file paths.
+        for bad in [
+            "".to_string(),
+            "   ".to_string(),
+            dir.join("DoesNotExist").to_string_lossy().into_owned(),
+            file_c.to_string_lossy().into_owned(),
+        ] {
+            let err = db.add_app_scan_source(&bad).unwrap_err();
+            assert!(matches!(err, DbError::InvalidInput(_)));
+            assert!(!err.app_scan_source_user_message().is_ascii());
+        }
+
+        let path_a = folder_a.to_string_lossy().into_owned();
+        let src_a = db.add_app_scan_source(&path_a).unwrap();
+        assert!(src_a.enabled);
+        assert_eq!(src_a.sort_order, 0);
+
+        // Duplicate normalized path (trailing slash + mixed case / separators) is rejected.
+        let dup_variant = format!("  {}/  ", path_a.replace('\\', "/").to_uppercase());
+        let dup_err = db.add_app_scan_source(&dup_variant);
+        // On case-sensitive filesystems, uppercased path may not exist on disk, so also test
+        // exact path with trailing separator directly.
+        if dup_err.is_err() {
+            assert!(matches!(
+                dup_err,
+                Err(DbError::DuplicateTarget(_) | DbError::InvalidInput(_))
+            ));
+        }
+        let trailing_slash = format!("{path_a}{}", std::path::MAIN_SEPARATOR);
+        let dup_err2 = db.add_app_scan_source(&trailing_slash).unwrap_err();
+        assert!(matches!(dup_err2, DbError::DuplicateTarget(_)));
+        assert_eq!(
+            dup_err2.app_scan_source_user_message().as_ref(),
+            "该文件夹已在索引源列表中"
+        );
+
+        let src_b = db.add_app_scan_source(&folder_b.to_string_lossy()).unwrap();
+        assert_eq!(src_b.sort_order, 1);
+
+        // Toggle off and back on.
+        db.toggle_app_scan_source_enabled(src_a.id, false).unwrap();
+        assert!(!db.get_app_scan_source(src_a.id).unwrap().unwrap().enabled);
+        db.toggle_app_scan_source_enabled(src_a.id, true).unwrap();
+        assert!(db.get_app_scan_source(src_a.id).unwrap().unwrap().enabled);
+
+        // Unknown id returns NotFound.
+        let nf = db.toggle_app_scan_source_enabled(99999, false).unwrap_err();
+        assert!(matches!(nf, DbError::NotFound(99999)));
+        assert_eq!(
+            nf.app_scan_source_user_message().as_ref(),
+            "该索引源不存在或已被移除"
+        );
+
+        // Delete removes record and keeps remaining rows intact.
+        db.delete_app_scan_source(src_a.id).unwrap();
+        assert!(db.get_app_scan_source(src_a.id).unwrap().is_none());
+        assert_eq!(db.list_app_scan_sources().unwrap(), vec![src_b]);
+        assert!(matches!(
+            db.delete_app_scan_source(src_a.id),
+            Err(DbError::NotFound(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

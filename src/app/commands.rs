@@ -15,8 +15,8 @@ use launcher::everything_mgr::{self, EverythingStatus};
 use launcher::model::{
     AppSettings, CommandShell, OpenWindow, SearchResult, Shortcut, ShortcutKind, WebEngine,
 };
-use launcher::search;
-use launcher::ui_state::{ActionItem, UiCommand, UiState, ViewMode};
+use launcher::search::{self, AppScanConfig};
+use launcher::ui_state::{ActionItem, BuiltinAppSource, UiCommand, UiState, ViewMode};
 use launcher::updater::{self, UpdateInfo, UpdateStatus};
 use launcher::win_shell;
 use windows_sys::Win32::Foundation::HWND;
@@ -25,9 +25,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use super::hotkey::{apply_hotkey_setting, is_hotkey_suspended, suspend_hotkey};
 use super::win_util::post_boxed;
 use crate::{
-    APP_NAME, App, SEARCH_SEQ, TIMER_SEARCH, WM_APPS_DONE, WM_EV_STATUS, WM_LAUNCH_DONE,
-    WM_META_DONE, WM_SEARCH_DONE, WM_SHELL_ACTION_DONE, WM_SYS_CMD_DONE, WM_UPDATE_STATUS,
-    hide_window,
+    APP_NAME, APPS_SCAN_SEQ, App, SEARCH_SEQ, TIMER_SEARCH, WM_APPS_DONE, WM_EV_STATUS,
+    WM_LAUNCH_DONE, WM_META_DONE, WM_SEARCH_DONE, WM_SHELL_ACTION_DONE, WM_SYS_CMD_DONE,
+    WM_UPDATE_STATUS, hide_window,
 };
 
 pub(crate) static UPDATE_CHECK_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -947,6 +947,62 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                 }
             });
         }
+        UiCommand::PickAppScanSourceFolder => pick_and_add_app_scan_source(hwnd),
+        UiCommand::ToggleBuiltinAppSource(source) => {
+            let should_rescan = App::with(|app| {
+                match apply_toggle_builtin_app_source(&mut app.db, &mut app.ui, source) {
+                    Ok(msg) => {
+                        app.show_toast(msg);
+                        true
+                    }
+                    Err(msg) => {
+                        app.show_toast(msg);
+                        false
+                    }
+                }
+            })
+            .unwrap_or(false);
+            if should_rescan {
+                spawn_apps_scan(hwnd);
+            }
+        }
+        UiCommand::ToggleAppScanSource { id, enabled } => {
+            let should_rescan = App::with(|app| {
+                match apply_toggle_app_scan_source(&app.db, &mut app.ui, id, enabled) {
+                    Ok(msg) => {
+                        app.show_toast(msg);
+                        true
+                    }
+                    Err(msg) => {
+                        app.show_toast(msg);
+                        false
+                    }
+                }
+            })
+            .unwrap_or(false);
+            if should_rescan {
+                spawn_apps_scan(hwnd);
+            }
+        }
+        UiCommand::RemoveAppScanSource(id) => {
+            let should_rescan =
+                App::with(
+                    |app| match apply_remove_app_scan_source(&app.db, &mut app.ui, id) {
+                        Ok(msg) => {
+                            app.show_toast(msg);
+                            true
+                        }
+                        Err(msg) => {
+                            app.show_toast(msg);
+                            false
+                        }
+                    },
+                )
+                .unwrap_or(false);
+            if should_rescan {
+                spawn_apps_scan(hwnd);
+            }
+        }
         UiCommand::MoveGridTile {
             src,
             dst_row,
@@ -1089,12 +1145,161 @@ unsafe fn pick_and_add_folder(hwnd: HWND) {
     }
 }
 
+fn apply_add_app_scan_source(
+    db: &Database,
+    ui: &mut UiState,
+    path: &str,
+) -> Result<&'static str, String> {
+    match db.add_app_scan_source(path) {
+        Ok(saved) => {
+            if let Ok(list) = db.list_app_scan_sources() {
+                let saved_idx = list.iter().position(|s| s.id == saved.id);
+                ui.set_app_scan_sources(list);
+                if let Some(idx) = saved_idx {
+                    ui.app_source_sel = BuiltinAppSource::COUNT + idx;
+                    ui.ensure_app_source_visible();
+                }
+            }
+            ui.app_sources_error = None;
+            Ok("已添加文件夹，正在重新扫描")
+        }
+        Err(e) => {
+            let msg = e.app_scan_source_user_message().into_owned();
+            ui.app_sources_error = Some(msg.clone());
+            Err(msg)
+        }
+    }
+}
+
+fn apply_toggle_builtin_app_source(
+    db: &mut Database,
+    ui: &mut UiState,
+    source: BuiltinAppSource,
+) -> Result<&'static str, String> {
+    let mut next = ui.settings.clone();
+    let enabled = match source {
+        BuiltinAppSource::StartMenu => {
+            next.scan_start_menu = !next.scan_start_menu;
+            next.scan_start_menu
+        }
+        BuiltinAppSource::Desktop => {
+            next.scan_desktop = !next.scan_desktop;
+            next.scan_desktop
+        }
+        BuiltinAppSource::UwpApps => {
+            next.scan_uwp_apps = !next.scan_uwp_apps;
+            next.scan_uwp_apps
+        }
+        BuiltinAppSource::PathEnv => {
+            next.scan_path_env = !next.scan_path_env;
+            next.scan_path_env
+        }
+    };
+    match db.save_settings(&next) {
+        Ok(()) => {
+            ui.settings = next;
+            ui.app_sources_error = None;
+            Ok(if enabled {
+                "已启用，正在重新扫描"
+            } else {
+                "已停用，正在重新扫描"
+            })
+        }
+        Err(e) => {
+            let msg = e.app_scan_source_user_message().into_owned();
+            ui.app_sources_error = Some(msg.clone());
+            Err(msg)
+        }
+    }
+}
+
+fn apply_toggle_app_scan_source(
+    db: &Database,
+    ui: &mut UiState,
+    id: i64,
+    enabled: bool,
+) -> Result<&'static str, String> {
+    match db.toggle_app_scan_source_enabled(id, enabled) {
+        Ok(()) => {
+            if let Ok(list) = db.list_app_scan_sources() {
+                ui.set_app_scan_sources(list);
+            }
+            ui.app_sources_error = None;
+            Ok(if enabled {
+                "已启用，正在重新扫描"
+            } else {
+                "已停用，正在重新扫描"
+            })
+        }
+        Err(e) => {
+            let msg = e.app_scan_source_user_message().into_owned();
+            ui.app_sources_error = Some(msg.clone());
+            Err(msg)
+        }
+    }
+}
+
+fn apply_remove_app_scan_source(
+    db: &Database,
+    ui: &mut UiState,
+    id: i64,
+) -> Result<&'static str, String> {
+    match db.delete_app_scan_source(id) {
+        Ok(()) => {
+            if let Ok(list) = db.list_app_scan_sources() {
+                ui.set_app_scan_sources(list);
+            }
+            ui.app_sources_error = None;
+            Ok("已删除，正在重新扫描")
+        }
+        Err(e) => {
+            let msg = e.app_scan_source_user_message().into_owned();
+            ui.app_sources_error = Some(msg.clone());
+            Err(msg)
+        }
+    }
+}
+
+unsafe fn pick_and_add_app_scan_source(hwnd: HWND) {
+    App::with(|app| app.busy_dialog = true);
+    let picked = win_shell::pick_folder_dialog(hwnd as isize);
+    App::with(|app| app.busy_dialog = false);
+    if let Some(path) = picked {
+        let should_rescan =
+            App::with(
+                |app| match apply_add_app_scan_source(&app.db, &mut app.ui, &path) {
+                    Ok(msg) => {
+                        app.show_toast(msg);
+                        true
+                    }
+                    Err(msg) => {
+                        app.show_toast(msg);
+                        false
+                    }
+                },
+            )
+            .unwrap_or(false);
+        if should_rescan {
+            spawn_apps_scan(hwnd);
+        }
+    }
+}
+
 pub unsafe fn spawn_apps_scan(hwnd: HWND) {
+    let seq = APPS_SCAN_SEQ
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1);
+    let config = App::with(|app| {
+        app.ui.installed_apps_loading = true;
+        app.invalidate();
+        AppScanConfig::from_settings(&app.ui.settings, &app.ui.app_scan_sources)
+    })
+    .unwrap_or_default();
     let hw = hwnd as isize;
     std::thread::spawn(move || {
-        let apps = search::scan_installed_apps();
+        let apps = search::scan_installed_apps(&config);
         unsafe {
-            post_boxed(hw as HWND, WM_APPS_DONE, apps);
+            post_boxed(hw as HWND, WM_APPS_DONE, (seq, apps));
         }
     });
 }
@@ -2251,5 +2456,54 @@ mod tests {
                 target
             ));
         }
+    }
+
+    #[test]
+    fn app_scan_source_command_helpers_update_db_and_ui_state() {
+        let mut db = Database::open_in_memory().unwrap();
+        let mut ui = UiState::default();
+
+        // Toggle built-in PATH source on and persist to DB.
+        assert!(!ui.settings.scan_path_env);
+        let msg =
+            apply_toggle_builtin_app_source(&mut db, &mut ui, BuiltinAppSource::PathEnv).unwrap();
+        assert_eq!(msg, "已启用，正在重新扫描");
+        assert!(ui.settings.scan_path_env);
+        assert!(db.load_settings().unwrap().scan_path_env);
+
+        // Toggle built-in Start Menu off.
+        let msg =
+            apply_toggle_builtin_app_source(&mut db, &mut ui, BuiltinAppSource::StartMenu).unwrap();
+        assert_eq!(msg, "已停用，正在重新扫描");
+        assert!(!ui.settings.scan_start_menu);
+
+        // Add a valid custom folder.
+        let dir =
+            std::env::temp_dir().join(format!("rs_launcher_cmd_app_src_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let dir_str = dir.to_string_lossy().to_string();
+
+        let add_msg = apply_add_app_scan_source(&db, &mut ui, &dir_str).unwrap();
+        assert_eq!(add_msg, "已添加文件夹，正在重新扫描");
+        assert_eq!(ui.app_scan_sources.len(), 1);
+        assert_eq!(ui.app_source_sel, BuiltinAppSource::COUNT);
+        assert!(ui.app_sources_error.is_none());
+
+        // Duplicate folder is rejected with localized Chinese error.
+        let dup_err = apply_add_app_scan_source(&db, &mut ui, &dir_str).unwrap_err();
+        assert_eq!(dup_err, "该文件夹已在索引源列表中");
+        assert_eq!(ui.app_sources_error.as_deref(), Some(dup_err.as_str()));
+
+        // Toggle custom folder disabled then remove it.
+        let id = ui.app_scan_sources[0].id;
+        let toggle_msg = apply_toggle_app_scan_source(&db, &mut ui, id, false).unwrap();
+        assert_eq!(toggle_msg, "已停用，正在重新扫描");
+        assert!(!ui.app_scan_sources[0].enabled);
+
+        let rm_msg = apply_remove_app_scan_source(&db, &mut ui, id).unwrap();
+        assert_eq!(rm_msg, "已删除，正在重新扫描");
+        assert!(ui.app_scan_sources.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

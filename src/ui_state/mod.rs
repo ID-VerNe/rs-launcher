@@ -16,8 +16,8 @@ pub use types::*;
 
 use crate::everything_mgr::EverythingStatus;
 use crate::model::{
-    AppSettings, FileMeta, OpenWindow, SearchResult, Shortcut, WebEngine, parse_win_target,
-    win_target,
+    AppScanSource, AppSettings, FileMeta, OpenWindow, SearchResult, Shortcut, WebEngine,
+    parse_win_target, win_target,
 };
 use grid::clamp_scroll_window;
 
@@ -93,6 +93,10 @@ pub struct UiState {
     pub web_engine_error: Option<String>,
     /// Destructive WebEngines action (`Delete(id)` or `Reset`) awaiting a second trigger.
     pub pending_web_engine_confirm: Option<WebEngineConfirm>,
+    pub app_scan_sources: Vec<AppScanSource>,
+    pub app_source_sel: usize,
+    pub app_source_scroll: usize,
+    pub app_sources_error: Option<String>,
     /// `true` while phase 2 (Everything IPC) for the current query is still in flight, i.e. the
     /// rendered `results` are the fast local phase-1 batch and a merged refresh will follow.
     pub search_pending: bool,
@@ -171,6 +175,10 @@ impl UiState {
             web_engine_form: None,
             web_engine_error: None,
             pending_web_engine_confirm: None,
+            app_scan_sources: Vec::new(),
+            app_source_sel: 0,
+            app_source_scroll: 0,
+            app_sources_error: None,
             search_pending: false,
             is_admin: false,
             storage_temporary: false,
@@ -228,7 +236,8 @@ impl UiState {
             | ViewMode::ActionPanel
             | ViewMode::AddView(_)
             | ViewMode::EditShortcut
-            | ViewMode::WebEngines => (w.max(WIN_W), h.max(WIN_H)),
+            | ViewMode::WebEngines
+            | ViewMode::AppSources => (w.max(WIN_W), h.max(WIN_H)),
             ViewMode::Grid | ViewMode::SearchList => (w, h),
         }
     }
@@ -339,6 +348,60 @@ impl UiState {
         self.view = ViewMode::WebEngines;
     }
 
+    /// Total rows in `ViewMode::AppSources` (4 built-in/PATH sources + custom folders).
+    pub fn app_source_row_count(&self) -> usize {
+        BuiltinAppSource::COUNT + self.app_scan_sources.len()
+    }
+
+    /// Dynamic visible row capacity for `ViewMode::AppSources` based on current window height.
+    pub fn app_source_visible_rows(&self) -> usize {
+        let (_, win_h) = self.window_size();
+        let avail = win_h - FOOTER_H - APP_SOURCE_ACTION_BAR_H - 12 - APP_SOURCE_LIST_Y0;
+        ((avail + APP_SOURCE_ROW_GAP) / (APP_SOURCE_ROW_H + APP_SOURCE_ROW_GAP)).max(1) as usize
+    }
+
+    pub fn set_app_scan_sources(&mut self, sources: Vec<AppScanSource>) {
+        self.app_scan_sources = sources;
+        let total = self.app_source_row_count();
+        self.app_source_sel = self.app_source_sel.min(total.saturating_sub(1));
+        self.ensure_app_source_visible();
+    }
+
+    pub fn builtin_app_source_enabled(&self, src: BuiltinAppSource) -> bool {
+        match src {
+            BuiltinAppSource::StartMenu => self.settings.scan_start_menu,
+            BuiltinAppSource::Desktop => self.settings.scan_desktop,
+            BuiltinAppSource::UwpApps => self.settings.scan_uwp_apps,
+            BuiltinAppSource::PathEnv => self.settings.scan_path_env,
+        }
+    }
+
+    pub fn app_source_row_enabled(&self, row: usize) -> bool {
+        if let Some(builtin) = BuiltinAppSource::from_row(row) {
+            self.builtin_app_source_enabled(builtin)
+        } else {
+            self.app_scan_sources
+                .get(row - BuiltinAppSource::COUNT)
+                .is_some_and(|s| s.enabled)
+        }
+    }
+
+    pub fn ensure_app_source_visible(&mut self) {
+        let vis = self.app_source_visible_rows();
+        let total = self.app_source_row_count();
+        clamp_scroll_window(self.app_source_sel, &mut self.app_source_scroll, vis, total);
+    }
+
+    pub fn open_app_sources(&mut self) {
+        self.hover_pos = None;
+        self.app_sources_error = None;
+        self.focus_region = FocusRegion::Primary;
+        let total = self.app_source_row_count();
+        self.app_source_sel = self.app_source_sel.min(total.saturating_sub(1));
+        self.ensure_app_source_visible();
+        self.view = ViewMode::AppSources;
+    }
+
     pub fn is_target_pinned(&self, target: &str) -> bool {
         let needle = crate::model::normalize_target_key(target);
         self.shortcuts
@@ -377,6 +440,7 @@ impl UiState {
         self.web_engine_form = None;
         self.web_engine_error = None;
         self.pending_web_engine_confirm = None;
+        self.app_sources_error = None;
         self.hover_pos = None;
         self.drag_src = None;
         self.drag_drop_cell = None;
@@ -753,6 +817,14 @@ impl UiState {
                     as isize;
                 self.web_engine_scroll =
                     (self.web_engine_scroll as isize + row_delta).clamp(0, max_scroll) as usize;
+            }
+            ViewMode::AppSources => {
+                let max_scroll = self
+                    .app_source_row_count()
+                    .saturating_sub(self.app_source_visible_rows())
+                    as isize;
+                self.app_source_scroll =
+                    (self.app_source_scroll as isize + row_delta).clamp(0, max_scroll) as usize;
             }
             _ => {}
         }
