@@ -30,7 +30,7 @@
   - 页脚提示随场景与窗口宽度自适应：窄网格（如 `4×2`）自动按优先级裁剪尾部提示避免截断；输入 `?` 时动态展示已启用的搜索引擎速查；选中算术/命令/设置/系统命令行时切换对应动作文案；鼠标悬停在选中行的固定/定位快捷按钮上时显示操作说明。
   - 快捷按钮与 `Tab` 动作面板只对真实本地目标生效：虚拟项、网址与 UWP 行不显示无意义的「打开所在位置」等文件操作，`→` 不误触发动作面板。
   - 空态更友好：仅空白字符不会进入空白搜索；空查询页显示「输入关键词开始搜索 + 支持算式、> 命令、? 在线搜索」；无匹配时显示「没有找到「关键词」」并提示在搜索框最前面加 `?` 即可在线搜索；有历史记录时以可点击的「最近搜索」chip 回填查询（最多 4 条，窄窗口自动收缩排版）。点击首页空搜索框即可进入该页面浏览最近搜索。
-- **主题与自启**：浅色（默认）/ 深色 / 跟随系统（读取 `AppsUseLightTheme`）；调色板按表面区分悬停强度（`hover` / `control_hover` / `row_btn_hover`）与描边强度（`btn_border` / `field_border` / `dashed`），文本对比度满足 WCAG AA（≥ 4.5:1）、图标与滚动条等非文本元素 ≥ 3:1，由单元测试锁定；通过 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 配置当前用户开机自启。
+- **主题与自启**：浅色（默认）/ 深色 / 跟随系统（读取 `AppsUseLightTheme`）；调色板按表面区分悬停强度（`hover` / `control_hover` / `row_btn_hover`）与描边强度（`btn_border` / `field_border` / `dashed`），文本对比度满足 WCAG AA（≥ 4.5:1）、图标与滚动条等非文本元素 ≥ 3:1，由单元测试锁定；通过计划任务 `rs-launcher` 配置当前用户开机自启（登录时触发、`RunLevel=HighestAvailable`；`launcher.exe` 声明 `requireAdministrator`，无法从 `HKCU\...\Run` 在登录时启动）。
 - **自动更新**：检查 GitHub Releases 的 `update.json`，强制校验 64 位 SHA-256 与 GitHub 官方域名白名单后静默下载，支持配置公钥后启用 Ed25519 签名验证；检测到可用更新时在网格页脚显示常驻「新版本」入口，安装时以 `/VERYSILENT` 参数无交互升级。
 
 ## 界面视图
@@ -101,7 +101,7 @@
 1. **便携分包（默认推荐，`launcher.exe` 不含 Everything）**
    - `scripts\fetch-everything.ps1` 拉取并校验 SHA-256 的 `Everything.v1.5.0.1416b_IbEverythingExt_v0.11.0.zip` 到 `vendor\everything\`，整理 `Everything.exe`、`No_Alpha_Instance`、`Everything.lng`、`WindowsCodecs.dll`、`Plugins\IbEverythingExt.dll` 与预配置好的 `Plugins\IbEverythingExt\config.yaml`（开启拼音与部分匹配，关闭资源管理器注入和自动更新弹窗）。
    - `scripts\package.ps1` 生成 `dist\rs-launcher-portable.zip` 与 `dist\rs-launcher-portable\`（含 `launcher.exe` 及 `everything\` 下的核心文件、插件、`Everything.ini` 与 `Plugins.ini`），并在检测到 Inno Setup 6 时调用 `installer\rs-launcher.iss` 编译 `dist\rs-launcher-setup-<版本>.exe`（默认 `0.1.0`，可用 `/DAppVersion=` 覆盖）。脚本支持 `-SkipBuild` 跳过 `cargo build`。
-   - 安装器 `PrivilegesRequired=admin`、`CloseApplications=yes`、`RestartApplications=no`，安装前在 `PrepareToInstall` 中结束运行中的 `launcher.exe`，并先优雅调用 `{app}\everything\Everything.exe -exit` 再经 64 位 `sysnative` PowerShell 轮询最多 5 秒后强制结束同路径 `Everything.exe`（避免误杀用户独立安装的 Everything 且让 `Everything.db` 安全落盘），默认写入 `HKCU\...\Run` 自启项（卸载时 `uninsdeletevalue`）。
+   - 安装器 `PrivilegesRequired=admin`、`CloseApplications=yes`、`RestartApplications=no`，安装前在 `PrepareToInstall` 中结束运行中的 `launcher.exe`，并先优雅调用 `{app}\everything\Everything.exe -exit` 再经 64 位 `sysnative` PowerShell 轮询最多 5 秒后强制结束同路径 `Everything.exe`（避免误杀用户独立安装的 Everything 且让 `Everything.db` 安全落盘），并让安装结束时的 `launcher.exe --register-autostart` 注册登录触发的计划任务 `rs-launcher`（最高权限、电池不受限；同时清理旧版 `HKCU\...\Run` 值，卸载时由 `schtasks /Delete` 删除任务）。
 2. **单文件内嵌构建（可选 Cargo feature）**
    - `scripts\package.ps1 -EmbedEverything`（等价 `cargo build --release --features embed-everything`）产出 `dist\rs-launcher-embedded.zip`。
    - `Everything.exe` 编译进 `launcher.exe`，首次启动解压到 `%LOCALAPPDATA%\rs-launcher\everything\` 并静默启动。

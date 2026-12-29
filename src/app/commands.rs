@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use launcher::db::{Database, DbError, DbResult};
 use launcher::everything_mgr::{self, EverythingStatus};
-use launcher::model::{AppSettings, OpenWindow, SearchResult, Shortcut, ShortcutKind, WebEngine};
+use launcher::model::{
+    AppSettings, CommandShell, OpenWindow, SearchResult, Shortcut, ShortcutKind, WebEngine,
+};
 use launcher::search;
 use launcher::ui_state::{ActionItem, UiCommand, UiState, ViewMode};
 use launcher::updater::{self, UpdateInfo, UpdateStatus};
@@ -96,11 +98,38 @@ enum LaunchOutcome {
     },
 }
 
+fn build_command_shell_invocation(
+    shell: CommandShell,
+    keep_open: bool,
+    cmd_str: &str,
+) -> (&'static str, String) {
+    match shell {
+        CommandShell::Cmd => {
+            let flag = if keep_open { "/k" } else { "/c" };
+            ("cmd.exe", format!("{flag} {cmd_str}"))
+        }
+        CommandShell::PowerShell => {
+            let params = if keep_open {
+                format!("-NoExit -Command {cmd_str}")
+            } else {
+                format!("-Command {cmd_str}")
+            };
+            ("powershell.exe", params)
+        }
+        CommandShell::WindowsTerminal => {
+            let flag = if keep_open { "/k" } else { "/c" };
+            ("wt.exe", format!("cmd.exe {flag} {cmd_str}"))
+        }
+    }
+}
+
 fn route_launch(
     target: String,
     shortcut_id: Option<i64>,
+    command_shell: CommandShell,
+    keep_cmd_shell_open: bool,
     copy_clipboard: impl FnOnce(&str) -> bool,
-    exec_cmd: impl FnOnce(&str) -> isize,
+    mut exec_cmd: impl FnMut(&str, &str) -> isize,
 ) -> LaunchOutcome {
     if let Some(val) = target.strip_prefix("calc:") {
         let ok = copy_clipboard(val);
@@ -120,8 +149,14 @@ fn route_launch(
         if cmd_str.is_empty() {
             return LaunchOutcome::Toast("请输入要执行的命令");
         }
-        let params = format!("/c {cmd_str}");
-        let res = exec_cmd(&params);
+        let (exe, params) =
+            build_command_shell_invocation(command_shell, keep_cmd_shell_open, cmd_str);
+        let mut res = exec_cmd(exe, &params);
+        if res <= 32 && command_shell == CommandShell::WindowsTerminal {
+            let (fallback_exe, fallback_params) =
+                build_command_shell_invocation(CommandShell::Cmd, keep_cmd_shell_open, cmd_str);
+            res = exec_cmd(fallback_exe, &fallback_params);
+        }
         return if res > 32 {
             LaunchOutcome::HideWindow
         } else {
@@ -590,15 +625,27 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
             kind: _,
             shortcut_id,
         } => {
+            let (command_shell, keep_cmd_shell_open) = App::with(|app| {
+                (
+                    app.ui.settings.command_shell,
+                    app.ui.settings.keep_cmd_shell_open,
+                )
+            })
+            .unwrap_or_else(|| {
+                let defaults = AppSettings::default();
+                (defaults.command_shell, defaults.keep_cmd_shell_open)
+            });
             match route_launch(
                 target,
                 shortcut_id,
+                command_shell,
+                keep_cmd_shell_open,
                 |val| win_shell::copy_text_to_clipboard(hwnd as isize, val),
-                |params| {
+                |exe, params| {
                     win_shell::shell_execute(
                         hwnd as isize,
                         "open",
-                        "cmd.exe",
+                        exe,
                         Some(params),
                         None,
                         windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
@@ -1428,66 +1475,180 @@ mod tests {
         let ok = route_launch(
             "calc:42.5".to_string(),
             None,
+            CommandShell::Cmd,
+            true,
             |v| {
                 copied = v.to_string();
                 true
             },
-            |_| unreachable!("calc must not invoke cmd"),
+            |_, _| unreachable!("calc must not invoke cmd"),
         );
         assert_eq!(copied, "42.5");
         assert_eq!(ok, LaunchOutcome::Toast("已复制计算结果"));
 
-        let fail = route_launch("calc:42.5".to_string(), None, |_| false, |_| unreachable!());
+        let fail = route_launch(
+            "calc:42.5".to_string(),
+            None,
+            CommandShell::Cmd,
+            true,
+            |_| false,
+            |_, _| unreachable!(),
+        );
         assert_eq!(fail, LaunchOutcome::Toast("复制计算结果失败"));
     }
 
     #[test]
     fn route_launch_cmd_enforces_security_guard_and_executes_live_commands() {
-        // Persisted shortcut with cmd: is strictly blocked.
-        let blocked = route_launch(
-            "cmd:whoami".to_string(),
-            Some(7),
-            |_| unreachable!(),
-            |_| unreachable!("persisted cmd shortcut must be blocked"),
-        );
-        assert_eq!(
-            blocked,
-            LaunchOutcome::Toast("已阻止从快捷方式直接执行命令")
-        );
+        // Persisted shortcut with cmd: is strictly blocked regardless of shell setting.
+        for shell in [
+            CommandShell::Cmd,
+            CommandShell::PowerShell,
+            CommandShell::WindowsTerminal,
+        ] {
+            let blocked = route_launch(
+                "cmd:whoami".to_string(),
+                Some(7),
+                shell,
+                true,
+                |_| unreachable!(),
+                |_, _| unreachable!("persisted cmd shortcut must be blocked"),
+            );
+            assert_eq!(
+                blocked,
+                LaunchOutcome::Toast("已阻止从快捷方式直接执行命令")
+            );
+        }
 
         // Empty live command is rejected.
         let empty = route_launch(
             "cmd:   ".to_string(),
             None,
+            CommandShell::PowerShell,
+            true,
             |_| unreachable!(),
-            |_| unreachable!("empty cmd must not execute"),
+            |_, _| unreachable!("empty cmd must not execute"),
         );
         assert_eq!(empty, LaunchOutcome::Toast("请输入要执行的命令"));
 
-        // Live command builds "/c {cmd_str}" and hides window when res > 32.
-        let mut seen_params = String::new();
-        let ok = route_launch(
-            "cmd:  echo hello  ".to_string(),
+        // Verify all three shells across both keep-open states.
+        let cases = [
+            (CommandShell::Cmd, true, "cmd.exe", "/k echo hello"),
+            (CommandShell::Cmd, false, "cmd.exe", "/c echo hello"),
+            (
+                CommandShell::PowerShell,
+                true,
+                "powershell.exe",
+                "-NoExit -Command echo hello",
+            ),
+            (
+                CommandShell::PowerShell,
+                false,
+                "powershell.exe",
+                "-Command echo hello",
+            ),
+            (
+                CommandShell::WindowsTerminal,
+                true,
+                "wt.exe",
+                "cmd.exe /k echo hello",
+            ),
+            (
+                CommandShell::WindowsTerminal,
+                false,
+                "wt.exe",
+                "cmd.exe /c echo hello",
+            ),
+        ];
+        for (shell, keep_open, want_exe, want_params) in cases {
+            let mut calls = Vec::new();
+            let ok = route_launch(
+                "cmd:  echo hello  ".to_string(),
+                None,
+                shell,
+                keep_open,
+                |_| unreachable!(),
+                |exe, params| {
+                    calls.push((exe.to_string(), params.to_string()));
+                    33
+                },
+            );
+            assert_eq!(calls, vec![(want_exe.to_string(), want_params.to_string())]);
+            assert_eq!(ok, LaunchOutcome::HideWindow);
+        }
+
+        // Windows Terminal falls back to cmd.exe with the same keep-open flag when wt.exe fails.
+        for (keep_open, wt_params, cmd_params) in [
+            (true, "cmd.exe /k dir", "/k dir"),
+            (false, "cmd.exe /c dir", "/c dir"),
+        ] {
+            let mut calls = Vec::new();
+            let ok = route_launch(
+                "cmd:dir".to_string(),
+                None,
+                CommandShell::WindowsTerminal,
+                keep_open,
+                |_| unreachable!(),
+                |exe, params| {
+                    calls.push((exe.to_string(), params.to_string()));
+                    if exe == "wt.exe" { 2 } else { 42 }
+                },
+            );
+            assert_eq!(
+                calls,
+                vec![
+                    ("wt.exe".to_string(), wt_params.to_string()),
+                    ("cmd.exe".to_string(), cmd_params.to_string()),
+                ]
+            );
+            assert_eq!(ok, LaunchOutcome::HideWindow);
+        }
+
+        // If both wt.exe and cmd.exe fallback return <= 32, emit failure toast.
+        let mut wt_fail_calls = Vec::new();
+        let wt_fail = route_launch(
+            "cmd:badcmd".to_string(),
             None,
+            CommandShell::WindowsTerminal,
+            true,
             |_| unreachable!(),
-            |params| {
-                seen_params = params.to_string();
-                33
+            |exe, params| {
+                wt_fail_calls.push((exe.to_string(), params.to_string()));
+                2
             },
         );
-        assert_eq!(seen_params, "/c echo hello");
-        assert_eq!(ok, LaunchOutcome::HideWindow);
+        assert_eq!(
+            wt_fail_calls,
+            vec![
+                ("wt.exe".to_string(), "cmd.exe /k badcmd".to_string()),
+                ("cmd.exe".to_string(), "/k badcmd".to_string()),
+            ]
+        );
+        assert_eq!(wt_fail, LaunchOutcome::Toast("命令启动失败"));
 
-        // ShellExecute return <= 32 emits failure toast.
-        let fail = route_launch("cmd:badcmd".to_string(), None, |_| unreachable!(), |_| 32);
+        // Non-WT ShellExecute return <= 32 emits failure toast without retry.
+        let mut cmd_fail_calls = 0;
+        let fail = route_launch(
+            "cmd:badcmd".to_string(),
+            None,
+            CommandShell::Cmd,
+            false,
+            |_| unreachable!(),
+            |_, _| {
+                cmd_fail_calls += 1;
+                32
+            },
+        );
+        assert_eq!(cmd_fail_calls, 1);
         assert_eq!(fail, LaunchOutcome::Toast("命令启动失败"));
 
         // Persisted shortcuts cannot launch `sys:` targets, while live results spawn a worker.
         let blocked_sys = route_launch(
             "sys:shutdown".to_string(),
             Some(9),
+            CommandShell::Cmd,
+            true,
             |_| unreachable!(),
-            |_| unreachable!(),
+            |_, _| unreachable!(),
         );
         assert_eq!(
             blocked_sys,
@@ -1497,8 +1658,10 @@ mod tests {
         let live_sys = route_launch(
             "sys:lock".to_string(),
             None,
+            CommandShell::Cmd,
+            true,
             |_| unreachable!(),
-            |_| unreachable!(),
+            |_, _| unreachable!(),
         );
         assert_eq!(
             live_sys,
@@ -1511,8 +1674,10 @@ mod tests {
         let blocked_win = route_launch(
             "win:12345".to_string(),
             Some(11),
+            CommandShell::Cmd,
+            true,
             |_| unreachable!(),
-            |_| unreachable!(),
+            |_, _| unreachable!(),
         );
         assert_eq!(
             blocked_win,
@@ -1522,16 +1687,20 @@ mod tests {
         let invalid_win = route_launch(
             "win:0".to_string(),
             None,
+            CommandShell::Cmd,
+            true,
             |_| unreachable!(),
-            |_| unreachable!(),
+            |_, _| unreachable!(),
         );
         assert_eq!(invalid_win, LaunchOutcome::Toast("无效的窗口句柄"));
 
         let live_win = route_launch(
             "win:12345".to_string(),
             None,
+            CommandShell::Cmd,
+            true,
             |_| unreachable!(),
-            |_| unreachable!(),
+            |_, _| unreachable!(),
         );
         assert_eq!(live_win, LaunchOutcome::ActivateWindow { hwnd: 12345 });
 
@@ -1539,8 +1708,10 @@ mod tests {
         let normal = route_launch(
             r"C:\Windows\notepad.exe".to_string(),
             Some(3),
+            CommandShell::Cmd,
+            true,
             |_| unreachable!(),
-            |_| unreachable!(),
+            |_, _| unreachable!(),
         );
         assert_eq!(
             normal,

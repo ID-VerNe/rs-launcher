@@ -81,7 +81,7 @@
 - **实现模块**：`installer/rs-launcher.iss`
 - **说明**：
   - `PrivilegesRequired=admin`；`PrepareToInstall` 以 `taskkill /F /IM launcher.exe` 结束运行中的实例并短暂等待释放单实例互斥与文件锁（对应 commit `de3d8a1`）。
-  - 默认写入 `HKCU\...\Run` 自启动项（`Flags: uninsdeletevalue`）。注意 `AppSettings::default()` 的 `autostart` 为 `false`（`src/model.rs`），但应用启动时会以注册表实际状态覆盖该设置（`src/main.rs` 的 `settings.autostart = is_autostart_enabled(APP_NAME)`），故安装后应用内开关显示为开启，两者运行时一致。
+  - 自启动项由 `launcher.exe --register-autostart` 注册为登录触发的计划任务 `rs-launcher`（`RunLevel=HighestAvailable`；安装结束时静默执行，卸载时 `schtasks /Delete` 删除，并清理旧版 `HKCU\...\Run` 值）。此前直接写入 `HKCU\...\Run` 的方案在 `requireAdministrator` 清单下会被 Windows 在登录阶段静默拒绝（`ERROR_ELEVATION_REQUIRED` / 740）。注意 `AppSettings::default()` 的 `autostart` 为 `false`（`src/model.rs`），但应用启动时会以 `is_autostart_enabled(APP_NAME)` 的实际任务状态覆盖该设置，故安装后应用内开关显示为开启。
   - 捆绑 portable 版 `launcher.exe` 与 `Everything.exe`（含 License 与 `onlyifdoesntexist` 的 `Everything.ini`），安装后可选立即启动，支持 `/AUTORELAUNCH` 参数静默重启。
 
 ---

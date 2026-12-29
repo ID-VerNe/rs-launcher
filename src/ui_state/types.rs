@@ -1,6 +1,6 @@
 //! UI view enums, action descriptors, input keys, and commands emitted by `UiState`.
 
-use crate::model::{AppSettings, HotkeyMode, ShortcutKind, ThemeMode};
+use crate::model::{AppSettings, CommandShell, HotkeyMode, ShortcutKind, ThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
@@ -116,6 +116,8 @@ pub enum SettingsHit {
     UpdateAction,
     CycleDefaultWebEngine,
     OpenWebEngines,
+    CommandShell(CommandShell),
+    KeepCmdShellOpenToggle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

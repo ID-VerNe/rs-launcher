@@ -267,6 +267,14 @@ impl UiState {
             .max(1) as usize
     }
 
+    /// Scrolls `settings_scroll` so the focused Settings row stays within the visible viewport.
+    pub fn ensure_settings_visible(&mut self) {
+        if let Some(focus) = self.settings_focus {
+            let vis = self.settings_visible_rows();
+            clamp_scroll_window(focus, &mut self.settings_scroll, vis, SETTINGS_ROW_COUNT);
+        }
+    }
+
     /// Dynamic visible row capacity for `ViewMode::WebEngines` list based on current window height.
     pub fn web_engine_visible_rows(&self) -> usize {
         let (_, win_h) = self.window_size();
