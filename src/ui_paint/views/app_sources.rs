@@ -91,6 +91,9 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         };
         fill_round(g, ctx, row_r, RADIUS_PANEL, bg);
         stroke_round(g, ctx, row_r, RADIUS_PANEL, border, 1.0, false);
+        if selected && ctx.state.focus_visible_on(FocusRegion::Primary) {
+            draw_focus_ring(g, ctx, row_r, RADIUS_PANEL);
+        }
 
         let (badge, title, subtitle, enabled) =
             if let Some(builtin) = BuiltinAppSource::from_row(idx) {
