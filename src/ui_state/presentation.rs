@@ -1260,13 +1260,14 @@ mod tests {
 
         assert_eq!(
             app_sources_settings_subtitle(&settings, &sources),
-            "内置 3/4 · 自定义 1 个文件夹"
+            "内置 3/3 · 自定义 1 个 · PATH 未启用"
         );
 
         settings.scan_path_env = true;
+        settings.scan_desktop = false;
         assert_eq!(
             app_sources_settings_subtitle(&settings, &sources),
-            "内置 4/4 · 自定义 1 个文件夹"
+            "内置 2/3 · 自定义 1 个 · PATH 已启用"
         );
 
         let mut s = UiState::default();
@@ -1274,13 +1275,7 @@ mod tests {
         s.open_app_sources();
         assert_eq!(
             app_sources_footer_hint(&s),
-            "↑↓ 选择   Space/↵ 切换   A 添加   R 扫描   Esc 返回"
-        );
-
-        s.app_source_sel = crate::ui_state::BuiltinAppSource::COUNT;
-        assert_eq!(
-            app_sources_footer_hint(&s),
-            "↑↓ 选择   Space/↵ 切换   Del 删除   A 添加   R 扫描   Esc 返回"
+            "↑↓ 选择   Space/↵ 启停   N 添加文件夹   Del 删除   R 立即扫描   Esc 返回"
         );
 
         s.app_sources_error = Some("该文件夹已存在，请勿重复添加".into());
