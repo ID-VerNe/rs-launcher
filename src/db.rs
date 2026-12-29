@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub use crate::model::normalize_target_key as normalize_target;
-use crate::model::{AppSettings, HotkeyMode, Shortcut, ShortcutKind, ThemeMode, WebEngine};
+use crate::model::{
+    AppSettings, CommandShell, HotkeyMode, Shortcut, ShortcutKind, ThemeMode, WebEngine,
+};
 
 const SCHEMA_VERSION: i64 = 3;
 
@@ -24,6 +26,8 @@ const SETTING_MAX_RESULTS: &str = "max_results";
 const SETTING_GRID_COLS: &str = "grid_cols";
 const SETTING_GRID_ROWS: &str = "grid_rows";
 const SETTING_EVERYTHING_PATH: &str = "everything_path";
+const SETTING_COMMAND_SHELL: &str = "command_shell";
+const SETTING_KEEP_CMD_SHELL_OPEN: &str = "keep_cmd_shell_open";
 
 const APP_DIR_NAME: &str = "rs-launcher";
 const MAX_SEARCH_HISTORY: i64 = 200;
@@ -493,6 +497,16 @@ impl Database {
                     let trimmed = v.trim();
                     settings.everything_path = (!trimmed.is_empty()).then(|| trimmed.to_string());
                 }
+                SETTING_COMMAND_SHELL => {
+                    if let Some(shell) = CommandShell::parse(&v) {
+                        settings.command_shell = shell;
+                    }
+                }
+                SETTING_KEEP_CMD_SHELL_OPEN => match v.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" => settings.keep_cmd_shell_open = true,
+                    "0" | "false" | "no" => settings.keep_cmd_shell_open = false,
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -531,6 +545,19 @@ impl Database {
                     .grid_rows
                     .clamp(crate::model::MIN_GRID_ROWS, crate::model::MAX_GRID_ROWS)
                     .to_string(),
+            ),
+            (
+                SETTING_COMMAND_SHELL,
+                settings.command_shell.as_str().to_string(),
+            ),
+            (
+                SETTING_KEEP_CMD_SHELL_OPEN,
+                if settings.keep_cmd_shell_open {
+                    "1"
+                } else {
+                    "0"
+                }
+                .to_string(),
             ),
         ];
         for (key, value) in entries {
@@ -1098,9 +1125,19 @@ mod tests {
             grid_cols: 9,
             grid_rows: 5,
             everything_path: Some(r"D:\Portable\Everything.exe".to_string()),
+            command_shell: CommandShell::PowerShell,
+            keep_cmd_shell_open: false,
         };
         db.save_settings(&custom).unwrap();
         assert_eq!(db.load_settings().unwrap(), custom);
+
+        let wt_settings = AppSettings {
+            command_shell: CommandShell::WindowsTerminal,
+            keep_cmd_shell_open: true,
+            ..custom.clone()
+        };
+        db.save_settings(&wt_settings).unwrap();
+        assert_eq!(db.load_settings().unwrap(), wt_settings);
 
         let custom_hk = AppSettings {
             hotkey: HotkeyMode::Custom {
@@ -1119,6 +1156,25 @@ mod tests {
         })
         .unwrap();
         assert_eq!(db.load_settings().unwrap().hotkey, HotkeyMode::AltSpace);
+    }
+
+    #[test]
+    fn settings_unknown_command_shell_values_fall_back_to_defaults() {
+        let db = Database::open_in_memory().unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2), (?3, ?4)",
+                params![
+                    SETTING_COMMAND_SHELL,
+                    "unknown_shell",
+                    SETTING_KEEP_CMD_SHELL_OPEN,
+                    "not_a_bool"
+                ],
+            )
+            .unwrap();
+        let loaded = db.load_settings().unwrap();
+        assert_eq!(loaded.command_shell, CommandShell::Cmd);
+        assert!(loaded.keep_cmd_shell_open);
     }
 
     #[test]

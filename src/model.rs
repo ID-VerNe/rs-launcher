@@ -412,6 +412,47 @@ impl fmt::Display for ThemeMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CommandShell {
+    #[default]
+    Cmd,
+    PowerShell,
+    WindowsTerminal,
+}
+
+impl CommandShell {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Cmd => "cmd",
+            Self::PowerShell => "powershell",
+            Self::WindowsTerminal => "windows_terminal",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cmd" => Some(Self::Cmd),
+            "powershell" => Some(Self::PowerShell),
+            "windows_terminal" | "wt" => Some(Self::WindowsTerminal),
+            _ => None,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Cmd => "CMD",
+            Self::PowerShell => "PowerShell",
+            Self::WindowsTerminal => "Windows Terminal",
+        }
+    }
+}
+
+impl fmt::Display for CommandShell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 pub const MIN_GRID_COLS: usize = 4;
 pub const MAX_GRID_COLS: usize = 12;
 pub const MIN_GRID_ROWS: usize = 2;
@@ -429,6 +470,8 @@ pub struct AppSettings {
     pub grid_cols: usize,
     pub grid_rows: usize,
     pub everything_path: Option<String>,
+    pub command_shell: CommandShell,
+    pub keep_cmd_shell_open: bool,
 }
 
 impl Default for AppSettings {
@@ -442,6 +485,8 @@ impl Default for AppSettings {
             grid_cols: DEFAULT_GRID_COLS,
             grid_rows: DEFAULT_GRID_ROWS,
             everything_path: None,
+            command_shell: CommandShell::default(),
+            keep_cmd_shell_open: true,
         }
     }
 }
@@ -681,5 +726,36 @@ mod tests {
             normalize_target_key(terminal),
             normalize_target_key(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
         );
+    }
+
+    #[test]
+    fn command_shell_roundtrip_and_defaults() {
+        let defaults = AppSettings::default();
+        assert_eq!(defaults.command_shell, CommandShell::Cmd);
+        assert!(defaults.keep_cmd_shell_open);
+
+        for (shell, raw, label) in [
+            (CommandShell::Cmd, "cmd", "CMD"),
+            (CommandShell::PowerShell, "powershell", "PowerShell"),
+            (
+                CommandShell::WindowsTerminal,
+                "windows_terminal",
+                "Windows Terminal",
+            ),
+        ] {
+            assert_eq!(shell.as_str(), raw);
+            assert_eq!(shell.to_string(), raw);
+            assert_eq!(shell.label(), label);
+            assert_eq!(CommandShell::parse(raw), Some(shell));
+            assert_eq!(
+                CommandShell::parse(&format!("  {}  ", raw.to_ascii_uppercase())),
+                Some(shell)
+            );
+        }
+        assert_eq!(
+            CommandShell::parse("wt"),
+            Some(CommandShell::WindowsTerminal)
+        );
+        assert_eq!(CommandShell::parse("unknown"), None);
     }
 }
