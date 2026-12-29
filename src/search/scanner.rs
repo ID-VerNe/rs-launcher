@@ -794,8 +794,8 @@ mod tests {
 
         let apps = scan_installed_apps_with_sources(
             &cfg,
-            &[start_menu.clone()],
-            &[desktop.clone()],
+            std::slice::from_ref(&start_menu),
+            std::slice::from_ref(&desktop),
             &[path_dir.clone(), path_dir.clone()],
             uwp,
         );

@@ -175,10 +175,7 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     );
 
     // Selected-source action bar above the footer
-    let selected_enabled = ctx
-        .state
-        .app_source_row_enabled(ctx.state.app_source_sel)
-        .unwrap_or(false);
+    let selected_enabled = ctx.state.app_source_row_enabled(ctx.state.app_source_sel);
     for action in AppSourceAction::ALL {
         let r = ui_state::app_source_action_btn_rect_w(action, win_w, win_h);
         let enabled = ctx.state.app_source_action_enabled(action);

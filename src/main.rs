@@ -2637,16 +2637,18 @@ mod tests {
             target: r"C:\old.exe".into(),
             kind: ShortcutKind::App,
             source: launcher::model::ResultSource::InstalledApp,
-            shortcut_id: None,
+            id: None,
             score: 0,
+            use_count: 0,
         }];
         let fresh = vec![SearchResult {
             name: "NewApp".into(),
             target: r"C:\new.exe".into(),
             kind: ShortcutKind::App,
             source: launcher::model::ResultSource::InstalledApp,
-            shortcut_id: None,
+            id: None,
             score: 0,
+            use_count: 0,
         }];
 
         // Stale sequence payload is ignored and loading state stays true.
