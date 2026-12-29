@@ -9,8 +9,9 @@
 AppId={{8E9A3F42-5E1B-4C7A-9E6E-1C4A7B2F0101}
 AppName={#AppName}
 AppVersion={#AppVersion}
-DefaultDirName={localappdata}\Programs\{#AppName}
+DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
+ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 CloseApplications=yes
 RestartApplications=no
@@ -71,10 +72,24 @@ begin
   end;
 end;
 
+function LegacyInstallDir: String;
+begin
+  Result := RemoveBackslashUnlessRoot(ExpandConstant('{localappdata}\Programs\{#AppName}'));
+end;
+
+procedure InitializeWizard;
+begin
+  // Automatically migrate existing installs from user-writable {localappdata}\Programs\rs-launcher
+  // into Administrator-protected {autopf}\rs-launcher (including /VERYSILENT auto-updates).
+  if CompareText(RemoveBackslashUnlessRoot(WizardForm.DirEdit.Text), LegacyInstallDir) = 0 then
+    WizardForm.DirEdit.Text := ExpandConstant('{autopf}\{#AppName}');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
   BundledEv: String;
+  LegacyEv: String;
   PowerShellExe: String;
   KillEvScript: String;
 begin
@@ -92,24 +107,26 @@ begin
   ) then
     Log('PrepareToInstall: failed to invoke taskkill.exe for launcher.exe');
 
-  // Also stop the bundled Everything.exe (and release IbEverythingExt.dll / WindowsCodecs.dll
-  // locks) before Inno Setup's Restart Manager runs. Scoped strictly to {app}\everything so an
-  // unrelated standalone Everything installation is left untouched.
+  // Stop any running bundled Everything.exe (in either the target install dir or the legacy
+  // {localappdata}\Programs\rs-launcher dir during migration) without executing an unverified
+  // binary as Administrator. Scoped strictly to those exact paths so an unrelated standalone
+  // Everything installation is left untouched.
   BundledEv := ExpandConstant('{app}\everything\Everything.exe');
-  if FileExists(BundledEv) then
-    Exec(BundledEv, '-exit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  LegacyEv := LegacyInstallDir + '\everything\Everything.exe';
 
   // Inno Setup is 32-bit, so {sys} redirects to SysWOW64 whose 32-bit PowerShell returns an
   // empty `.Path` for 64-bit Everything.exe. Invoke 64-bit PowerShell via `sysnative` on Win64.
-  // Poll up to 5 seconds so Everything can flush Everything.db cleanly before any forced kill.
-  if IsWin64 then
-    PowerShellExe := ExpandConstant('{win}\sysnative\WindowsPowerShell\v1.0\powershell.exe')
-  else
+  PowerShellExe := ExpandConstant('{win}\sysnative\WindowsPowerShell\v1.0\powershell.exe');
+  if (not IsWin64) or (not FileExists(PowerShellExe)) then
     PowerShellExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
-  // Pass BundledEv via environment variable instead of string interpolation to prevent
+
+  // Pass target paths via environment variables instead of string interpolation to prevent
   // PowerShell command injection when {app} contains single quotes or special characters.
-  KillEvScript := '-NoProfile -NonInteractive -Command "$p = $env:RS_LAUNCHER_BUNDLED_EV; if (-not $p) { exit 0 }; for ($i = 0; $i -lt 25; $i++) { $procs = @(Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $p }); if ($procs.Count -eq 0) { break }; Start-Sleep -Milliseconds 200 }; Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $p } | Stop-Process -Force -ErrorAction SilentlyContinue"';
-  if SetEnvironmentVariable('RS_LAUNCHER_BUNDLED_EV', BundledEv) then
+  // Send WM_CLOSE via CloseMainWindow() first, poll up to 5s if any window accepted it so
+  // Everything can flush Everything.db cleanly, then terminate remaining matched processes.
+  KillEvScript := '-NoProfile -NonInteractive -Command "$targets = @($env:RS_LAUNCHER_BUNDLED_EV, $env:RS_LAUNCHER_LEGACY_EV) | Where-Object { $_ }; if ($targets.Count -eq 0) { exit 0 }; $match = { param($p) $p.Path -and ($targets | Where-Object { $p.Path -ieq $_ }).Count -gt 0 }; $procs = @(Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { & $match $_ }); if ($procs.Count -eq 0) { exit 0 }; $closedAny = $false; foreach ($p in $procs) { try { if ($p.CloseMainWindow()) { $closedAny = $true } } catch {} }; if ($closedAny) { for ($i = 0; $i -lt 25; $i++) { $procs = @(Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { & $match $_ }); if ($procs.Count -eq 0) { break }; Start-Sleep -Milliseconds 200 } }; Get-Process Everything -ErrorAction SilentlyContinue | Where-Object { & $match $_ } | Stop-Process -Force -ErrorAction SilentlyContinue"';
+  if SetEnvironmentVariable('RS_LAUNCHER_BUNDLED_EV', BundledEv) and
+     SetEnvironmentVariable('RS_LAUNCHER_LEGACY_EV', LegacyEv) then
   begin
     Exec(
       PowerShellExe,
@@ -120,9 +137,32 @@ begin
       ResultCode
     );
     SetEnvironmentVariable('RS_LAUNCHER_BUNDLED_EV', '');
+    SetEnvironmentVariable('RS_LAUNCHER_LEGACY_EV', '');
   end
   else
-    Log('PrepareToInstall: failed to set RS_LAUNCHER_BUNDLED_EV');
+    Log('PrepareToInstall: failed to set RS_LAUNCHER_BUNDLED_EV / RS_LAUNCHER_LEGACY_EV');
   // Wait briefly for the OS to release the single-instance mutex and executable/DLL locks.
   Sleep(300);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  LegacyDir: String;
+  CurrentDir: String;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    // Clean up old binaries from the legacy user-writable install folder without executing any
+    // file inside it. User data in %LOCALAPPDATA%\rs-launcher is separate and left untouched.
+    LegacyDir := LegacyInstallDir;
+    CurrentDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+    if DirExists(LegacyDir) and (CompareText(LegacyDir, CurrentDir) <> 0) then
+    begin
+      DeleteFile(LegacyDir + '\launcher.exe');
+      DelTree(LegacyDir + '\everything', True, True, True);
+      DeleteFile(LegacyDir + '\unins000.exe');
+      DeleteFile(LegacyDir + '\unins000.dat');
+      RemoveDir(LegacyDir);
+    end;
+  end;
 end;
