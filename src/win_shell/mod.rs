@@ -1,4 +1,5 @@
-//! Win32 shell integration, clipboard, formatting, dialogs, icons, metadata, and autostart.
+//! Win32 shell integration, clipboard, formatting, dialogs, icons, metadata, autostart,
+//! built-in system commands, and top-level open window enumeration/switching.
 
 pub mod autostart;
 pub mod clipboard;

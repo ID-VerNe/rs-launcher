@@ -1,5 +1,5 @@
-//! Everything binary discovery, silent config initialization, optional embedded extraction,
-//! and background startup management.
+//! Everything binary discovery (with elevated ACL and path-safety restrictions), silent config
+//! initialization, optional embedded extraction, and background startup management.
 
 use std::env;
 use std::fs;

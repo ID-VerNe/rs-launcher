@@ -1,6 +1,6 @@
-//! Two-phase search orchestration combining instant in-memory matching (web search, command mode,
-//! calculator, system commands, Windows Settings, shortcuts, and installed/UWP apps) with
-//! debounced Everything IPC full-disk results.
+//! Two-phase search orchestration combining instant in-memory matching (open window switcher,
+//! web search, command mode, calculator, system commands, Windows Settings, shortcuts, and
+//! installed/UWP apps) with debounced Everything IPC full-disk results.
 
 pub mod calc;
 pub mod everything_ipc;

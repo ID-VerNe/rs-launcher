@@ -1,6 +1,6 @@
 # 待办 Issue 清单（Backlog）
 
-第 1–9 条为早期迭代已落地项，后续已继续落地强制 SHA-256 校验与 Ed25519 验签模块、自定义全局热键、系统命令与二次确认、UWP `AppsFolder` 应用扫描、SQLite 驱动的自定义网页搜索引擎、拼音/首字母缩写/模糊子序列排序、SearchList 快捷热键等特性。全部条目保留作为变更记录与后续调优索引。文末「候选调优项」为当前代码中可指认的待改进点，均未开工。
+第 1–9 条为早期迭代已落地项，后续已继续落地强制 SHA-256 校验与 Ed25519 验签模块、自定义全局热键、系统命令与二次确认、UWP `AppsFolder` 应用扫描、SQLite 驱动的自定义网页搜索引擎、拼音/首字母缩写/模糊子序列排序、SearchList 快捷热键，以及第 10–17 条近期完成的 Tier 1 / Tier 2 功能与安全/无障碍加固。全部条目保留作为变更记录与后续调优索引。文末「候选调优项」为当前代码中可指认的待改进点，均未开工。
 
 ---
 
@@ -83,6 +83,49 @@
   - `PrivilegesRequired=admin`；`PrepareToInstall` 以 `taskkill /F /IM launcher.exe` 结束运行中的实例并短暂等待释放单实例互斥与文件锁（对应 commit `de3d8a1`）。
   - 自启动项由 `launcher.exe --register-autostart` 注册为登录触发的计划任务 `rs-launcher`（`RunLevel=HighestAvailable`；安装结束时静默执行，卸载时 `schtasks /Delete` 删除，并清理旧版 `HKCU\...\Run` 值）。此前直接写入 `HKCU\...\Run` 的方案在 `requireAdministrator` 清单下会被 Windows 在登录阶段静默拒绝（`ERROR_ELEVATION_REQUIRED` / 740）。注意 `AppSettings::default()` 的 `autostart` 为 `false`（`src/model.rs`），但应用启动时会以 `is_autostart_enabled(APP_NAME)` 的实际任务状态覆盖该设置，故安装后应用内开关显示为开启。
   - 捆绑 portable 版 `launcher.exe` 与 `Everything.exe`（含 License 与 `onlyifdoesntexist` 的 `Everything.ini`），安装后可选立即启动，支持 `/AUTORELAUNCH` 参数静默重启。
+
+## 10. 发布链路严格 Clippy 与依赖哈希锁定（PR #39） — 已完成
+
+- **实现模块**：`.github/workflows/release.yml`、`scripts/requirements-release.txt`
+- **说明**：Release 流水线启用 `cargo clippy --all-targets --locked -- -D warnings`，固定 Inno Setup 版本（`6.7.1`），并通过 `pip install --require-hashes --only-binary=:all: -r scripts/requirements-release.txt` 锁定签名 Python 依赖。
+
+## 11. 可见行快速启动与网格目标类型门控（PR #40） — 已完成
+
+- **实现模块**：`src/ui_state/input.rs`、`src/ui_state/presentation.rs`、`src/app/tray_menu.rs`、`src/app/commands.rs`
+- **说明**：`Alt+1..9` 仅触发当前可见范围内的列表项；首页网格的 `Tab` 动作面板与右键「打开文件所在位置」按目标类型门控，URL 与 UWP 快捷方式不再暴露文件专属动作。
+
+## 12. Everything 自动重连监控与引导配置（PR #37） — 已完成
+
+- **实现模块**：`src/app/commands.rs`、`src/everything_mgr.rs`、`src/db.rs`、`src/ui_state/presentation.rs`、`src/ui_paint/views/settings.rs`
+- **说明**：新增 2 秒节流的后台 IPC 存活探测（`EverythingStatusUpdate::Probe`）自动感知 Everything 离线/重连；设置页支持未安装时选择本地 `Everything.exe`（持久化 `everything_path`）、启动失败时展示中文错误并一键重试。
+
+## 13. 设置页默认网页搜索引擎快速切换（PR #30） — 已完成
+
+- **实现模块**：`src/search/web.rs`、`src/ui_state/input.rs`、`src/ui_state/layout.rs`、`src/ui_paint/views/settings.rs`
+- **说明**：设置页「网页搜索引擎」行新增快捷按钮（`SettingsHit::CycleDefaultWebEngine`），可直接循环切换 SQLite `web_engines` 中的默认引擎。
+
+## 14. 命令模式终端选择与保持窗口开关（PR #41） — 已完成
+
+- **实现模块**：`src/model.rs`、`src/db.rs`、`src/app/commands.rs`、`src/ui_state/`、`src/ui_paint/views/settings.rs`
+- **说明**：新增 `CommandShell`（`CMD` / `PowerShell` / `Windows Terminal`，`wt.exe` 不可用时回退 `cmd.exe`）与 `keep_cmd_shell_open`（默认 `true`）持久化设置及对应设置行（行 9、行 10）。
+
+## 15. `Program Files` 管理员安装目录与 Everything ACL 安全加固（PR #42） — 已完成
+
+- **实现模块**：`installer/rs-launcher.iss`、`src/everything_mgr.rs`
+- **说明**：默认安装路径迁移至 `{autopf}\rs-launcher`（升级自动迁移旧 `{localappdata}\Programs\rs-launcher` 并清理旧二进制）；`PrepareToInstall` 通过 64 位 `sysnative` PowerShell 环境变量传参温和关闭捆绑 Everything；`everything_mgr::is_dir_admin_protected()` 在提权模式下校验目录所有者与 DACL，拒绝从用户可写目录发现或释放 `Everything.exe`。
+
+## 16. 全局内联已打开窗口切换（`<` / `＜`）（PR #43） — 已完成
+
+- **实现模块**：`src/win_shell/windows.rs`、`src/model.rs`、`src/search/mod.rs`、`src/search/ranking.rs`、`src/ui_state/`、`src/app/commands.rs`
+- **说明**：弹窗显示时在内存捕获可见非 cloaked 顶层窗口快照，支持日常搜索命中（层级 `Shortcut > OpenWindow > InstalledApp > Everything`）与 `<`/`＜` 专属筛选，回车切换焦点、行内快捷按钮 `WM_CLOSE` 关闭窗口。
+
+## 17. 应用索引源管理、Schema v4 与无障碍键盘焦点/高对比度（PR #44、PR #45） — 已完成
+
+- **实现模块**：`src/db.rs`、`src/search/scanner.rs`、`src/theme.rs`、`src/ui_state/`、`src/ui_paint/views/app_sources.rs`、`src/ui_paint/primitives.rs`、`src/main.rs`
+- **说明**：
+  - 新增第 8 个视图 `ViewMode::AppSources`（设置页行 11）与 SQLite schema v4（`app_scan_sources` 表），支持开关开始菜单/桌面/UWP/`PATH`（深度 0）内置源、管理自定义扫描目录与手动立即重扫。
+  - 引入全局 `FocusRegion` 焦点区域（`F6`/`Shift+F6`）、`:focus-visible` 焦点环、`Ctrl+,` 打开设置、`Ctrl+P` 固定、`Ctrl+Arrow` 网格重排、`Shift+F10`/`Menu` 网格右键菜单以及修饰键门控的子视图快捷键（`Ctrl+N`/`Ctrl+R`/`Ctrl+D`）。
+  - 调色板满足 WCAG 2.2 AA（文本 ≥ 4.5:1、非文本控件边框/图标/滚动条/选中边界 ≥ 3.0:1），并新增 Windows 高对比度（`SPI_GETHIGHCONTRAST` / `GetSysColor`）自动适配与系统主题变更实时刷新。
 
 ---
 
