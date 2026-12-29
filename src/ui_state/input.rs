@@ -1172,6 +1172,9 @@ impl UiState {
                     ) | (
                         FocusRegion::WebEnginesAction(_),
                         FocusRegion::WebEnginesAction(_)
+                    ) | (
+                        FocusRegion::AppSourcesAction(_),
+                        FocusRegion::AppSourcesAction(_)
                     )
                 )
         });
@@ -1219,6 +1222,22 @@ impl UiState {
         }
         regions.push(FocusRegion::WebEnginesResetBtn);
         regions.push(FocusRegion::WebEnginesAddBtn);
+        regions
+    }
+
+    fn app_sources_focus_regions(&self) -> Vec<FocusRegion> {
+        let mut regions = Vec::with_capacity(4);
+        regions.push(FocusRegion::Primary);
+        if let Some(first_action) = AppSourceAction::ALL
+            .into_iter()
+            .find(|&a| self.app_source_action_enabled(a))
+        {
+            regions.push(FocusRegion::AppSourcesAction(first_action));
+        }
+        if !self.installed_apps_loading {
+            regions.push(FocusRegion::AppSourcesRescanBtn);
+        }
+        regions.push(FocusRegion::AppSourcesAddBtn);
         regions
     }
 
@@ -2436,10 +2455,100 @@ impl UiState {
     }
 
     fn handle_key_app_sources(&mut self, key: Key) -> UiCommand {
+        if matches!(
+            key,
+            Key::FocusNextRegion | Key::FocusPrevRegion | Key::Tab | Key::PrevTab
+        ) {
+            let regions = self.app_sources_focus_regions();
+            let forward = matches!(key, Key::FocusNextRegion | Key::Tab);
+            self.cycle_focus_region(&regions, forward);
+            return UiCommand::None;
+        }
+        // Normalize stale action or disabled-button focus if selection/loading state changed.
+        if let FocusRegion::AppSourcesAction(a) = self.focus_region
+            && !self.app_source_action_enabled(a)
+        {
+            self.focus_region = AppSourceAction::ALL
+                .into_iter()
+                .find(|&act| self.app_source_action_enabled(act))
+                .map_or(FocusRegion::Primary, FocusRegion::AppSourcesAction);
+        }
+        if self.focus_region == FocusRegion::AppSourcesRescanBtn && self.installed_apps_loading {
+            self.focus_region = FocusRegion::Primary;
+        }
+        match self.focus_region {
+            FocusRegion::AppSourcesRescanBtn => match key {
+                Key::Enter | Key::Char(' ') => {
+                    self.app_sources_error = None;
+                    return if self.installed_apps_loading {
+                        UiCommand::None
+                    } else {
+                        UiCommand::ScanInstalledApps
+                    };
+                }
+                Key::Escape => {
+                    self.focus_region = FocusRegion::Primary;
+                    return UiCommand::None;
+                }
+                Key::Left | Key::Right => {
+                    self.focus_region = FocusRegion::AppSourcesAddBtn;
+                    return UiCommand::None;
+                }
+                _ => {}
+            },
+            FocusRegion::AppSourcesAddBtn => match key {
+                Key::Enter | Key::Char(' ') => {
+                    self.app_sources_error = None;
+                    self.focus_region = FocusRegion::Primary;
+                    return UiCommand::PickAppScanSourceFolder;
+                }
+                Key::Escape => {
+                    self.focus_region = FocusRegion::Primary;
+                    return UiCommand::None;
+                }
+                Key::Left | Key::Right => {
+                    if !self.installed_apps_loading {
+                        self.focus_region = FocusRegion::AppSourcesRescanBtn;
+                    }
+                    return UiCommand::None;
+                }
+                _ => {}
+            },
+            FocusRegion::AppSourcesAction(cur_action) => match key {
+                Key::Left | Key::Right => {
+                    let enabled: Vec<AppSourceAction> = AppSourceAction::ALL
+                        .into_iter()
+                        .filter(|&a| self.app_source_action_enabled(a))
+                        .collect();
+                    if let Some(pos) = enabled.iter().position(|&a| a == cur_action) {
+                        let next = if key == Key::Right {
+                            (pos + 1) % enabled.len()
+                        } else {
+                            (pos + enabled.len() - 1) % enabled.len()
+                        };
+                        self.focus_region = FocusRegion::AppSourcesAction(enabled[next]);
+                    }
+                    return UiCommand::None;
+                }
+                Key::Enter | Key::Char(' ') => {
+                    return self.trigger_app_source_action(cur_action);
+                }
+                Key::Escape => {
+                    self.focus_region = FocusRegion::Primary;
+                    return UiCommand::None;
+                }
+                Key::Up | Key::Down => {
+                    self.focus_region = FocusRegion::Primary;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
         let total = self.app_source_row_count();
         match key {
             Key::Escape => {
                 self.app_sources_error = None;
+                self.focus_region = FocusRegion::Primary;
                 self.view = ViewMode::Settings;
                 UiCommand::None
             }
@@ -2471,11 +2580,12 @@ impl UiState {
                 self.trigger_app_source_action(AppSourceAction::ToggleEnabled)
             }
             Key::Delete => self.trigger_app_source_action(AppSourceAction::Remove),
-            Key::Char('a' | 'A' | 'n' | 'N' | '+') => {
+            Key::AppSourcesAdd => {
                 self.app_sources_error = None;
+                self.focus_region = FocusRegion::Primary;
                 UiCommand::PickAppScanSourceFolder
             }
-            Key::Char('r' | 'R') => {
+            Key::AppSourcesRescan => {
                 self.app_sources_error = None;
                 if self.installed_apps_loading {
                     UiCommand::None
@@ -4521,14 +4631,22 @@ mod tests {
             }
         );
 
-        // Keyboard shortcuts for Add ('n') and Rescan ('r').
+        // Bare single-character shortcuts are inert (WCAG 2.2 SC 2.1.4).
+        for ch in ['a', 'A', 'n', 'N', '+', 'r', 'R'] {
+            assert_eq!(s.handle_key(Key::Char(ch)), UiCommand::None);
+        }
+
+        // Modifier-gated shortcuts for Add (Ctrl+N) and Rescan (Ctrl+R).
         assert_eq!(
-            s.handle_key(Key::Char('n')),
+            s.handle_key(Key::AppSourcesAdd),
             UiCommand::PickAppScanSourceFolder
         );
-        assert_eq!(s.handle_key(Key::Char('r')), UiCommand::ScanInstalledApps);
+        assert_eq!(
+            s.handle_key(Key::AppSourcesRescan),
+            UiCommand::ScanInstalledApps
+        );
         s.installed_apps_loading = true;
-        assert_eq!(s.handle_key(Key::Char('r')), UiCommand::None);
+        assert_eq!(s.handle_key(Key::AppSourcesRescan), UiCommand::None);
         s.installed_apps_loading = false;
 
         // Mouse click on Add, Rescan, RowToggle, Remove, and Back.
@@ -4786,5 +4904,68 @@ mod tests {
         assert_eq!(s.focus_region, FocusRegion::WebEnginesAddBtn);
         assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
         assert!(s.web_engine_form.is_some());
+    }
+
+    #[test]
+    fn app_sources_f6_and_tab_reach_action_bar_rescan_and_add_buttons() {
+        use crate::model::AppScanSource;
+
+        let mut s = mk_a11y_state();
+        s.set_app_scan_sources(vec![AppScanSource {
+            id: 42,
+            path: r"D:\Portable".into(),
+            enabled: true,
+            sort_order: 0,
+        }]);
+        s.open_app_sources();
+        assert_eq!(s.focus_region, FocusRegion::Primary);
+
+        // Select custom folder row 4 so both ToggleEnabled and Remove are enabled.
+        s.handle_key(Key::End);
+        assert_eq!(s.app_source_sel, 4);
+
+        // F6 moves to the first enabled action bar button (ToggleEnabled).
+        assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
+        assert_eq!(
+            s.focus_region,
+            FocusRegion::AppSourcesAction(AppSourceAction::ToggleEnabled)
+        );
+        assert!(s.focus_visible_on(FocusRegion::AppSourcesAction(
+            AppSourceAction::ToggleEnabled
+        )));
+
+        // Right arrow cycles to Remove, and Enter invokes RemoveAppScanSource(42).
+        assert_eq!(s.handle_key(Key::Right), UiCommand::None);
+        assert_eq!(
+            s.focus_region,
+            FocusRegion::AppSourcesAction(AppSourceAction::Remove)
+        );
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::RemoveAppScanSource(42));
+
+        // Tab advances to Rescan button, Enter triggers ScanInstalledApps.
+        assert_eq!(s.handle_key(Key::Tab), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::AppSourcesRescanBtn);
+        assert!(s.focus_visible_on(FocusRegion::AppSourcesRescanBtn));
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::ScanInstalledApps);
+
+        // Right arrow moves to Add button; Escape returns to Primary without leaving view.
+        assert_eq!(s.handle_key(Key::Right), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::AppSourcesAddBtn);
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::Primary);
+        assert_eq!(s.view, ViewMode::AppSources);
+
+        // Shift+F6 / PrevTab traverses backward directly to Add button, and Enter opens folder picker.
+        assert_eq!(s.handle_key(Key::PrevTab), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::AppSourcesAddBtn);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::PickAppScanSourceFolder);
+        assert_eq!(s.focus_region, FocusRegion::Primary);
+
+        // While scanning is in flight, F6 skips the disabled Rescan button.
+        s.installed_apps_loading = true;
+        assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
+        assert!(matches!(s.focus_region, FocusRegion::AppSourcesAction(_)));
+        assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
+        assert_eq!(s.focus_region, FocusRegion::AppSourcesAddBtn);
     }
 }

@@ -368,7 +368,7 @@ pub fn app_sources_footer_hint(state: &UiState) -> String {
     if let Some(err) = &state.app_sources_error {
         return err.clone();
     }
-    "↑↓ 选择   Space/↵ 启停   N 添加文件夹   Del 删除   R 立即扫描   Esc 返回".to_string()
+    "↑↓ 选择   Space/↵ 启停   Ctrl+N 添加文件夹   Del 删除   Ctrl+R 立即扫描   Esc 返回".to_string()
 }
 
 /// Estimates logical pixel width of a short footer text segment at `F_SMALL` (11px).
@@ -1273,7 +1273,7 @@ mod tests {
         s.open_app_sources();
         assert_eq!(
             app_sources_footer_hint(&s),
-            "↑↓ 选择   Space/↵ 启停   N 添加文件夹   Del 删除   R 立即扫描   Esc 返回"
+            "↑↓ 选择   Space/↵ 启停   Ctrl+N 添加文件夹   Del 删除   Ctrl+R 立即扫描   Esc 返回"
         );
 
         s.app_sources_error = Some("该文件夹已存在，请勿重复添加".into());

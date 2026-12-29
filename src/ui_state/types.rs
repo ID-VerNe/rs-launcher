@@ -264,6 +264,9 @@ pub enum FocusRegion {
     WebEnginesResetBtn,
     WebEnginesAddBtn,
     WebEnginesAction(WebEngineAction),
+    AppSourcesRescanBtn,
+    AppSourcesAddBtn,
+    AppSourcesAction(AppSourceAction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,6 +367,10 @@ pub enum Key {
     WebEngineSetDefault,
     /// Reset web search engines to built-in defaults (`Ctrl+R`).
     WebEngineReset,
+    /// Add a custom app scan folder (`Ctrl+N`).
+    AppSourcesAdd,
+    /// Trigger an immediate app scan (`Ctrl+R`).
+    AppSourcesRescan,
     Home,
     End,
     Char(char),

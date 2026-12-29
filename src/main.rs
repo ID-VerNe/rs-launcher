@@ -847,6 +847,18 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
                 dispatch_ui_key(hwnd, key);
                 return true;
             }
+            x if (x == b'N' as u16 || x == b'R' as u16)
+                && !shift
+                && App::with(|app| app.ui.view == ViewMode::AppSources).unwrap_or(false) =>
+            {
+                let key = if x == b'N' as u16 {
+                    Key::AppSourcesAdd
+                } else {
+                    Key::AppSourcesRescan
+                };
+                dispatch_ui_key(hwnd, key);
+                return true;
+            }
             VK_LEFT | VK_RIGHT
                 if !shift && App::with(|app| app.ui.view == ViewMode::Grid).unwrap_or(false) =>
             {
@@ -1098,6 +1110,16 @@ unsafe fn on_key_down(hwnd: HWND, vk: u16, is_syskeydown: bool) -> bool {
         VK_RETURN if in_search_list && ctrl && shift => Key::RunAsAdmin,
         VK_RETURN if in_search_list && !ctrl && shift => Key::OpenActions,
         VK_RETURN => Key::Enter,
+        VK_TAB
+            if shift
+                && App::with(|app| {
+                    app.ui.view == ViewMode::AppSources
+                        || (app.ui.view == ViewMode::WebEngines && app.ui.web_engine_form.is_none())
+                })
+                .unwrap_or(false) =>
+        {
+            Key::PrevTab
+        }
         VK_TAB => Key::Tab,
         VK_ESCAPE => Key::Escape,
         VK_BACK => Key::Backspace,

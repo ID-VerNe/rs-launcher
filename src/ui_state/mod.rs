@@ -395,6 +395,7 @@ impl UiState {
     pub fn open_app_sources(&mut self) {
         self.hover_pos = None;
         self.app_sources_error = None;
+        self.focus_region = FocusRegion::Primary;
         let total = self.app_source_row_count();
         self.app_source_sel = self.app_source_sel.min(total.saturating_sub(1));
         self.ensure_app_source_visible();

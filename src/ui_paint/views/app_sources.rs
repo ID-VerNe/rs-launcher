@@ -15,10 +15,13 @@ use windows_sys::Win32::Graphics::GdiPlus::GpGraphics;
 
 use crate::ui_paint::PaintCtx;
 use crate::ui_paint::primitives::{
-    F_NAME, F_SMALL, F_SUB, F_TITLE, draw_back_button, draw_button, draw_button_ex, draw_footer,
-    draw_scrollbar, draw_text, fill_round, stroke_round,
+    F_NAME, F_SMALL, F_SUB, F_TITLE, draw_back_button, draw_button, draw_button_ex,
+    draw_focus_ring, draw_footer, draw_scrollbar, draw_text, fill_round, stroke_round,
 };
-use crate::ui_state::{self, AppSourceAction, BuiltinAppSource, RADIUS_BADGE, RADIUS_PANEL, Rect};
+use crate::ui_state::{
+    self, AppSourceAction, BuiltinAppSource, FocusRegion, RADIUS_BADGE, RADIUS_ITEM, RADIUS_PANEL,
+    Rect,
+};
 
 pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     draw_back_button(dc, g, ctx);
@@ -40,11 +43,12 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
     );
 
     let loading = ctx.state.installed_apps_loading;
+    let rescan_r = ui_state::app_sources_rescan_btn_rect_w(win_w);
     draw_button_ex(
         dc,
         g,
         ctx,
-        ui_state::app_sources_rescan_btn_rect_w(win_w),
+        rescan_r,
         if loading {
             "扫描中…"
         } else {
@@ -54,15 +58,14 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
         false,
         !loading,
     );
-    draw_button(
-        dc,
-        g,
-        ctx,
-        ui_state::app_sources_add_btn_rect_w(win_w),
-        "+ 添加文件夹",
-        true,
-        false,
-    );
+    if !loading && ctx.state.focus_visible_on(FocusRegion::AppSourcesRescanBtn) {
+        draw_focus_ring(g, ctx, rescan_r.inset(-2, -2), RADIUS_ITEM + 2);
+    }
+    let add_r = ui_state::app_sources_add_btn_rect_w(win_w);
+    draw_button(dc, g, ctx, add_r, "+ 添加文件夹", true, false);
+    if ctx.state.focus_visible_on(FocusRegion::AppSourcesAddBtn) {
+        draw_focus_ring(g, ctx, add_r.inset(-2, -2), RADIUS_ITEM + 2);
+    }
 
     let vis_rows = ctx.state.app_source_visible_rows();
     let total = ctx.state.app_source_row_count();
@@ -190,6 +193,12 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             AppSourceAction::Remove => "删除",
         };
         draw_button_ex(dc, g, ctx, r, label, false, false, enabled);
+        if ctx
+            .state
+            .focus_visible_on(FocusRegion::AppSourcesAction(action))
+        {
+            draw_focus_ring(g, ctx, r.inset(-2, -2), RADIUS_ITEM + 2);
+        }
     }
 
     let footer = ui_state::app_sources_footer_hint(ctx.state);
