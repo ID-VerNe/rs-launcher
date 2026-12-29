@@ -4242,9 +4242,42 @@ mod tests {
         assert_eq!(s.settings.command_shell, CommandShell::WindowsTerminal);
     }
 
+    fn mk_a11y_state() -> UiState {
+        let mut s = UiState::default();
+        s.set_shortcuts(vec![
+            crate::model::Shortcut {
+                id: 1,
+                name: "App A".into(),
+                target: r"C:\Apps\a.exe".into(),
+                kind: ShortcutKind::App,
+                icon_path: None,
+                sort_order: 0,
+                grid_col: Some(0),
+                grid_row: Some(0),
+                use_count: 0,
+                last_used: None,
+                created_at: 0,
+            },
+            crate::model::Shortcut {
+                id: 2,
+                name: "App B".into(),
+                target: r"C:\Apps\b.exe".into(),
+                kind: ShortcutKind::App,
+                icon_path: None,
+                sort_order: 1,
+                grid_col: Some(1),
+                grid_row: Some(0),
+                use_count: 0,
+                last_used: None,
+                created_at: 0,
+            },
+        ]);
+        s
+    }
+
     #[test]
     fn focus_visible_sets_on_keyboard_and_clears_on_pointer_click() {
-        let mut s = make_state();
+        let mut s = mk_a11y_state();
         assert!(!s.keyboard_focus_visible);
 
         // Keyboard navigation reveals focus-visible rings.
@@ -4262,7 +4295,7 @@ mod tests {
 
     #[test]
     fn grid_f6_cycles_tiles_gear_and_optional_update_chip() {
-        let mut s = make_state();
+        let mut s = mk_a11y_state();
         assert_eq!(s.focus_region, FocusRegion::Primary);
 
         // Without pending update: Primary -> GridGear -> Primary.
@@ -4275,8 +4308,10 @@ mod tests {
         // With pending update: Primary -> GridUpdateChip -> GridGear -> Primary.
         s.update_status = crate::updater::UpdateStatus::Available(crate::updater::UpdateInfo {
             version: "9.9.9".into(),
-            download_url: "https://example.com/setup.exe".into(),
-            sha256: "0".repeat(64),
+            html_url: "https://example.com/release".into(),
+            installer_name: "rs-launcher-setup.exe".into(),
+            installer_url: "https://example.com/setup.exe".into(),
+            installer_sha256: Some("0".repeat(64)),
             notes: String::new(),
         });
         assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
@@ -4294,7 +4329,7 @@ mod tests {
 
     #[test]
     fn grid_ctrl_comma_opens_settings_and_ctrl_arrow_reorders_tiles() {
-        let mut s = make_state();
+        let mut s = mk_a11y_state();
         s.grid_sel = 0;
 
         // Ctrl+Right moves tile 0 from (0,0) to (0,1).
@@ -4316,16 +4351,11 @@ mod tests {
 
     #[test]
     fn search_list_f6_and_ctrl_p_reach_pin_button_and_recent_chips() {
-        let mut s = make_state();
+        let mut s = mk_a11y_state();
         s.recent_searches = vec!["alpha".into(), "beta".into()];
-        s.set_query("hello".into());
-        s.set_results(vec![SearchResult {
-            name: "Notepad".into(),
-            target: r"C:\Windows\notepad.exe".into(),
-            kind: ShortcutKind::App,
-            score: 100,
-            shortcut_id: None,
-        }]);
+        s.query = "hello".into();
+        s.view = ViewMode::SearchList;
+        s.set_results(vec![mk_app("Notepad", r"C:\Windows\notepad.exe")]);
 
         // Ctrl+P toggles pin on the selected pinnable result.
         assert_eq!(
@@ -4354,20 +4384,24 @@ mod tests {
         assert_eq!(s.view, ViewMode::Settings);
 
         // Empty SearchList with recent chips: F6 reaches RecentChip(0), Right moves to RecentChip(1), Enter fills query.
-        s.go_grid();
-        s.set_query("nomatch".into());
+        s.reset_for_show();
+        s.query = "nomatch".into();
+        s.view = ViewMode::SearchList;
         s.set_results(vec![]);
         assert_eq!(s.handle_key(Key::FocusNextRegion), UiCommand::None);
         assert_eq!(s.focus_region, FocusRegion::SearchListRecentChip(0));
         assert_eq!(s.handle_key(Key::Right), UiCommand::None);
         assert_eq!(s.focus_region, FocusRegion::SearchListRecentChip(1));
-        assert_eq!(s.handle_key(Key::Enter), UiCommand::Search("beta".into()));
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::QueryChanged("beta".into())
+        );
         assert_eq!(s.query, "beta");
     }
 
     #[test]
     fn settings_row0_custom_hotkey_keyboard_recording_and_scroll_sync() {
-        let mut s = make_state();
+        let mut s = mk_a11y_state();
         s.open_settings();
         s.settings_focus = Some(0);
         s.settings.hotkey = HotkeyMode::AltSpace;
@@ -4409,7 +4443,7 @@ mod tests {
 
     #[test]
     fn web_engines_f6_reaches_action_bar_reset_and_add_buttons() {
-        let mut s = make_state();
+        let mut s = mk_a11y_state();
         s.open_web_engines();
         assert_eq!(s.focus_region, FocusRegion::Primary);
 
