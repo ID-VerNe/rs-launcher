@@ -288,13 +288,14 @@ impl<J: Send + 'static> Drop for IconWorkerPool<J> {
 
 /// Resolves the canonical `(IconKey, is_http)` for a launcher target.
 ///
-/// Returns `None` for virtual targets (`ms-settings:`, `calc:`, `cmd:`, `sys:`) and invalid HTTP
-/// URLs that should be skipped without enqueueing an icon job.
+/// Returns `None` for virtual targets (`ms-settings:`, `calc:`, `cmd:`, `sys:`, `win:`) and
+/// invalid HTTP URLs that should be skipped without enqueueing an icon job.
 pub fn icon_request_key(target: &str, large: bool) -> Option<(IconKey, bool)> {
     if target.starts_with("ms-settings:")
         || target.starts_with("calc:")
         || target.starts_with("cmd:")
         || target.starts_with("sys:")
+        || target.starts_with("win:")
     {
         return None;
     }
@@ -665,6 +666,8 @@ mod tests {
         assert!(icon_request_key("ms-settings:display", false).is_none());
         assert!(icon_request_key("calc:42", false).is_none());
         assert!(icon_request_key("cmd:dir", false).is_none());
+        assert!(icon_request_key("sys:lock", false).is_none());
+        assert!(icon_request_key("win:12345", false).is_none());
         assert!(icon_request_key("http://localhost:8080", false).is_none());
 
         assert_eq!(

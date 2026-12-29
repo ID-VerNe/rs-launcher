@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use launcher::db::{Database, DbError, DbResult};
 use launcher::everything_mgr::{self, EverythingStatus};
-use launcher::model::{AppSettings, CommandShell, SearchResult, Shortcut, ShortcutKind, WebEngine};
+use launcher::model::{
+    AppSettings, CommandShell, OpenWindow, SearchResult, Shortcut, ShortcutKind, WebEngine,
+};
 use launcher::search;
 use launcher::ui_state::{ActionItem, UiCommand, UiState, ViewMode};
 use launcher::updater::{self, UpdateInfo, UpdateStatus};
@@ -40,6 +42,7 @@ struct SearchJob {
     seq: u64,
     query: String,
     shortcuts: Vec<Shortcut>,
+    open_windows: Vec<OpenWindow>,
     installed: Vec<SearchResult>,
     web_engines: Vec<WebEngine>,
     max_results: usize,
@@ -83,6 +86,9 @@ pub(crate) enum EverythingStatusUpdate {
 enum LaunchOutcome {
     Toast(&'static str),
     HideWindow,
+    ActivateWindow {
+        hwnd: isize,
+    },
     SpawnSysCmd {
         target: String,
     },
@@ -163,6 +169,16 @@ fn route_launch(
             return LaunchOutcome::Toast("已阻止从快捷方式直接执行系统命令");
         }
         return LaunchOutcome::SpawnSysCmd { target };
+    }
+    if target.starts_with("win:") {
+        // Guard: never allow persisted shortcuts in SQLite to trigger `win:` targets.
+        if shortcut_id.is_some() {
+            return LaunchOutcome::Toast("已阻止从快捷方式直接切换窗口");
+        }
+        let Some(hwnd) = launcher::model::parse_win_target(&target) else {
+            return LaunchOutcome::Toast("无效的窗口句柄");
+        };
+        return LaunchOutcome::ActivateWindow { hwnd };
     }
     LaunchOutcome::SpawnOpen {
         target,
@@ -493,6 +509,7 @@ fn search_worker() -> &'static Arc<(Mutex<SearchSlot>, Condvar)> {
                 let outcome = search::search_all_with_status(
                     &job.query,
                     &job.shortcuts,
+                    &job.open_windows,
                     &job.installed,
                     &job.web_engines,
                     job.max_results,
@@ -583,6 +600,7 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                     let (instant, skip) = search::search_instant(
                         &q,
                         &app.ui.shortcuts,
+                        &app.ui.open_windows,
                         &app.ui.installed_apps,
                         &app.ui.web_engines,
                         app.ui.settings.max_results,
@@ -638,6 +656,17 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
                     App::with(|app| app.show_toast(msg));
                 }
                 LaunchOutcome::HideWindow => hide_window(hwnd),
+                LaunchOutcome::ActivateWindow { hwnd: target_hwnd } => {
+                    if win_shell::activate_window(target_hwnd) {
+                        hide_window(hwnd);
+                    } else {
+                        App::with(|app| {
+                            app.ui.remove_open_window(target_hwnd);
+                            app.ensure_visible_icons();
+                            app.show_toast("目标窗口已关闭或不可用");
+                        });
+                    }
+                }
                 LaunchOutcome::SpawnSysCmd { target } => spawn_sys_command(hwnd, target),
                 LaunchOutcome::SpawnOpen {
                     target,
@@ -670,6 +699,18 @@ pub unsafe fn handle_command(hwnd: HWND, cmd: UiCommand) {
         }
         UiCommand::RevealTarget(target) => {
             spawn_reveal_target(hwnd, target);
+        }
+        UiCommand::CloseWindow(target_hwnd) => {
+            let ok = win_shell::close_window(target_hwnd);
+            App::with(|app| {
+                app.ui.remove_open_window(target_hwnd);
+                app.ensure_visible_icons();
+                app.show_toast(if ok {
+                    "已发送关闭窗口请求"
+                } else {
+                    "目标窗口已关闭或不可用"
+                });
+            });
         }
         UiCommand::AddShortcut { name, target, kind } => {
             App::with(
@@ -1064,6 +1105,7 @@ pub unsafe fn spawn_search(hwnd: HWND) {
         Some((
             q,
             app.ui.shortcuts.clone(),
+            app.ui.open_windows.clone(),
             app.ui.installed_apps.clone(),
             app.ui.web_engines.clone(),
             app.ui.settings.max_results,
@@ -1071,7 +1113,7 @@ pub unsafe fn spawn_search(hwnd: HWND) {
     })
     .flatten();
 
-    let Some((query, shortcuts, installed, web_engines, max_results)) = params else {
+    let Some((query, shortcuts, open_windows, installed, web_engines, max_results)) = params else {
         return;
     };
     let seq = SEARCH_SEQ.load(Ordering::Relaxed);
@@ -1083,6 +1125,7 @@ pub unsafe fn spawn_search(hwnd: HWND) {
         seq,
         query,
         shortcuts,
+        open_windows,
         installed,
         web_engines,
         max_results,
@@ -1627,6 +1670,40 @@ mod tests {
             }
         );
 
+        // Persisted shortcuts cannot trigger `win:` targets, while live rows route to ActivateWindow.
+        let blocked_win = route_launch(
+            "win:12345".to_string(),
+            Some(11),
+            CommandShell::Cmd,
+            true,
+            |_| unreachable!(),
+            |_, _| unreachable!(),
+        );
+        assert_eq!(
+            blocked_win,
+            LaunchOutcome::Toast("已阻止从快捷方式直接切换窗口")
+        );
+
+        let invalid_win = route_launch(
+            "win:0".to_string(),
+            None,
+            CommandShell::Cmd,
+            true,
+            |_| unreachable!(),
+            |_, _| unreachable!(),
+        );
+        assert_eq!(invalid_win, LaunchOutcome::Toast("无效的窗口句柄"));
+
+        let live_win = route_launch(
+            "win:12345".to_string(),
+            None,
+            CommandShell::Cmd,
+            true,
+            |_| unreachable!(),
+            |_, _| unreachable!(),
+        );
+        assert_eq!(live_win, LaunchOutcome::ActivateWindow { hwnd: 12345 });
+
         // Normal targets route to SpawnOpen.
         let normal = route_launch(
             r"C:\Windows\notepad.exe".to_string(),
@@ -1840,6 +1917,7 @@ mod tests {
             seq,
             query: query.to_string(),
             shortcuts: Vec::new(),
+            open_windows: Vec::new(),
             installed: Vec::new(),
             web_engines: Vec::new(),
             max_results: 20,

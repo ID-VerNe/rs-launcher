@@ -73,8 +73,40 @@ pub struct WebEngine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ResultSource {
     Shortcut,
+    OpenWindow,
     InstalledApp,
     Everything,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenWindow {
+    pub hwnd: isize,
+    pub title: String,
+    pub process_name: String,
+    pub exe_path: String,
+}
+
+/// Canonical prefix for virtual open-window switcher targets (`win:<hwnd>`).
+pub const WIN_TARGET_PREFIX: &str = "win:";
+
+/// Builds a virtual open-window target (`win:<hwnd>`) for a Win32 `HWND`.
+pub fn win_target(hwnd: isize) -> String {
+    format!("{WIN_TARGET_PREFIX}{hwnd}")
+}
+
+/// Returns `true` when `target` is a virtual open-window target (`win:<hwnd>`).
+pub fn is_win_target(target: &str) -> bool {
+    target.starts_with(WIN_TARGET_PREFIX)
+}
+
+/// Parses a virtual open-window target (`win:<hwnd>`) into a non-zero `HWND` value.
+pub fn parse_win_target(target: &str) -> Option<isize> {
+    let raw = target.strip_prefix(WIN_TARGET_PREFIX)?;
+    if raw.is_empty() || raw != raw.trim() {
+        return None;
+    }
+    let hwnd = raw.parse::<isize>().ok()?;
+    (hwnd != 0).then_some(hwnd)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -666,8 +698,23 @@ mod tests {
 
     #[test]
     fn result_source_ordering() {
-        assert!(ResultSource::Shortcut < ResultSource::InstalledApp);
+        assert!(ResultSource::Shortcut < ResultSource::OpenWindow);
+        assert!(ResultSource::OpenWindow < ResultSource::InstalledApp);
         assert!(ResultSource::InstalledApp < ResultSource::Everything);
+    }
+
+    #[test]
+    fn win_target_roundtrip_and_validation() {
+        assert_eq!(win_target(12345), "win:12345");
+        assert!(is_win_target("win:12345"));
+        assert!(!is_win_target("sys:lock"));
+        assert_eq!(parse_win_target("win:12345"), Some(12345));
+        assert_eq!(parse_win_target("win:-42"), Some(-42));
+        assert_eq!(parse_win_target("win:0"), None);
+        assert_eq!(parse_win_target("win:"), None);
+        assert_eq!(parse_win_target("win: 123"), None);
+        assert_eq!(parse_win_target("win:abc"), None);
+        assert_eq!(parse_win_target("sys:123"), None);
     }
 
     #[test]

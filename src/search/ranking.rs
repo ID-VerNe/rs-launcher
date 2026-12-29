@@ -7,7 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use pinyin::ToPinyin;
 
-use crate::model::{ResultSource, SearchResult, Shortcut, normalize_target_key};
+use crate::model::{
+    OpenWindow, ResultSource, SearchResult, Shortcut, ShortcutKind, normalize_target_key,
+    win_target,
+};
 
 /// Single-segment system and dev/build/cache junk directory names (matched case-insensitively
 /// between two path separators, equivalent to `\segment\`).
@@ -581,6 +584,103 @@ pub fn match_score(query: &str, name: &str, path: &str) -> Option<i32> {
     match_score_parsed(&parsed, &pre, path)
 }
 
+fn match_score_open_window_parsed(
+    parsed: &ParsedQuery,
+    title: &PrecomputedName,
+    process: Option<&PrecomputedName>,
+) -> Option<i32> {
+    if parsed.terms.is_empty() {
+        return Some(1000);
+    }
+
+    let mut no_path_cache: Option<String> = None;
+    let full_query = parsed.full_str();
+    let full_title = single_term_score(full_query, title, "", &mut no_path_cache);
+    let full_proc = process
+        .and_then(|proc_pre| single_term_score(full_query, proc_pre, "", &mut no_path_cache));
+    if let Some(full_score) = full_title.into_iter().chain(full_proc).max()
+        && (parsed.terms.len() == 1 || full_score >= 400)
+    {
+        return Some(full_score);
+    }
+
+    if parsed.terms.len() == 1 {
+        return None;
+    }
+
+    let mut total = 0i32;
+    for term in &parsed.terms {
+        let t_score = single_term_score(term, title, "", &mut no_path_cache);
+        let p_score =
+            process.and_then(|proc_pre| single_term_score(term, proc_pre, "", &mut no_path_cache));
+        let best = t_score.into_iter().chain(p_score).max()?;
+        total += best;
+    }
+    Some(total / parsed.terms.len() as i32)
+}
+
+/// Computes a case-insensitive relevance score for `query` against an open window's title and
+/// process name using ASCII, acronym, pinyin, and fuzzy subsequence scoring.
+pub fn match_score_open_window(query: &str, title: &str, process_name: &str) -> Option<i32> {
+    let parsed = ParsedQuery::parse(query);
+    let pre_title = precompute_name(title);
+    let pre_proc = (!process_name.trim().is_empty()).then(|| precompute_name(process_name));
+    match_score_open_window_parsed(&parsed, &pre_title, pre_proc.as_ref())
+}
+
+pub(crate) fn filter_open_windows(
+    filter: &str,
+    open_windows: &[OpenWindow],
+    max_results: usize,
+) -> Vec<SearchResult> {
+    if max_results == 0 || open_windows.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = filter.trim();
+    if trimmed.is_empty() {
+        return open_windows
+            .iter()
+            .take(max_results)
+            .map(|w| SearchResult {
+                id: None,
+                name: w.title.clone(),
+                target: win_target(w.hwnd),
+                kind: ShortcutKind::App,
+                source: ResultSource::OpenWindow,
+                score: 1000,
+                use_count: 0,
+            })
+            .collect();
+    }
+
+    let parsed = ParsedQuery::parse(trimmed);
+    let mut matched: Vec<SearchResult> = Vec::new();
+    for w in open_windows {
+        let pre_title = cached_precomputed_name(&w.title);
+        let pre_proc =
+            (!w.process_name.trim().is_empty()).then(|| cached_precomputed_name(&w.process_name));
+        if let Some(score) =
+            match_score_open_window_parsed(&parsed, &pre_title, pre_proc.as_deref())
+        {
+            matched.push(SearchResult {
+                id: None,
+                name: w.title.clone(),
+                target: win_target(w.hwnd),
+                kind: ShortcutKind::App,
+                source: ResultSource::OpenWindow,
+                score,
+                use_count: 0,
+            });
+        }
+    }
+    matched.sort_by_cached_key(|r| {
+        let name_lower = r.name.to_lowercase();
+        (std::cmp::Reverse(r.score), name_lower.len(), name_lower)
+    });
+    matched.truncate(max_results);
+    matched
+}
+
 fn push_scored(
     out: &mut Vec<(SearchResult, i32)>,
     parsed: &ParsedQuery,
@@ -634,6 +734,7 @@ pub fn rank_results_at(
     rank_results_with_extras_at(
         query,
         shortcuts,
+        &[],
         installed_apps,
         &[],
         everything_hits,
@@ -645,6 +746,7 @@ pub fn rank_results_at(
 pub(crate) fn rank_results_with_extras_at(
     query: &str,
     shortcuts: &[Shortcut],
+    open_windows: &[OpenWindow],
     installed_apps: &[SearchResult],
     prescored_apps: &[SearchResult],
     everything_hits: &[SearchResult],
@@ -658,7 +760,11 @@ pub(crate) fn rank_results_with_extras_at(
     let trimmed = query.trim();
     let parsed = ParsedQuery::parse(trimmed);
     let mut ranked = Vec::with_capacity(
-        shortcuts.len() + installed_apps.len() + prescored_apps.len() + everything_hits.len(),
+        shortcuts.len()
+            + open_windows.len()
+            + installed_apps.len()
+            + prescored_apps.len()
+            + everything_hits.len(),
     );
 
     for sc in shortcuts {
@@ -680,6 +786,28 @@ pub(crate) fn rank_results_with_extras_at(
             false,
             bonus,
         );
+    }
+
+    for w in open_windows {
+        let pre_title = cached_precomputed_name(&w.title);
+        let pre_proc =
+            (!w.process_name.trim().is_empty()).then(|| cached_precomputed_name(&w.process_name));
+        if let Some(score) =
+            match_score_open_window_parsed(&parsed, &pre_title, pre_proc.as_deref())
+        {
+            ranked.push((
+                SearchResult {
+                    id: None,
+                    name: w.title.clone(),
+                    target: win_target(w.hwnd),
+                    kind: ShortcutKind::App,
+                    source: ResultSource::OpenWindow,
+                    score,
+                    use_count: 0,
+                },
+                score,
+            ));
+        }
     }
 
     for app in installed_apps {
@@ -1177,5 +1305,68 @@ mod tests {
         assert!(substring > fuzzy);
         assert!(fuzzy > path_word);
         assert!(path_word > path_sub);
+    }
+
+    #[test]
+    fn match_score_open_window_matches_title_process_acronym_pinyin_and_multiterm() {
+        assert_eq!(
+            match_score_open_window("code", "Cargo.toml - Visual Studio Code", "Code.exe"),
+            Some(1000)
+        );
+        assert!(
+            match_score_open_window("vsc", "Visual Studio Code", "Code.exe")
+                .is_some_and(|s| s >= 550)
+        );
+        assert!(
+            match_score_open_window("wx", "微信 - 聊天", "WeChat.exe").is_some_and(|s| s >= 780)
+        );
+        // Multi-term spanning process name and window title.
+        assert!(
+            match_score_open_window("code cargo", "Cargo.toml - Visual Studio Code", "Code.exe")
+                .is_some()
+        );
+        // Unrelated query does not match.
+        assert_eq!(
+            match_score_open_window("win:12345", "Notepad", "notepad.exe"),
+            None
+        );
+    }
+
+    #[test]
+    fn rank_results_orders_open_window_between_shortcut_and_installed_app() {
+        let shortcuts = vec![make_shortcut(1, "Code", r"C:\Apps\code.exe", 5)];
+        let windows = vec![OpenWindow {
+            hwnd: 777,
+            title: "main.rs - Visual Studio Code".into(),
+            process_name: "Code.exe".into(),
+            exe_path: r"C:\Apps\code.exe".into(),
+        }];
+        let installed = vec![make_result(
+            "Visual Studio Code",
+            r"C:\Program Files\VSCode\Code.exe",
+            ResultSource::InstalledApp,
+        )];
+        let everything = vec![make_result(
+            "code.txt",
+            r"D:\Docs\code.txt",
+            ResultSource::Everything,
+        )];
+
+        let ranked = rank_results_with_extras_at(
+            "code",
+            &shortcuts,
+            &windows,
+            &installed,
+            &[],
+            &everything,
+            10,
+            0,
+        );
+        assert_eq!(ranked.len(), 4);
+        assert_eq!(ranked[0].source, ResultSource::Shortcut);
+        assert_eq!(ranked[1].source, ResultSource::OpenWindow);
+        assert_eq!(ranked[1].target, "win:777");
+        assert_eq!(ranked[2].source, ResultSource::InstalledApp);
+        assert_eq!(ranked[3].source, ResultSource::Everything);
     }
 }

@@ -12,13 +12,14 @@ use super::UiState;
 use super::layout::RECENT_MAX;
 
 /// Targets synthesized by the launcher itself (calculator, command mode, Windows Settings,
-/// system commands). They have no filesystem location and must never leak their internal scheme
-/// into the UI.
+/// system commands, open desktop windows). They have no filesystem location and must never leak
+/// their internal scheme into the UI.
 pub fn is_virtual_target(target: &str) -> bool {
     target.starts_with("calc:")
         || target.starts_with("cmd:")
         || target.starts_with("ms-settings:")
         || target.starts_with("sys:")
+        || target.starts_with("win:")
 }
 
 /// True for web links (pinned URL shortcuts, omnibox URLs and `?` search rows).
@@ -50,6 +51,11 @@ pub fn target_supports_file_actions(kind: ShortcutKind, target: &str) -> bool {
 /// The "reveal in Explorer" quick button only makes sense for real filesystem targets.
 pub fn result_can_reveal(r: &SearchResult) -> bool {
     target_supports_file_actions(r.kind, &r.target)
+}
+
+/// The "close window" quick button applies only to open-window (`win:<hwnd>`) rows.
+pub fn result_can_close_window(r: &SearchResult) -> bool {
+    crate::model::is_win_target(&r.target)
 }
 
 /// The ActionPanel's 8 actions (open with / run as admin / reveal / copy path / cut / properties)
@@ -90,6 +96,9 @@ pub fn result_subtitle(r: &SearchResult) -> String {
             .unwrap_or("系统命令")
             .to_string();
     }
+    if r.target.starts_with("win:") {
+        return "已打开窗口".to_string();
+    }
     if is_uwp_target(&r.target) {
         return "Windows 应用".to_string();
     }
@@ -100,13 +109,22 @@ pub fn result_subtitle(r: &SearchResult) -> String {
 }
 
 /// Subtitle for a rendered SearchList row, switching to an inline confirmation prompt while the
-/// selected destructive system command is awaiting a second Enter press.
+/// selected destructive system command is awaiting a second Enter press, and enriching `win:`
+/// rows with the process name from the active window snapshot.
 pub fn result_row_subtitle(state: &UiState, r: &SearchResult, is_selected: bool) -> String {
     if is_selected && state.is_confirming_target(&r.target) {
         if let Some(cmd) = crate::search::find_sys_command(&r.target) {
             return format!("再次按 Enter 确认{} · Esc 取消", cmd.name);
         }
         return "再次按 Enter 确认执行 · Esc 取消".to_string();
+    }
+    if r.target.starts_with("win:") {
+        if let Some(win) = state.open_window_for_target(&r.target)
+            && !win.process_name.trim().is_empty()
+        {
+            return format!("{} · 已打开窗口", win.process_name.trim());
+        }
+        return "已打开窗口".to_string();
     }
     result_subtitle(r)
 }
@@ -133,6 +151,19 @@ pub fn search_empty_copy(state: &UiState) -> SearchEmptyCopy {
         };
     }
     let q = state.query.trim();
+    if let Some(filter) = crate::search::parse_window_filter(q) {
+        return if filter.is_empty() {
+            SearchEmptyCopy {
+                title: "没有找到可切换的打开窗口".to_string(),
+                subtitle: "当前没有符合条件的桌面窗口".to_string(),
+            }
+        } else {
+            SearchEmptyCopy {
+                title: format!("没有找到匹配「{filter}」的窗口"),
+                subtitle: "请检查窗口标题或进程名，或删除 < 进行全局搜索".to_string(),
+            }
+        };
+    }
     let subtitle = if state.everything_running() {
         "在搜索框最前面加 ? 可在线搜索".to_string()
     } else {
@@ -224,6 +255,9 @@ pub fn search_list_footer_hint(state: &UiState) -> String {
         if result_can_reveal(r) && reveal_r.contains(hx, hy) {
             return "点击在资源管理器中显示".to_string();
         }
+        if result_can_close_window(r) && reveal_r.contains(hx, hy) {
+            return "点击关闭窗口".to_string();
+        }
     }
     // While typing a `?` web query, teach the active default engine and enabled keyword prefixes.
     let trimmed = state.query.trim_start();
@@ -256,6 +290,9 @@ pub fn search_list_footer_hint(state: &UiState) -> String {
         } else {
             "↑↓ 选择   ↵ 执行系统命令   Esc 返回".to_string()
         };
+    }
+    if r.target.starts_with("win:") {
+        return "↑↓ 选择   ↵ 切换窗口   Esc 返回".to_string();
     }
     if result_supports_action_panel(r) {
         "↑↓ 选择   ↵ 打开   Tab 更多操作   Esc 返回".to_string()
@@ -1110,5 +1147,74 @@ mod tests {
             grid_footer_hint(&s),
             "↑↓←→ 选择   ↵ 打开   拖动排序   右键管理"
         );
+    }
+
+    #[test]
+    fn open_window_virtual_presentation_close_button_and_snapshot_removal() {
+        let win_row = row(
+            "Cargo.toml - Visual Studio Code",
+            "win:4242",
+            ShortcutKind::App,
+            ResultSource::OpenWindow,
+        );
+        assert!(is_virtual_target(&win_row.target));
+        assert!(!result_can_pin(&win_row));
+        assert!(!result_can_reveal(&win_row));
+        assert!(!result_supports_action_panel(&win_row));
+        assert!(result_can_close_window(&win_row));
+        assert_eq!(result_subtitle(&win_row), "已打开窗口");
+        assert!(!result_subtitle(&win_row).contains("win:"));
+
+        let mut s = UiState {
+            view: ViewMode::SearchList,
+            query: "<code".into(),
+            results: vec![win_row.clone()],
+            ..Default::default()
+        };
+        s.set_open_windows(vec![crate::model::OpenWindow {
+            hwnd: 4242,
+            title: "Cargo.toml - Visual Studio Code".into(),
+            process_name: "Code.exe".into(),
+            exe_path: r"C:\Apps\VSCode\Code.exe".into(),
+        }]);
+
+        assert_eq!(
+            result_row_subtitle(&s, &win_row, true),
+            "Code.exe · 已打开窗口"
+        );
+        assert_eq!(s.result_icon_target(&win_row), r"C:\Apps\VSCode\Code.exe");
+        assert_eq!(
+            search_list_footer_hint(&s),
+            "↑↓ 选择   ↵ 切换窗口   Esc 返回"
+        );
+
+        // Hovering and clicking the quick close button on the selected window row.
+        let (pin_r, close_r) = list_quick_btn_rects_w(0, s.window_size().0);
+        assert_eq!(
+            s.hit_test_list_quick_btn(pin_r.left + 2, pin_r.top + 2),
+            None
+        );
+        assert_eq!(
+            s.hit_test_list_quick_btn(close_r.left + 2, close_r.top + 2),
+            Some((0, crate::ui_state::ListQuickBtn::CloseWindow))
+        );
+        s.hover_pos = Some((close_r.left + 2, close_r.top + 2));
+        assert_eq!(search_list_footer_hint(&s), "点击关闭窗口");
+
+        assert_eq!(
+            s.handle_click(close_r.left + 2, close_r.top + 2),
+            UiCommand::CloseWindow(4242)
+        );
+
+        // Removing the closed window updates both snapshot and active results.
+        assert!(s.remove_open_window(4242));
+        assert!(s.open_windows.is_empty());
+        assert!(s.results.is_empty());
+        let empty_filtered = search_empty_copy(&s);
+        assert_eq!(empty_filtered.title, "没有找到匹配「code」的窗口");
+
+        s.query = "<".into();
+        let empty_bare = search_empty_copy(&s);
+        assert_eq!(empty_bare.title, "没有找到可切换的打开窗口");
     }
 }

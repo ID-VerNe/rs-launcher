@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod format;
 pub mod shell;
 pub mod sys_cmd;
+pub mod windows;
 
 pub use autostart::{is_autostart_enabled, set_autostart};
 pub use clipboard::{copy_files_to_clipboard, copy_text_to_clipboard, read_text_from_clipboard};
@@ -18,3 +19,4 @@ pub use shell::{
     shell_execute, show_properties,
 };
 pub use sys_cmd::execute_sys_command;
+pub use windows::{activate_window, close_window, enumerate_open_windows};

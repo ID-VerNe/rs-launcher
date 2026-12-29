@@ -506,6 +506,8 @@ pub(crate) unsafe fn draw_item_icon(
             "sys:recycle-empty" => ("\u{E74D}", (220, 38, 38)),
             _ => ("\u{E7E8}", (51, 65, 85)),
         })
+    } else if target.starts_with("win:") {
+        Some(("\u{E737}", (59, 130, 246)))
     } else {
         None
     };

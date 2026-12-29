@@ -195,11 +195,13 @@ unsafe fn draw_row(
         row.left + 14 + icon_sz,
         row.top + (row.height() + icon_sz) / 2,
     );
-    draw_item_icon(dc, g, ctx, icon_r, &r.target, r.kind, &r.name, false);
+    let icon_target = ctx.state.result_icon_target(r);
+    draw_item_icon(dc, g, ctx, icon_r, icon_target, r.kind, &r.name, false);
 
     let show_pin = ui_state::result_can_pin(r);
     let show_reveal = ui_state::result_can_reveal(r);
-    let has_quick = is_sel && (show_pin || show_reveal);
+    let show_close = ui_state::result_can_close_window(r);
+    let has_quick = is_sel && (show_pin || show_reveal || show_close);
     let show_hotkey = !is_sel && vr < ctx.state.quick_launch_limit();
     let text_right = if has_quick {
         row.right - 84
@@ -239,10 +241,12 @@ unsafe fn draw_row(
         let (pin_r, reveal_r) = ui_state::list_quick_btn_rects_w(vr, win_w);
         let pinned = ctx.state.is_target_pinned(&r.target);
         // E840 = tilted pushpin (clearer at 15px than the horizontal E718), E8B7 = folder
-        // (reads as "reveal in folder" next to the file badge; E838 looked like a copy icon).
+        // (reads as "reveal in folder" next to the file badge; E838 looked like a copy icon),
+        // E711 = ChromeClose (quick close for selected open-window rows).
         let buttons = [
             (show_pin, pin_r, "\u{E840}", pinned),
             (show_reveal, reveal_r, "\u{E8B7}", false),
+            (show_close, reveal_r, "\u{E711}", false),
         ];
         for (show, br, glyph, active) in buttons {
             if !show {

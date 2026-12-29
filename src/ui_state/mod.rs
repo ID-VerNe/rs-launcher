@@ -15,7 +15,10 @@ pub use text_edit::TextEdit;
 pub use types::*;
 
 use crate::everything_mgr::EverythingStatus;
-use crate::model::{AppSettings, FileMeta, SearchResult, Shortcut, WebEngine};
+use crate::model::{
+    AppSettings, FileMeta, OpenWindow, SearchResult, Shortcut, WebEngine, parse_win_target,
+    win_target,
+};
 use grid::clamp_scroll_window;
 
 #[derive(Debug, Clone)]
@@ -40,6 +43,9 @@ pub struct UiState {
     pub action_meta: Option<FileMeta>,
     pub installed_apps: Vec<SearchResult>,
     pub installed_apps_loading: bool,
+    /// Snapshot of visible top-level desktop windows captured on launcher show so keystroke
+    /// searches stay pure and in-memory without calling `EnumWindows` on every keystroke.
+    pub open_windows: Vec<OpenWindow>,
     pub add_sw_filter: String,
     pub add_sw_filter_edit: TextEdit,
     pub add_sw_sel: usize,
@@ -121,6 +127,7 @@ impl UiState {
             action_meta: None,
             installed_apps: Vec::new(),
             installed_apps_loading: false,
+            open_windows: Vec::new(),
             add_sw_filter: String::new(),
             add_sw_filter_edit: TextEdit::new(),
             add_sw_sel: 0,
@@ -402,6 +409,46 @@ impl UiState {
         self.list_sel = 0;
         self.list_scroll = 0;
         self.pending_confirm_target = None;
+    }
+
+    /// Replaces the cached open-window snapshot captured on launcher show.
+    pub fn set_open_windows(&mut self, windows: Vec<OpenWindow>) {
+        self.open_windows = windows;
+    }
+
+    /// Looks up the cached [`OpenWindow`] corresponding to a virtual `win:<hwnd>` target.
+    pub fn open_window_for_target(&self, target: &str) -> Option<&OpenWindow> {
+        let hwnd = parse_win_target(target)?;
+        self.open_windows.iter().find(|w| w.hwnd == hwnd)
+    }
+
+    /// Resolves the icon lookup target for a search result: open-window rows preserve their
+    /// executable path for `icon_pool`/`icon_cache`, falling back to `r.target` when unavailable.
+    pub fn result_icon_target<'a>(&'a self, r: &'a SearchResult) -> &'a str {
+        if let Some(win) = self.open_window_for_target(&r.target)
+            && !win.exe_path.trim().is_empty()
+        {
+            return &win.exe_path;
+        }
+        &r.target
+    }
+
+    /// Removes `hwnd` from both the active open-window snapshot and current search results,
+    /// clamping `list_sel` and `list_scroll` so selection remains in bounds.
+    pub fn remove_open_window(&mut self, hwnd: isize) -> bool {
+        let before_snap = self.open_windows.len();
+        self.open_windows.retain(|w| w.hwnd != hwnd);
+        let target = win_target(hwnd);
+        let before_res = self.results.len();
+        self.results.retain(|r| r.target != target);
+        if self.results.is_empty() {
+            self.list_sel = 0;
+            self.list_scroll = 0;
+        } else {
+            self.list_sel = self.list_sel.min(self.results.len() - 1);
+            self.ensure_list_visible();
+        }
+        self.open_windows.len() != before_snap || self.results.len() != before_res
     }
 
     pub fn clear_pending_confirm(&mut self) {
