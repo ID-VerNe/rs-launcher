@@ -2484,7 +2484,7 @@ mod tests {
 
         // Duplicate folder is rejected with localized Chinese error.
         let dup_err = apply_add_app_scan_source(&db, &mut ui, &dir_str).unwrap_err();
-        assert_eq!(dup_err, "该文件夹已存在，请勿重复添加");
+        assert_eq!(dup_err, "该文件夹已在索引源列表中");
         assert_eq!(ui.app_sources_error.as_deref(), Some(dup_err.as_str()));
 
         // Toggle custom folder disabled then remove it.
