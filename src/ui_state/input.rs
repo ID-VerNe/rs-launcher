@@ -1123,7 +1123,12 @@ impl UiState {
         ) {
             match key {
                 Key::Enter | Key::Char(' ') => {
+                    let from_update_chip = self.focus_region == FocusRegion::GridUpdateChip;
                     self.open_settings();
+                    if from_update_chip {
+                        self.settings_focus = Some(7);
+                        self.ensure_settings_visible();
+                    }
                     return UiCommand::None;
                 }
                 Key::Escape => {
