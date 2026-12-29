@@ -377,12 +377,8 @@ impl UiState {
 
     pub fn ensure_app_source_visible(&mut self) {
         let vis = self.app_source_visible_rows();
-        clamp_scroll_window(
-            self.app_source_sel,
-            &mut self.app_source_scroll,
-            vis,
-            self.app_source_row_count(),
-        );
+        let total = self.app_source_row_count();
+        clamp_scroll_window(self.app_source_sel, &mut self.app_source_scroll, vis, total);
     }
 
     pub fn open_app_sources(&mut self) {
