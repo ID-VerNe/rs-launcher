@@ -1,6 +1,6 @@
-//! Settings view renderer (11 rows: hotkey, theme, autostart, grid size, confirm system commands,
-//! Everything status, admin privileges, software updates, web search engines, command shell, and
-//! keep command shell open).
+//! Settings view renderer (12 rows: hotkey, theme, autostart, grid size, confirm system commands,
+//! Everything status, admin privileges, software updates, web search engines, command shell,
+//! keep command shell open, and app scan sources).
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
@@ -467,6 +467,22 @@ pub(crate) unsafe fn draw(dc: HDC, g: *mut GpGraphics, ctx: &PaintCtx<'_>) {
             ctx.pal.dim,
         );
         draw_toggle(keep_tg, ctx.state.settings.keep_cmd_shell_open);
+    }
+
+    if row_vis(11) {
+        let app_src_sub = ui_state::app_sources_settings_subtitle(
+            &ctx.state.settings,
+            &ctx.state.app_scan_sources,
+        );
+        let app_src_btn_r = shift(ui_state::settings_app_sources_btn_rect_w(win_w));
+        row_card(
+            11,
+            "应用索引源",
+            &app_src_sub,
+            app_src_btn_r.left - 12,
+            ctx.pal.dim,
+        );
+        draw_button(dc, g, ctx, app_src_btn_r, "管理", false, false);
     }
 
     draw_scrollbar(

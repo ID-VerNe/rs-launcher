@@ -24,7 +24,7 @@ pub use ranking::{
     rank_results_at, recency_bonus, strip_app_ext, usage_bonus,
 };
 pub use run_cmd::try_run_cmd_result;
-pub use scanner::{default_app_scan_dirs, scan_dirs_for_apps, scan_installed_apps};
+pub use scanner::{AppScanConfig, default_app_scan_dirs, scan_dirs_for_apps, scan_installed_apps};
 pub use sys_cmd::{
     SYS_COMMANDS, SysCommand, find_sys_command, is_destructive_sys_target, is_sys_target,
     matching_sys_commands,

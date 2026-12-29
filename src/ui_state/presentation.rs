@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 pub use crate::model::is_uwp_target;
-use crate::model::{SearchResult, Shortcut, ShortcutKind};
+use crate::model::{AppScanSource, AppSettings, SearchResult, Shortcut, ShortcutKind};
 
 use super::UiState;
 use super::layout::RECENT_MAX;
@@ -349,6 +349,28 @@ pub fn web_engine_footer_hint(state: &UiState) -> String {
 /// Footer keyboard hint for `ViewMode::EditShortcut`.
 pub fn edit_shortcut_footer_hint() -> &'static str {
     "Tab 切换输入框   ↵ 保存   Esc 取消"
+}
+
+/// Concise Simplified Chinese summary for Settings row 11 (`应用索引源`).
+pub fn app_sources_settings_subtitle(settings: &AppSettings, sources: &[AppScanSource]) -> String {
+    let builtin_on = usize::from(settings.scan_start_menu)
+        + usize::from(settings.scan_desktop)
+        + usize::from(settings.scan_uwp_apps);
+    let custom_on = sources.iter().filter(|s| s.enabled).count();
+    let path_status = if settings.scan_path_env {
+        "已启用"
+    } else {
+        "未启用"
+    };
+    format!("内置 {builtin_on}/3 · 自定义 {custom_on} 个 · PATH {path_status}")
+}
+
+/// Footer banner or keyboard hint for `ViewMode::AppSources`.
+pub fn app_sources_footer_hint(state: &UiState) -> String {
+    if let Some(err) = &state.app_sources_error {
+        return err.clone();
+    }
+    "↑↓ 选择   Space/↵ 启停   N 添加文件夹   Del 删除   R 立即扫描   Esc 返回".to_string()
 }
 
 /// Estimates logical pixel width of a short footer text segment at `F_SMALL` (11px).
@@ -1216,5 +1238,52 @@ mod tests {
         s.query = "<".into();
         let empty_bare = search_empty_copy(&s);
         assert_eq!(empty_bare.title, "没有找到可切换的打开窗口");
+    }
+
+    #[test]
+    fn app_sources_settings_subtitle_and_footer_hint_reflect_state() {
+        let mut settings = AppSettings::default();
+        let sources = vec![
+            AppScanSource {
+                id: 1,
+                path: r"C:\Portable".into(),
+                enabled: true,
+                sort_order: 0,
+            },
+            AppScanSource {
+                id: 2,
+                path: r"D:\Games".into(),
+                enabled: false,
+                sort_order: 1,
+            },
+        ];
+
+        assert_eq!(
+            app_sources_settings_subtitle(&settings, &sources),
+            "内置 3/4 · 自定义 1 个文件夹"
+        );
+
+        settings.scan_path_env = true;
+        assert_eq!(
+            app_sources_settings_subtitle(&settings, &sources),
+            "内置 4/4 · 自定义 1 个文件夹"
+        );
+
+        let mut s = UiState::default();
+        s.set_app_scan_sources(sources);
+        s.open_app_sources();
+        assert_eq!(
+            app_sources_footer_hint(&s),
+            "↑↓ 选择   Space/↵ 切换   A 添加   R 扫描   Esc 返回"
+        );
+
+        s.app_source_sel = crate::ui_state::BuiltinAppSource::COUNT;
+        assert_eq!(
+            app_sources_footer_hint(&s),
+            "↑↓ 选择   Space/↵ 切换   Del 删除   A 添加   R 扫描   Esc 返回"
+        );
+
+        s.app_sources_error = Some("该文件夹已存在，请勿重复添加".into());
+        assert_eq!(app_sources_footer_hint(&s), "该文件夹已存在，请勿重复添加");
     }
 }

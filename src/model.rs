@@ -70,6 +70,14 @@ pub struct WebEngine {
     pub sort_order: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppScanSource {
+    pub id: i64,
+    pub path: String,
+    pub enabled: bool,
+    pub sort_order: i64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ResultSource {
     Shortcut,
@@ -504,6 +512,10 @@ pub struct AppSettings {
     pub everything_path: Option<String>,
     pub command_shell: CommandShell,
     pub keep_cmd_shell_open: bool,
+    pub scan_start_menu: bool,
+    pub scan_desktop: bool,
+    pub scan_uwp_apps: bool,
+    pub scan_path_env: bool,
 }
 
 impl Default for AppSettings {
@@ -519,6 +531,10 @@ impl Default for AppSettings {
             everything_path: None,
             command_shell: CommandShell::default(),
             keep_cmd_shell_open: true,
+            scan_start_menu: true,
+            scan_desktop: true,
+            scan_uwp_apps: true,
+            scan_path_env: false,
         }
     }
 }
@@ -780,6 +796,10 @@ mod tests {
         let defaults = AppSettings::default();
         assert_eq!(defaults.command_shell, CommandShell::Cmd);
         assert!(defaults.keep_cmd_shell_open);
+        assert!(defaults.scan_start_menu);
+        assert!(defaults.scan_desktop);
+        assert!(defaults.scan_uwp_apps);
+        assert!(!defaults.scan_path_env);
 
         for (shell, raw, label) in [
             (CommandShell::Cmd, "cmd", "CMD"),

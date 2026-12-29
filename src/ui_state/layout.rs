@@ -3,7 +3,7 @@
 //! All dimensions are in logical pixels (at 100% DPI).
 
 use crate::model::{CommandShell, HotkeyMode, ThemeMode};
-use crate::ui_state::types::{AddTab, WebEngineAction, WebEngineField};
+use crate::ui_state::types::{AddTab, AppSourceAction, WebEngineAction, WebEngineField};
 
 pub const WIN_W: i32 = 720;
 pub const WIN_H: i32 = 440;
@@ -100,8 +100,8 @@ pub const EDIT_CANCEL_BTN: Rect = Rect::new(260, 268, 360, 308);
 pub const PICK_FILE_BTN: Rect = Rect::new(112, 130, 312, 180);
 pub const PICK_FOLDER_BTN: Rect = Rect::new(340, 130, 540, 180);
 
-// Settings rows (11 rows: hotkey, theme, autostart, grid size, sys confirm, everything status, admin, updater, web engines, command shell, keep shell open)
-pub const SETTINGS_ROW_COUNT: usize = 11;
+// Settings rows (12 rows: hotkey, theme, autostart, grid size, sys confirm, everything status, admin, updater, web engines, command shell, keep shell open, app sources)
+pub const SETTINGS_ROW_COUNT: usize = 12;
 pub const SETTINGS_ROW_Y0: i32 = 52;
 pub const SETTINGS_ROW_H: i32 = 36;
 pub const SETTINGS_ROW_GAP: i32 = 3;
@@ -111,6 +111,12 @@ pub const WEB_ENGINE_LIST_Y0: i32 = 64;
 pub const WEB_ENGINE_ROW_H: i32 = 48;
 pub const WEB_ENGINE_ROW_GAP: i32 = 6;
 pub const WEB_ENGINE_ACTION_BAR_H: i32 = 34;
+
+// AppSources subview (mirrors WebEngines density and spacing)
+pub const APP_SOURCE_LIST_Y0: i32 = 64;
+pub const APP_SOURCE_ROW_H: i32 = 48;
+pub const APP_SOURCE_ROW_GAP: i32 = 6;
+pub const APP_SOURCE_ACTION_BAR_H: i32 = 34;
 
 // 「新版本」 chip in the grid footer, left of the gear button. Shown only while an update
 // awaits user action (see `UiState::update_pending`), so a pending update is persistently
@@ -563,6 +569,12 @@ pub const fn settings_keep_cmd_shell_open_toggle_rect_w(win_w: i32) -> Rect {
     Rect::new(right - 50, cy, right, cy + 26)
 }
 
+pub const fn settings_app_sources_btn_rect_w(win_w: i32) -> Rect {
+    let row = settings_row_rect_w(11, win_w);
+    let cy = row.top + (row.height() - 28) / 2;
+    Rect::new(row.right - 96, cy, row.right - 16, cy + 28)
+}
+
 /// Shifts a rect vertically by `dy` logical pixels (used for scrolled Settings rows).
 pub const fn offset_rect_y(r: Rect, dy: i32) -> Rect {
     Rect::new(r.left, r.top + dy, r.right, r.bottom + dy)
@@ -647,6 +659,47 @@ pub const fn web_engine_save_btn_rect() -> Rect {
 
 pub const fn web_engine_cancel_btn_rect() -> Rect {
     Rect::new(244, 316, 344, 354)
+}
+
+// ── AppSources subview geometry ──────────────────────────────────────────────────────────────────
+
+pub const fn app_sources_add_btn_rect_w(win_w: i32) -> Rect {
+    Rect::new(
+        win_w - OUTER_PAD - 112,
+        SUB_HEADER_Y + 2,
+        win_w - OUTER_PAD,
+        SUB_HEADER_Y + SUB_HEADER_H - 2,
+    )
+}
+
+pub const fn app_sources_rescan_btn_rect_w(win_w: i32) -> Rect {
+    let add = app_sources_add_btn_rect_w(win_w);
+    Rect::new(add.left - 12 - 96, add.top, add.left - 12, add.bottom)
+}
+
+pub const fn app_source_row_rect_w(visible_row: usize, win_w: i32) -> Rect {
+    let y = APP_SOURCE_LIST_Y0 + visible_row as i32 * (APP_SOURCE_ROW_H + APP_SOURCE_ROW_GAP);
+    Rect::new(OUTER_PAD, y, win_w - OUTER_PAD, y + APP_SOURCE_ROW_H)
+}
+
+pub const fn app_source_row_toggle_rect_w(visible_row: usize, win_w: i32) -> Rect {
+    let row = app_source_row_rect_w(visible_row, win_w);
+    let cy = row.top + (row.height() - 24) / 2;
+    Rect::new(row.right - 64, cy, row.right - 12, cy + 24)
+}
+
+pub const fn app_source_action_btn_rect_w(action: AppSourceAction, win_w: i32, win_h: i32) -> Rect {
+    let top = win_h - FOOTER_H - APP_SOURCE_ACTION_BAR_H - 6;
+    let bottom = top + APP_SOURCE_ACTION_BAR_H;
+    let x0 = OUTER_PAD;
+    let w_toggle = 84;
+    let w_remove = 96;
+    match action {
+        AppSourceAction::ToggleEnabled => Rect::new(x0, top, x0 + w_toggle, bottom),
+        AppSourceAction::Remove => {
+            Rect::new(win_w - OUTER_PAD - w_remove, top, win_w - OUTER_PAD, bottom)
+        }
+    }
 }
 
 #[cfg(test)]

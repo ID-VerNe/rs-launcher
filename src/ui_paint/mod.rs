@@ -131,6 +131,7 @@ unsafe fn draw_scene(dc: HDC, w: i32, h: i32, ctx: &PaintCtx<'_>) {
         ViewMode::Settings => views::settings::draw(dc, g, ctx),
         ViewMode::EditShortcut => views::edit_shortcut::draw(dc, g, ctx),
         ViewMode::WebEngines => views::web_engines::draw(dc, g, ctx),
+        ViewMode::AppSources => views::app_sources::draw(dc, g, ctx),
     }
 
     if let Some(toast) = &ctx.state.status_toast {

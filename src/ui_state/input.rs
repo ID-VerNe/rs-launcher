@@ -7,26 +7,28 @@ use super::UiState;
 use super::layout::{
     BACK_BTN_RECT, EDIT_CANCEL_BTN, PICK_FILE_BTN, PICK_FOLDER_BTN, SETTINGS_ROW_COUNT,
     SETTINGS_ROW_GAP, SETTINGS_ROW_H, URL_SUBMIT_BTN, action_row_rect, add_portable_btn_h,
-    add_sw_cell_rect, add_tab_rect, gear_btn_rect_for_size, list_quick_btn_rects_w,
-    list_row_rect_w, offset_rect_y, recent_chip_rect, search_bar_rect_w, settings_admin_btn_rect_w,
-    settings_autostart_toggle_rect_w, settings_command_shell_btn_rect_w,
-    settings_confirm_sys_toggle_rect_w, settings_everything_btn_rect_w,
-    settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w, settings_hotkey_custom_btn_rect_w,
-    settings_keep_cmd_shell_open_toggle_rect_w, settings_row_rect_w, settings_theme_btn_rect_w,
-    settings_update_btn_rect_w, settings_web_engine_default_btn_rect_w,
-    settings_web_engines_btn_rect_w, url_title_input_w, url_value_input_w,
-    web_engine_action_btn_rect_w, web_engine_add_btn_rect_w, web_engine_cancel_btn_rect,
-    web_engine_field_rect_w, web_engine_reset_btn_rect_w, web_engine_row_rect_w,
-    web_engine_row_toggle_rect_w, web_engine_save_btn_rect,
+    add_sw_cell_rect, add_tab_rect, app_source_action_btn_rect_w, app_source_row_rect_w,
+    app_source_row_toggle_rect_w, app_sources_add_btn_rect_w, app_sources_rescan_btn_rect_w,
+    gear_btn_rect_for_size, list_quick_btn_rects_w, list_row_rect_w, offset_rect_y,
+    recent_chip_rect, search_bar_rect_w, settings_admin_btn_rect_w,
+    settings_app_sources_btn_rect_w, settings_autostart_toggle_rect_w,
+    settings_command_shell_btn_rect_w, settings_confirm_sys_toggle_rect_w,
+    settings_everything_btn_rect_w, settings_grid_stepper_rects_w, settings_hotkey_btn_rect_w,
+    settings_hotkey_custom_btn_rect_w, settings_keep_cmd_shell_open_toggle_rect_w,
+    settings_row_rect_w, settings_theme_btn_rect_w, settings_update_btn_rect_w,
+    settings_web_engine_default_btn_rect_w, settings_web_engines_btn_rect_w, url_title_input_w,
+    url_value_input_w, web_engine_action_btn_rect_w, web_engine_add_btn_rect_w,
+    web_engine_cancel_btn_rect, web_engine_field_rect_w, web_engine_reset_btn_rect_w,
+    web_engine_row_rect_w, web_engine_row_toggle_rect_w, web_engine_save_btn_rect,
 };
 use super::presentation::{
     result_can_close_window, result_can_pin, result_can_reveal, result_supports_action_panel,
     shortcut_supports_action_panel,
 };
 use super::types::{
-    ActionItem, AddTab, EditField, FilesBtn, GridHit, Key, ListQuickBtn, SettingsHit, UiCommand,
-    UrlField, ViewMode, WebEngineAction, WebEngineConfirm, WebEngineField, WebEngineForm,
-    WebEngineHit,
+    ActionItem, AddTab, AppSourceAction, AppSourceHit, BuiltinAppSource, EditField, FilesBtn,
+    GridHit, Key, ListQuickBtn, SettingsHit, UiCommand, UrlField, ViewMode, WebEngineAction,
+    WebEngineConfirm, WebEngineField, WebEngineForm, WebEngineHit,
 };
 
 impl UiState {
@@ -212,6 +214,52 @@ impl UiState {
             && offset_rect_y(settings_keep_cmd_shell_open_toggle_rect_w(win_w), dy).contains(x, y)
         {
             return Some(SettingsHit::KeepCmdShellOpenToggle);
+        }
+        if row_vis(11) && offset_rect_y(settings_app_sources_btn_rect_w(win_w), dy).contains(x, y) {
+            return Some(SettingsHit::OpenAppSources);
+        }
+        None
+    }
+
+    pub fn app_source_action_enabled(&self, action: AppSourceAction) -> bool {
+        let total = self.app_source_row_count();
+        if self.app_source_sel >= total {
+            return false;
+        }
+        match action {
+            AppSourceAction::ToggleEnabled => true,
+            AppSourceAction::Remove => self.app_source_sel >= BuiltinAppSource::COUNT,
+        }
+    }
+
+    pub fn hit_test_app_sources(&self, x: i32, y: i32) -> Option<AppSourceHit> {
+        let (win_w, win_h) = self.window_size();
+        if app_sources_add_btn_rect_w(win_w).contains(x, y) {
+            return Some(AppSourceHit::AddBtn);
+        }
+        if !self.installed_apps_loading && app_sources_rescan_btn_rect_w(win_w).contains(x, y) {
+            return Some(AppSourceHit::RescanBtn);
+        }
+        let vis = self.app_source_visible_rows();
+        let total = self.app_source_row_count();
+        for vr in 0..vis {
+            let idx = self.app_source_scroll + vr;
+            if idx >= total {
+                break;
+            }
+            if app_source_row_toggle_rect_w(vr, win_w).contains(x, y) {
+                return Some(AppSourceHit::RowToggle(idx));
+            }
+            if app_source_row_rect_w(vr, win_w).contains(x, y) {
+                return Some(AppSourceHit::Row(idx));
+            }
+        }
+        for action in AppSourceAction::ALL {
+            if self.app_source_action_enabled(action)
+                && app_source_action_btn_rect_w(action, win_w, win_h).contains(x, y)
+            {
+                return Some(AppSourceHit::Action(action));
+            }
         }
         None
     }
@@ -490,6 +538,13 @@ impl UiState {
                     self.hit_test_web_engines(x, y).map(HoverTarget::WebEngine)
                 }
             }
+            ViewMode::AppSources => {
+                if BACK_BTN_RECT.contains(x, y) {
+                    Some(HoverTarget::Back)
+                } else {
+                    self.hit_test_app_sources(x, y).map(HoverTarget::AppSource)
+                }
+            }
         }
     }
 
@@ -526,6 +581,7 @@ impl UiState {
             ViewMode::Settings => self.handle_click_settings(x, y),
             ViewMode::EditShortcut => self.handle_click_edit_shortcut(x, y),
             ViewMode::WebEngines => self.handle_click_web_engines(x, y),
+            ViewMode::AppSources => self.handle_click_app_sources(x, y),
         }
     }
 
@@ -783,6 +839,10 @@ impl UiState {
                 self.settings.keep_cmd_shell_open = !self.settings.keep_cmd_shell_open;
                 true
             }
+            Some(SettingsHit::OpenAppSources) => {
+                self.open_app_sources();
+                return UiCommand::None;
+            }
             None => false,
         };
         if changed {
@@ -854,6 +914,79 @@ impl UiState {
                 self.pending_web_engine_confirm = None;
                 self.web_engine_form = None;
                 UiCommand::None
+            }
+        }
+    }
+
+    fn handle_click_app_sources(&mut self, x: i32, y: i32) -> UiCommand {
+        self.settings_focus_visible = false;
+        if BACK_BTN_RECT.contains(x, y) {
+            self.app_sources_error = None;
+            self.view = ViewMode::Settings;
+            return UiCommand::None;
+        }
+        let Some(hit) = self.hit_test_app_sources(x, y) else {
+            return UiCommand::None;
+        };
+        match hit {
+            AppSourceHit::AddBtn => {
+                self.app_sources_error = None;
+                UiCommand::PickAppScanSourceFolder
+            }
+            AppSourceHit::RescanBtn => {
+                self.app_sources_error = None;
+                if self.installed_apps_loading {
+                    UiCommand::None
+                } else {
+                    UiCommand::ScanInstalledApps
+                }
+            }
+            AppSourceHit::Row(idx) => {
+                self.app_source_sel = idx;
+                self.app_sources_error = None;
+                UiCommand::None
+            }
+            AppSourceHit::RowToggle(idx) => {
+                self.app_source_sel = idx;
+                self.app_sources_error = None;
+                self.toggle_app_source_row(idx)
+            }
+            AppSourceHit::Action(action) => self.trigger_app_source_action(action),
+        }
+    }
+
+    fn toggle_app_source_row(&mut self, row: usize) -> UiCommand {
+        if let Some(builtin) = BuiltinAppSource::from_row(row) {
+            return UiCommand::ToggleBuiltinAppSource(builtin);
+        }
+        if let Some(src) = self
+            .app_scan_sources
+            .get(row.saturating_sub(BuiltinAppSource::COUNT))
+        {
+            return UiCommand::ToggleAppScanSource {
+                id: src.id,
+                enabled: !src.enabled,
+            };
+        }
+        UiCommand::None
+    }
+
+    fn trigger_app_source_action(&mut self, action: AppSourceAction) -> UiCommand {
+        self.app_sources_error = None;
+        match action {
+            AppSourceAction::ToggleEnabled => self.toggle_app_source_row(self.app_source_sel),
+            AppSourceAction::Remove => {
+                if self.app_source_sel < BuiltinAppSource::COUNT {
+                    return UiCommand::None;
+                }
+                if let Some(src) = self
+                    .app_scan_sources
+                    .get(self.app_source_sel - BuiltinAppSource::COUNT)
+                {
+                    UiCommand::RemoveAppScanSource(src.id)
+                } else {
+                    UiCommand::None
+                }
             }
         }
     }
@@ -1028,6 +1161,7 @@ impl UiState {
             ViewMode::Settings => self.handle_key_settings(key),
             ViewMode::EditShortcut => self.handle_key_edit_shortcut(key),
             ViewMode::WebEngines => self.handle_key_web_engines(key),
+            ViewMode::AppSources => self.handle_key_app_sources(key),
         }
     }
 
@@ -1684,6 +1818,13 @@ impl UiState {
                 }
                 _ => false,
             },
+            11 => {
+                if key == Key::Enter {
+                    self.open_app_sources();
+                    return UiCommand::None;
+                }
+                false
+            }
             _ => false,
         };
 
@@ -1919,6 +2060,58 @@ impl UiState {
             _ => UiCommand::None,
         }
     }
+
+    fn handle_key_app_sources(&mut self, key: Key) -> UiCommand {
+        let total = self.app_source_row_count();
+        match key {
+            Key::Escape => {
+                self.app_sources_error = None;
+                self.view = ViewMode::Settings;
+                UiCommand::None
+            }
+            Key::Up => {
+                if self.app_source_sel > 0 {
+                    self.app_source_sel -= 1;
+                    self.ensure_app_source_visible();
+                }
+                UiCommand::None
+            }
+            Key::Down => {
+                if self.app_source_sel + 1 < total {
+                    self.app_source_sel += 1;
+                    self.ensure_app_source_visible();
+                }
+                UiCommand::None
+            }
+            Key::Home => {
+                self.app_source_sel = 0;
+                self.ensure_app_source_visible();
+                UiCommand::None
+            }
+            Key::End => {
+                self.app_source_sel = total.saturating_sub(1);
+                self.ensure_app_source_visible();
+                UiCommand::None
+            }
+            Key::Enter | Key::Char(' ') => {
+                self.trigger_app_source_action(AppSourceAction::ToggleEnabled)
+            }
+            Key::Delete => self.trigger_app_source_action(AppSourceAction::Remove),
+            Key::Char('n' | 'N' | '+') => {
+                self.app_sources_error = None;
+                UiCommand::PickAppScanSourceFolder
+            }
+            Key::Char('r' | 'R') => {
+                self.app_sources_error = None;
+                if self.installed_apps_loading {
+                    UiCommand::None
+                } else {
+                    UiCommand::ScanInstalledApps
+                }
+            }
+            _ => UiCommand::None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1942,6 +2135,7 @@ enum HoverTarget {
     EditSave,
     EditCancel,
     WebEngine(WebEngineHit),
+    AppSource(AppSourceHit),
 }
 
 #[cfg(test)]
@@ -3810,13 +4004,18 @@ mod tests {
         assert_eq!(s.settings_focus, Some(10));
         assert!(!s.settings_focus_visible);
 
-        // Keyboard navigation: End jumps to row 10 and keeps it scrolled into view; Left/Right/Enter toggle.
+        // Keyboard navigation: End jumps to last row (row 11) and scrolls into view;
+        // Up lands on row 10 where Left/Right/Enter toggle keep_cmd_shell_open.
         s.open_settings();
         assert_eq!(s.settings_scroll, 0);
         assert_eq!(s.handle_key(Key::End), UiCommand::None);
+        assert_eq!(s.settings_focus, Some(SETTINGS_ROW_COUNT - 1));
+        assert!(s.settings_row_focused(SETTINGS_ROW_COUNT - 1));
+        assert_eq!(s.settings_scroll, 3);
+
+        assert_eq!(s.handle_key(Key::Up), UiCommand::None);
         assert_eq!(s.settings_focus, Some(10));
         assert!(s.settings_row_focused(10));
-        assert_eq!(s.settings_scroll, 2);
 
         assert!(matches!(
             s.handle_key(Key::Enter),
@@ -3860,5 +4059,129 @@ mod tests {
             UiCommand::UpdateSettings { .. }
         ));
         assert_eq!(s.settings.command_shell, CommandShell::WindowsTerminal);
+    }
+
+    #[test]
+    fn settings_row_11_opens_app_sources_and_subview_navigation_works() {
+        use crate::model::AppScanSource;
+
+        let mut s = UiState::default();
+        s.set_app_scan_sources(vec![
+            AppScanSource {
+                id: 10,
+                path: r"D:\Portable".into(),
+                enabled: true,
+                sort_order: 0,
+            },
+            AppScanSource {
+                id: 11,
+                path: r"D:\Scoop\shims".into(),
+                enabled: false,
+                sort_order: 1,
+            },
+        ]);
+
+        // Open Settings and jump to row 11 via End, then press Enter to open AppSources.
+        s.open_settings();
+        assert_eq!(s.handle_key(Key::End), UiCommand::None);
+        assert_eq!(s.settings_focus, Some(11));
+        assert_eq!(s.settings_scroll, 3);
+        assert_eq!(s.handle_key(Key::Enter), UiCommand::None);
+        assert_eq!(s.view, ViewMode::AppSources);
+        assert_eq!(s.app_source_row_count(), 6);
+        assert_eq!(s.app_source_sel, 0);
+
+        // Built-in row 0 (Start Menu): Space/Enter toggles built-in, Delete is inert.
+        assert!(!s.app_source_action_enabled(AppSourceAction::Remove));
+        assert_eq!(s.handle_key(Key::Delete), UiCommand::None);
+        assert_eq!(
+            s.handle_key(Key::Char(' ')),
+            UiCommand::ToggleBuiltinAppSource(BuiltinAppSource::StartMenu)
+        );
+
+        // Navigate down to row 3 (PATH) and toggle via Enter.
+        s.handle_key(Key::Down);
+        s.handle_key(Key::Down);
+        s.handle_key(Key::Down);
+        assert_eq!(s.app_source_sel, 3);
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::ToggleBuiltinAppSource(BuiltinAppSource::PathEnv)
+        );
+
+        // Navigate to custom folder row 4 (id=10, enabled=true): toggle & remove work.
+        s.handle_key(Key::Down);
+        assert_eq!(s.app_source_sel, 4);
+        assert!(s.app_source_action_enabled(AppSourceAction::Remove));
+        assert_eq!(
+            s.handle_key(Key::Char(' ')),
+            UiCommand::ToggleAppScanSource {
+                id: 10,
+                enabled: false,
+            }
+        );
+        assert_eq!(
+            s.handle_key(Key::Delete),
+            UiCommand::RemoveAppScanSource(10)
+        );
+
+        // End jumps to last custom folder (row 5, id=11, enabled=false).
+        s.handle_key(Key::End);
+        assert_eq!(s.app_source_sel, 5);
+        assert_eq!(
+            s.handle_key(Key::Enter),
+            UiCommand::ToggleAppScanSource {
+                id: 11,
+                enabled: true,
+            }
+        );
+
+        // Keyboard shortcuts for Add ('n') and Rescan ('r').
+        assert_eq!(
+            s.handle_key(Key::Char('n')),
+            UiCommand::PickAppScanSourceFolder
+        );
+        assert_eq!(s.handle_key(Key::Char('r')), UiCommand::ScanInstalledApps);
+        s.installed_apps_loading = true;
+        assert_eq!(s.handle_key(Key::Char('r')), UiCommand::None);
+        s.installed_apps_loading = false;
+
+        // Mouse click on Add, Rescan, RowToggle, Remove, and Back.
+        let (win_w, win_h) = s.window_size();
+        let add_r = app_sources_add_btn_rect_w(win_w);
+        assert_eq!(
+            s.handle_click(add_r.left + 4, add_r.top + 4),
+            UiCommand::PickAppScanSourceFolder
+        );
+        let rescan_r = app_sources_rescan_btn_rect_w(win_w);
+        assert_eq!(
+            s.handle_click(rescan_r.left + 4, rescan_r.top + 4),
+            UiCommand::ScanInstalledApps
+        );
+        let rm_r = app_source_action_btn_rect_w(AppSourceAction::Remove, win_w, win_h);
+        assert_eq!(
+            s.handle_click(rm_r.left + 4, rm_r.top + 4),
+            UiCommand::RemoveAppScanSource(11)
+        );
+        // Back returns to Settings.
+        assert_eq!(
+            s.handle_click(BACK_BTN_RECT.left + 4, BACK_BTN_RECT.top + 4),
+            UiCommand::None
+        );
+        assert_eq!(s.view, ViewMode::Settings);
+
+        // Clicking Settings row 11 manage button re-opens AppSources.
+        let dy = -(s.settings_scroll as i32) * (SETTINGS_ROW_H + SETTINGS_ROW_GAP);
+        let btn = offset_rect_y(settings_app_sources_btn_rect_w(win_w), dy);
+        assert_eq!(
+            s.hit_test_settings(btn.left + 4, btn.top + 4),
+            Some(SettingsHit::OpenAppSources)
+        );
+        assert_eq!(s.handle_click(btn.left + 4, btn.top + 4), UiCommand::None);
+        assert_eq!(s.view, ViewMode::AppSources);
+
+        // Esc also returns to Settings.
+        assert_eq!(s.handle_key(Key::Escape), UiCommand::None);
+        assert_eq!(s.view, ViewMode::Settings);
     }
 }
