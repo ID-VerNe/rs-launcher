@@ -2097,7 +2097,7 @@ impl UiState {
                 self.trigger_app_source_action(AppSourceAction::ToggleEnabled)
             }
             Key::Delete => self.trigger_app_source_action(AppSourceAction::Remove),
-            Key::Char('n' | 'N' | '+') => {
+            Key::Char('a' | 'A' | 'n' | 'N' | '+') => {
                 self.app_sources_error = None;
                 UiCommand::PickAppScanSourceFolder
             }

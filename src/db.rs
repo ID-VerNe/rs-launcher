@@ -1516,7 +1516,7 @@ mod tests {
         .unwrap();
 
         let db = Database::init(conn).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 3);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(db.list_shortcuts().unwrap().len(), 1);
 
         let engines = db.list_web_engines().unwrap();
